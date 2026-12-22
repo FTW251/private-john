@@ -1,0 +1,163 @@
+# Windows-only build for john's fork (based on upstream release.yml desktop/Windows job).
+#
+# Deliberately removed vs upstream release.yml:
+#   - .pro-overlay private extension checkout/apply + social-bridge (Go) sidecar
+#   - macOS / Android / iOS jobs and the upstream publish job (latest.json etc.)
+#   - DIEHAO_SERVER_URL / DIEHAO_PRO_PUBLIC_KEY_B64 / MAAM_RELAY_URL secrets
+#     (all three default to "" in the Rust code when unset; only official
+#      sync/relay/pro-verification features stay off, local features unaffected)
+#   - code signing: upstream desktop build is unsigned too, so the resulting
+#     setup.exe triggers Windows SmartScreen ("更多信息 → 仍要运行"), same as
+#     the official installer.
+#
+# Kept: sing-box sidecar download. scripts/fetch-sing-box.mjs fetches the
+# public release zip from github.com/SagerNet/sing-box (pinned v1.12.24)
+# into src-tauri/binaries/ (gitignored). src-tauri/tauri.desktop.conf.json
+# declares it as bundle.externalBin, so the --config flag below is required
+# or the installer would ship without the proxy sidecar.
+#
+# Triggers / outputs:
+#   - workflow_dispatch (Actions tab -> "Windows build (NSIS)" -> Run workflow):
+#     always uploads *-setup.exe as the "windows-x64-nsis" artifact; by default
+#     also publishes a GitHub Release tagged v<version>-john.<run_number>
+#     (version read from src-tauri/tauri.conf.json) with the setup.exe attached,
+#     so john can download it straight from the Releases page. Uncheck
+#     "publish_release" for an artifact-only build.
+#   - pushing a tag like v0.9.8-john.1 does the same, using that tag.
+# Publishing a Release needs `permissions: contents: write` (below); the
+# built-in GITHUB_TOKEN is enough, no extra secrets to configure.
+
+name: Windows build (NSIS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Also publish a GitHub Release with the setup.exe
+        type: boolean
+        default: true
+        required: false
+  push:
+    branches: [main]
+    tags: ["v*-john.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  windows:
+    name: Windows x64 NSIS
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+          cache-on-failure: true
+
+      # Tauri CLI comes from devDependencies (@tauri-apps/cli, pinned in
+      # package.json); no global install needed. NSIS itself is downloaded
+      # automatically by the Tauri bundler on the Windows runner.
+      # Binary assets (icons/logos/sounds) travel as base64 text because the
+      # push route for this fork is text-only; restore them before building.
+      - name: Restore binary assets from base64
+        run: node scripts/restore-binary-assets.mjs
+
+      - name: Install frontend dependencies
+        run: npm ci --include=dev
+
+      - name: Fetch sing-box sidecar binary
+        run: node scripts/fetch-sing-box.mjs --targets x86_64-pc-windows-msvc
+
+      - name: Verify sing-box sidecar (version + SHA256)
+        shell: pwsh
+        run: |
+          $exe = 'src-tauri/binaries/sing-box-x86_64-pc-windows-msvc.exe'
+          if (-not (Test-Path $exe)) { throw 'sing-box sidecar missing after fetch' }
+          & $exe version
+          if ($LASTEXITCODE -ne 0) { throw 'sing-box version failed (wrong arch?)' }
+          Get-FileHash $exe -Algorithm SHA256 | Format-List
+
+      # Explicit frontend build (tsc + vite). `tauri build` re-runs this via
+      # beforeBuildCommand, but building it standalone first surfaces
+      # TypeScript errors before the long Rust compile starts.
+      - name: Build frontend
+        run: npm run build
+
+      - name: Preflight checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json | Out-Null
+          Get-Content src-tauri/tauri.desktop.conf.json -Raw | ConvertFrom-Json | Out-Null
+          if (-not (Test-Path package-lock.json)) { throw 'package-lock.json missing' }
+          if (-not (Test-Path src-tauri/Cargo.lock)) { throw 'Cargo.lock missing' }
+          if (-not (Test-Path src-tauri/binaries/sing-box-x86_64-pc-windows-msvc.exe)) { throw 'sing-box sidecar missing' }
+          if (-not (Test-Path src-tauri/icons/icon.ico)) { throw 'icon.ico missing (base64 restore failed?)' }
+          if (-not (Test-Path dist/index.html)) { throw 'dist/index.html missing (frontend build failed?)' }
+          cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'cargo metadata --locked failed' }
+          npx --no-install tauri --version
+          if ($LASTEXITCODE -ne 0) { throw 'tauri CLI not available' }
+          Write-Host 'preflight ok'
+
+      - name: Cargo check (locked, no --all-targets first round)
+        run: cargo check --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri app (NSIS installer only)
+        run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.desktop.conf.json --ci
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-nsis-${{ github.run_number }}-${{ github.run_attempt }}
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Resolve release tag
+        id: release_tag
+        if: github.ref_type == 'tag' || inputs.publish_release
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+            echo "tag=v${version}-john.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: 叠号 (john build) ${{ steps.release_tag.outputs.tag }}
+          body: |
+            Windows x64 NSIS installer built by GitHub Actions from this fork
+            (no pro overlay, no official sync/relay secrets).
+
+            Unsigned build: Windows SmartScreen will warn on first run —
+            click 「更多信息 → 仍要运行」, same as the upstream installer.
+          files: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          fail_on_unmatched_files: true
