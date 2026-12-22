@@ -1,0 +1,10 @@
+{
+  // john fork: upstream custom domain (diehao.ldjx7.qzz.io) removed.
+  // Deploy only under john's own account/domain.
+  "name": "diehao-john-website",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./",
+    "not_found_handling": "404-page"
+  }
+}
