@@ -1,0 +1,14 @@
+# john fork: renamed from upstream maam-sync-relay; upstream custom domain
+# (sync.ldjx7.qzz.io) removed. Deploy only under john's own account/domain,
+# and add rate limiting to anonymous /v1/drop before any public deployment.
+name = "diehao-john-sync-relay"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[durable_objects.bindings]]
+name = "RELAY_DROPS"
+class_name = "RelayDropDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayDropDO"]
