@@ -1,0 +1,110 @@
+[
+  {
+    "path": "src-tauri/icons/32x32.png",
+    "b64": "assets-base64/src-tauri__icons__32x32.png.b64",
+    "bytes": 649,
+    "sha256": "bffeb5a7827dd459e7b11f95de78a8f5c8b12927ea57d72de1386a502a5a4d8b"
+  },
+  {
+    "path": "src-tauri/icons/128x128.png",
+    "b64": "assets-base64/src-tauri__icons__128x128.png.b64",
+    "bytes": 2178,
+    "sha256": "73f456494dfa0f7f39ff13b236a5e3493e8acbd0c53c2b62b504e40047d93c74"
+  },
+  {
+    "path": "src-tauri/icons/128x128@2x.png",
+    "b64": "assets-base64/src-tauri__icons__128x128@2x.png.b64",
+    "bytes": 4436,
+    "sha256": "a3fd0f6ce60054c858fd2dcb120af3383e310e83b001cebadfbde2cf7ce5ae01"
+  },
+  {
+    "path": "src-tauri/icons/icon.ico",
+    "b64": "assets-base64/src-tauri__icons__icon.ico.b64",
+    "bytes": 8992,
+    "sha256": "485c8313d5c31e59ffd715af2c4b0936a923b536caeec90b14e855a0fc4e3f6e"
+  },
+  {
+    "path": "src-tauri/icons/icon.icns",
+    "b64": "assets-base64/src-tauri__icons__icon.icns.b64",
+    "bytes": 52052,
+    "sha256": "7ef0f6d46d81ae572a7c09eb354c6d151f6b5b258b4bfd0fb7e4e8cdcc757ac4"
+  },
+  {
+    "path": "src-tauri/icons/icon.png",
+    "b64": "assets-base64/src-tauri__icons__icon.png.b64",
+    "bytes": 8548,
+    "sha256": "165adb27e42a00db1c34c001b0ef5a370805167d876c8de36ac03f31ffa2ee05"
+  },
+  {
+    "path": "src-tauri/icons/64x64.png",
+    "b64": "assets-base64/src-tauri__icons__64x64.png.b64",
+    "bytes": 1231,
+    "sha256": "21176c92f871de08b742824683a0a66d79bc34a5c9125cc9df3a1ac4af9b85dc"
+  },
+  {
+    "path": "public/logos/cue.png",
+    "b64": "assets-base64/public__logos__cue.png.b64",
+    "bytes": 125292,
+    "sha256": "600eac2ffabddbe0b39da922ecaeb3b52de2b37b963dedea881b45160ca342bd"
+  },
+  {
+    "path": "public/logos/dot.png",
+    "b64": "assets-base64/public__logos__dot.png.b64",
+    "bytes": 77312,
+    "sha256": "de99b1f5fb07b7cb902cf3ddfd5b4d171d88f77d9a7c467b5378be744f9ca367"
+  },
+  {
+    "path": "public/logos/muse.png",
+    "b64": "assets-base64/public__logos__muse.png.b64",
+    "bytes": 12008,
+    "sha256": "6d83a3d2d7021e68c353abc44b60d0bc12147a217eccfe8589d41e6fe4ee1f3a"
+  },
+  {
+    "path": "public/logos/xiaodou.png",
+    "b64": "assets-base64/public__logos__xiaodou.png.b64",
+    "bytes": 32641,
+    "sha256": "4949222d47ad991ec60236b748dd500a87fbfc72bc537a02e96508a1436ef79c"
+  },
+  {
+    "path": "public/sounds/crystal.mp3",
+    "b64": "assets-base64/public__sounds__crystal.mp3.b64",
+    "bytes": 14672,
+    "sha256": "940fa197ec8fb0ea187c21fe7a275e06e34deedba2f5377271134322d05bbc23"
+  },
+  {
+    "path": "public/sounds/marimba.mp3",
+    "b64": "assets-base64/public__sounds__marimba.mp3.b64",
+    "bytes": 12582,
+    "sha256": "4c2d2b6eca69e1265116a24523f431a53a33333380bcf0f56aca8d3b6f5be3db"
+  },
+  {
+    "path": "public/sounds/piano.mp3",
+    "b64": "assets-base64/public__sounds__piano.mp3.b64",
+    "bytes": 18016,
+    "sha256": "d48897d869448ab7c93cbe9fe1dbe64c6fbdaf6309a8ae0e9492e2624fb119b9"
+  },
+  {
+    "path": "public/sounds/pop.mp3",
+    "b64": "assets-base64/public__sounds__pop.mp3.b64",
+    "bytes": 8821,
+    "sha256": "f060e16877432c7e344788348d7240a1e1fa4f624f69f596b5c5be582e6e24f8"
+  },
+  {
+    "path": "browser-extension/icons/32.png",
+    "b64": "assets-base64/browser-extension__icons__32.png.b64",
+    "bytes": 649,
+    "sha256": "bffeb5a7827dd459e7b11f95de78a8f5c8b12927ea57d72de1386a502a5a4d8b"
+  },
+  {
+    "path": "browser-extension/icons/64.png",
+    "b64": "assets-base64/browser-extension__icons__64.png.b64",
+    "bytes": 1231,
+    "sha256": "21176c92f871de08b742824683a0a66d79bc34a5c9125cc9df3a1ac4af9b85dc"
+  },
+  {
+    "path": "browser-extension/icons/128.png",
+    "b64": "assets-base64/browser-extension__icons__128.png.b64",
+    "bytes": 2178,
+    "sha256": "73f456494dfa0f7f39ff13b236a5e3493e8acbd0c53c2b62b504e40047d93c74"
+  }
+]
