@@ -142,22 +142,21 @@ impl SessionManager {
       return None;
     };
     let followup_atts = crate::desktop_tools::take_group_followup_attachments(msg_id);
+    let needs_binary_uploads = member_key.provider_id.is_hark()
+      || member_key.provider_id.is_muse()
+      || member_key.provider_id.is_cue()
+      || member_key.provider_id.is_xiaodou()
+      || member_key.provider_id.is_gemini()
+      || member_key.provider_id.is_dot();
     let user_uploads: Vec<crate::protocol_client::DirectUploadAttachment> = if !followup_atts.is_empty() {
       followup_atts
     } else {
-      let should_attach_uploads = self
-        .should_attach_user_uploads_for_msg(group_id, msg_id, hop_depth, attachment.is_some())
-        .await;
-      if should_attach_uploads {
-        self
-          .load_user_turn_attachments(group_id, user_msg_id)
-          .await
-          .into_iter()
-          .map(|(att, _)| att)
-          .collect()
-      } else {
-        Vec::new()
-      }
+      self
+        .load_turn_attachments_for_msg(group_id, msg_id, user_msg_id, hop_depth, needs_binary_uploads)
+        .await
+        .into_iter()
+        .map(|(att, _)| att)
+        .collect()
     };
     let doc_block_opt = if !user_uploads.is_empty() {
       crate::doc_extract::format_extracted_documents_block(&user_uploads)
@@ -174,6 +173,10 @@ impl SessionManager {
     if !user_uploads.is_empty()
       && !member_key.provider_id.is_hark()
       && !member_key.provider_id.is_muse()
+      && !member_key.provider_id.is_cue()
+      && !member_key.provider_id.is_xiaodou()
+      && !member_key.provider_id.is_gemini()
+      && !member_key.provider_id.is_dot()
     {
       let notes: Vec<String> = user_uploads
         .iter()
@@ -401,10 +404,11 @@ impl SessionManager {
           },
         }
       } else if member_key.provider_id.is_xiaodou() {
-        Box::pin(crate::protocol_xiaodou::send_and_stream_reply_in_channel(
+        Box::pin(crate::protocol_xiaodou::send_and_stream_reply_with_attachments_in_channel(
           proxy_url.as_ref(),
           &cookie_header,
           &prompt,
+          &user_uploads,
           false,
           bound_thread_url.as_deref(),
           true,
@@ -514,7 +518,22 @@ impl SessionManager {
       initial_outcome = attempt_outcome;
       break;
     }
-    let outcome = Box::pin(auto_resolve_protocol_approvals(
+    let mut active_muse_key = base_key.clone();
+    let mut active_proxy_url = proxy_url.clone();
+    let mut active_cookie_header = cookie_header.clone();
+    let mut switched_from_alias: Option<String> = None;
+    let mut switched_to_alias: Option<String> = None;
+    let orig_member_alias = {
+      let locked = self.inner.lock().await;
+      locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == base_key.provider_id && a.uuid == base_key.uuid)
+        .map(|a| a.alias.clone())
+        .unwrap_or_else(|| base_key.uuid.clone())
+    };
+    let mut outcome = Box::pin(auto_resolve_protocol_approvals(
       &member_key.provider_id,
       proxy_url.as_ref(),
       &cookie_header,
@@ -522,9 +541,88 @@ impl SessionManager {
       &self.auto_approve,
       true,
       initial_outcome,
-      Some(prog_tx),
+      Some(prog_tx.clone()),
     ))
     .await;
+    if member_key.provider_id.is_muse() {
+      let (auto_sw_enabled, max_switches) = self.muse_video_switch_config().await;
+      let mut tried_uuids: HashSet<String> = HashSet::from([base_key.uuid.clone()]);
+      let mut switch_count = 0u8;
+      loop {
+        let is_video_limit = match &outcome {
+          crate::protocol_client::ProtocolOutcome::Ok(r) => {
+            !r.media.iter().any(|m| m.kind == "video")
+              && crate::protocol_muse::detect_muse_video_quota_exhausted(&r.text)
+          }
+          _ => false,
+        };
+        if !is_video_limit {
+          break;
+        }
+        self.mark_muse_video_quota_cooldown(app, &active_muse_key.uuid).await;
+        if !auto_sw_enabled || switch_count >= max_switches {
+          break;
+        }
+        let Some((next_key, next_alias)) = self
+          .pick_next_muse_video_fallback(&base_key.uuid, &tried_uuids, true)
+          .await
+        else {
+          break;
+        };
+        tried_uuids.insert(next_key.uuid.clone());
+        let next_cookie = self
+          .read_protocol_cookie_header_for_key(app, &next_key)
+          .await
+          .unwrap_or_default();
+        if next_cookie.trim().is_empty() {
+          continue;
+        }
+        let next_proxy = {
+          let locked = self.inner.lock().await;
+          locked
+            .store
+            .accounts
+            .iter()
+            .find(|a| a.provider_id == next_key.provider_id && a.uuid == next_key.uuid)
+            .and_then(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
+        };
+        switch_count = switch_count.saturating_add(1);
+        let _ = prog_tx.send(format!(
+          "当前账号本周视频额度已达上限，自动切换至 {next_alias} 重试..."
+        ));
+        active_muse_key = next_key.clone();
+        active_proxy_url = next_proxy;
+        active_cookie_header = next_cookie;
+        switched_from_alias = Some(orig_member_alias.clone());
+        switched_to_alias = Some(next_alias);
+        let _switch_channel_guard = self.acquire_account_protocol_channel(&active_muse_key).await;
+        let muse_group_title = format!("叠号群聊 · {group_name}");
+        let (next_initial, next_resolved_turl) = Box::pin(self.send_muse_group_protocol_with_tracking(
+          &active_muse_key,
+          &muse_group_title,
+          None,
+          active_proxy_url.as_ref(),
+          &active_cookie_header,
+          &prompt,
+          &user_uploads,
+          Some(prog_tx.clone()),
+          Some(&checkpoint),
+        ))
+        .await;
+        outcome = Box::pin(auto_resolve_protocol_approvals(
+          &active_muse_key.provider_id,
+          active_proxy_url.as_ref(),
+          &active_cookie_header,
+          next_resolved_turl.as_deref(),
+          &self.auto_approve,
+          true,
+          next_initial,
+          Some(prog_tx.clone()),
+        ))
+        .await;
+      }
+    }
+    drop(prog_tx);
     let _ = fwd_handle.await;
 
     match outcome {
@@ -536,11 +634,17 @@ impl SessionManager {
           reply.text.chars().count(),
           reply.media.len()
         );
-        let reply_thread_url = reply.thread_url.clone();
+        let reply_thread_url = if switched_to_alias.is_some() {
+          None
+        } else {
+          reply.thread_url.clone()
+        };
         if let Some(new_thread_url) = reply.thread_url {
-          self
-            .save_group_thread_url_binding(app, group_id, member_key, new_thread_url)
-            .await;
+          if switched_to_alias.is_none() {
+            self
+              .save_group_thread_url_binding(app, group_id, member_key, new_thread_url)
+              .await;
+          }
         }
         if member_key.provider_id.is_dot()
           && (reply.text.trim().is_empty()
@@ -578,15 +682,20 @@ impl SessionManager {
             }
           }
         }
-        let (clean_text, cached_media) = self
+        let (raw_clean_text, cached_media) = self
           .process_reply_text_and_media(
             reply.text,
             reply.media,
-            &member_key.provider_id,
-            proxy_url.as_ref(),
-            &cookie_header,
+            &active_muse_key.provider_id,
+            active_proxy_url.as_ref(),
+            &active_cookie_header,
           )
           .await;
+        let clean_text = if let (Some(from_a), Some(to_a)) = (&switched_from_alias, &switched_to_alias) {
+          format!("[已从 {from_a} 自动切换至 {to_a}]\n\n{raw_clean_text}")
+        } else {
+          raw_clean_text
+        };
         let cached_media_count = cached_media.len();
         if !cached_media.is_empty() {
           self
@@ -1213,8 +1322,7 @@ impl SessionManager {
       }
       ResolvedMemberTransport::OpenAiApi { agent }
       | ResolvedMemberTransport::LocalCli { agent } => {
-        self
-          .execute_external_member_turn(
+        Box::pin(self.execute_external_member_turn(
             app,
             group_id,
             member_key,
@@ -1224,22 +1332,21 @@ impl SessionManager {
             raw_user_content,
             stage_instruction,
             hop_depth,
-          )
+          ))
           .await
       }
     };
     drop(member_guard);
 
     if let Some(ref reply_text) = reply_opt {
-      if let Some(followup_prompt) = self
-        .process_ai_note_actions_for_group(
+      if let Some(followup_prompt) = Box::pin(self.process_ai_note_actions_for_group(
           app,
           group_id,
           msg_id,
           reply_text,
           raw_user_content,
           allow_read_followup,
-        )
+        ))
         .await
       {
         if allow_read_followup {
@@ -1268,9 +1375,9 @@ impl SessionManager {
         }
       }
       if !member_key.provider_id.is_external() {
-        if let Some((followup_prompt, followup_atts, aborted)) = self
-          .process_desktop_actions_for_group(app, group_id, member_key, msg_id, reply_text)
-          .await
+        if let Some((followup_prompt, followup_atts, aborted)) =
+          Box::pin(self.process_desktop_actions_for_group(app, group_id, member_key, msg_id, reply_text))
+            .await
         {
           if aborted {
             let combined = format!("{reply_text}\n\n---\n{followup_prompt}");
@@ -1369,14 +1476,15 @@ impl SessionManager {
       return None;
     };
 
-    let should_attach_uploads = self
-      .should_attach_user_uploads_for_msg(group_id, msg_id, hop_depth, false)
+    let user_uploads_with_paths = self
+      .load_turn_attachments_for_msg(
+        group_id,
+        msg_id,
+        user_msg_id,
+        hop_depth,
+        agent.kind == ExternalAgentKind::OpenaiApi,
+      )
       .await;
-    let user_uploads_with_paths = if should_attach_uploads {
-      self.load_user_turn_attachments(group_id, user_msg_id).await
-    } else {
-      Vec::new()
-    };
 
     if !self
       .update_group_message_state(
@@ -1537,7 +1645,7 @@ impl SessionManager {
               .iter()
               .map(|(att, path)| {
                 format!(
-                  "[用户附加本地文件: {} ({}, {})]",
+                  "[附加本地文件: {} ({}, {})]",
                   path.display(),
                   att.name,
                   att.mime_type
@@ -1665,26 +1773,45 @@ impl SessionManager {
     }
     use base64::Engine as _;
     let mut ready_uploads: Vec<crate::protocol_client::DirectUploadAttachment> = Vec::new();
-    for att in uploads {
-      if !att.data_base64.trim().is_empty() {
-        if att.data_base64.len() <= 70_000_000 {
-          ready_uploads.push(att.clone());
+    let pending_to_load: Vec<crate::protocol_client::DirectUploadAttachment> = uploads.to_vec();
+    let loaded = tokio::task::spawn_blocking(move || {
+      const MAX_WEBVIEW_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+      let mut out = Vec::new();
+      let mut total_bytes: usize = 0;
+      for att in pending_to_load {
+        if !att.data_base64.trim().is_empty() {
+          let approx = (att.data_base64.len() / 4) * 3;
+          if att.data_base64.len() <= 70_000_000
+            && total_bytes.saturating_add(approx) <= MAX_WEBVIEW_TOTAL_BYTES
+          {
+            total_bytes = total_bytes.saturating_add(approx);
+            out.push(att);
+          }
+          continue;
         }
-        continue;
-      }
-      if let Some(lp) = att.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(meta) = std::fs::metadata(lp) {
-          if meta.is_file() && meta.len() <= 50 * 1024 * 1024 {
-            if let Ok(bytes) = std::fs::read(lp) {
-              let mut cloned = att.clone();
-              cloned.data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-              cloned.size = bytes.len();
-              ready_uploads.push(cloned);
+        if let Some(lp) = att.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+          if let Ok(meta) = std::fs::metadata(lp) {
+            let len = meta.len() as usize;
+            if meta.is_file()
+              && meta.len() <= 50 * 1024 * 1024
+              && total_bytes.saturating_add(len) <= MAX_WEBVIEW_TOTAL_BYTES
+            {
+              if let Ok(bytes) = std::fs::read(lp) {
+                let mut cloned = att.clone();
+                cloned.data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                cloned.size = bytes.len();
+                total_bytes = total_bytes.saturating_add(bytes.len());
+                out.push(cloned);
+              }
             }
           }
         }
       }
-    }
+      out
+    })
+    .await
+    .unwrap_or_default();
+    ready_uploads.extend(loaded);
     if ready_uploads.is_empty() {
       return false;
     }
@@ -1702,6 +1829,7 @@ impl SessionManager {
           .map(|u| u.name.as_str())
           .unwrap_or("");
         let check_js = build_group_check_attached_js(adapter, last_name);
+        let mut ready = false;
         for _ in 0..12 {
           tokio::time::sleep(std::time::Duration::from_millis(450)).await;
           if Self::eval_json_callback(wv, &check_js)
@@ -1709,10 +1837,11 @@ impl SessionManager {
             .and_then(|v| v.get("ready").and_then(|b| b.as_bool()))
             .unwrap_or(false)
           {
+            ready = true;
             break;
           }
         }
-        return true;
+        return ready;
       }
     }
 
@@ -1930,8 +2059,30 @@ impl SessionManager {
       };
 
       let mut effective_prompt_text = prompt_text;
+      let turn_uploads: Vec<crate::protocol_client::DirectUploadAttachment> = self
+        .load_turn_attachments_for_msg(group_id, msg_id, user_msg_id, hop_depth, true)
+        .await
+        .into_iter()
+        .map(|(att, _)| att)
+        .collect();
       if let Some(att) = attachment {
-        let attached_ok = Self::try_attach_file_in_webview(&wv, &adapter, att).await;
+        let had_combined = !turn_uploads.is_empty();
+        let attached_ok = if had_combined {
+          use base64::Engine as _;
+          let mut combined = Vec::with_capacity(turn_uploads.len() + 1);
+          combined.push(crate::protocol_client::DirectUploadAttachment {
+            name: att.filename.clone(),
+            mime_type: "text/markdown".to_string(),
+            size: att.content.len(),
+            data_base64: base64::engine::general_purpose::STANDARD.encode(att.content.as_bytes()),
+            local_path: None,
+            extracted_text: None,
+          });
+          combined.extend(turn_uploads.iter().cloned());
+          Self::try_attach_binary_files_in_webview(&wv, &adapter, &combined).await
+        } else {
+          Self::try_attach_file_in_webview(&wv, &adapter, att).await
+        };
         if !attached_ok {
           if let Some(fb_stage) = fallback_stage_instruction {
             if let Some((_, _, fb_prompt, fb_fingerprint, fb_context_ids)) = self
@@ -1952,20 +2103,12 @@ impl SessionManager {
               context_ids = fb_context_ids;
             }
           }
+          if !had_combined && !turn_uploads.is_empty() {
+            let _ = Self::try_attach_binary_files_in_webview(&wv, &adapter, &turn_uploads).await;
+          }
         }
-      } else if self
-        .should_attach_user_uploads_for_msg(group_id, msg_id, hop_depth, false)
-        .await
-      {
-        let uploads: Vec<crate::protocol_client::DirectUploadAttachment> = self
-          .load_user_turn_attachments(group_id, user_msg_id)
-          .await
-          .into_iter()
-          .map(|(att, _)| att)
-          .collect();
-        if !uploads.is_empty() {
-          let _ = Self::try_attach_binary_files_in_webview(&wv, &adapter, &uploads).await;
-        }
+      } else if !turn_uploads.is_empty() {
+        let _ = Self::try_attach_binary_files_in_webview(&wv, &adapter, &turn_uploads).await;
       }
 
       if let Err(error) = self.store_group_submission(
@@ -1997,6 +2140,9 @@ impl SessionManager {
         };
         if should_refocus_manager {
           if let Some(mgr_wv) = app.get_webview("manager") {
+            #[cfg(windows)]
+            platform::focus_desktop_webview(&mgr_wv);
+            #[cfg(not(windows))]
             let _ = mgr_wv.set_focus();
           }
         }
@@ -2859,8 +3005,7 @@ impl SessionManager {
       let (stage_inst, fallback_stage_inst, attachment) =
         Self::build_group_review_stage(member_key, stage_label.as_deref(), &completed);
 
-      let reply_opt = self
-        .run_group_member_turn_with_failover(
+      let reply_opt = Box::pin(self.run_group_member_turn_with_failover(
           &app,
           &group_id,
           member_key,
@@ -2872,7 +3017,7 @@ impl SessionManager {
           attachment.as_ref(),
           0,
           auto_ch.as_ref(),
-        )
+        ))
         .await;
 
       if let Some((actual_key, reply_text)) = reply_opt {
@@ -2958,11 +3103,10 @@ impl SessionManager {
     let (actual_key, reply_text) = if let Some(reply) = recovered_reply {
       (member_key, reply)
     } else {
-      match self
-        .run_group_member_turn_with_failover(
+      match Box::pin(self.run_group_member_turn_with_failover(
           &app, &group_id, &member_key, &msg_id, &user_msg_id, &raw_user_content,
           stage_hint.as_deref(), None, None, hop_depth, auto_ch.as_ref(),
-        )
+        ))
         .await
       {
         Some(reply) => reply,
@@ -3439,6 +3583,7 @@ impl SessionManager {
           let mut next_task = GroupReplyTask::new(&user_msg_id, &relay_prompt, GroupTaskKind::A2aRelay);
           next_task.instruction = target_step_instr;
           next_task.task_card_id = linked_card_id.clone();
+          next_task.source_msg_id = Some(msg_id.clone());
           locked.store.group_chats[g_idx].messages.push(GroupChatMessage {
             id: reply_msg_id.clone(),
             role: "assistant".to_string(),
@@ -3618,11 +3763,11 @@ impl SessionManager {
     let (actual_cmd_key, first_reply, start_round) = if let Some((reply, completed_round)) = recovered_reply {
       (commander_key, reply, completed_round + 1)
     } else {
-      let Some((actual_key, reply)) = self
-        .run_group_member_turn_with_failover(
+      let Some((actual_key, reply)) = Box::pin(self.run_group_member_turn_with_failover(
           &app, &group_id, &commander_key, &initial_cmd_msg_id, &user_msg_id, &raw_user_content,
           Some(&init_stage), None, None, 0, initial_auto_ch.as_ref(),
-        ).await
+        ))
+        .await
       else {
         return;
       };
@@ -3751,15 +3896,14 @@ impl SessionManager {
           if idx > 0 {
             tokio::time::sleep(std::time::Duration::from_millis((idx as u64) * 150)).await;
           }
-          manager
-            .run_group_member_turn_with_failover(
+          Box::pin(manager.run_group_member_turn_with_failover(
               app, group_id, &member, &msg_id, user_msg_id, prompt,
               Some(&instruction),
               None,
               None,
               round,
               None,
-            )
+            ))
             .await
         }
         });
@@ -3821,8 +3965,7 @@ impl SessionManager {
         (sid, synth_inst)
       };
 
-      let Some((_, synth_reply)) = self
-        .run_group_member_turn_with_failover(
+      let Some((_, synth_reply)) = Box::pin(self.run_group_member_turn_with_failover(
           &app,
           &group_id,
           &actual_cmd_key,
@@ -3834,7 +3977,7 @@ impl SessionManager {
           None,
           round,
           None,
-        )
+        ))
         .await
       else {
         break;

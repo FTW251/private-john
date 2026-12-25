@@ -668,6 +668,31 @@ impl SessionManager {
           .as_deref()
           .and_then(|t| platform::parse_account_timezone(t).ok().flatten());
 
+        let acc_key = AccountKey {
+          provider_id: incoming.provider_id.clone(),
+          uuid: incoming.uuid.clone(),
+        };
+        #[cfg(desktop)]
+        let active_login_guard_ms: Option<u64> = if locked
+          .active_slot
+          .as_ref()
+          .is_some_and(|s| s.account_key == acc_key)
+        {
+          locked.warm_pool.get(&acc_key).and_then(|e| {
+            if e.captured_identity_hint.is_some()
+              || now_ms().saturating_sub(e.last_used_ms) < 120_000
+            {
+              Some(e.last_used_ms)
+            } else {
+              None
+            }
+          })
+        } else {
+          None
+        };
+        #[cfg(not(desktop))]
+        let active_login_guard_ms: Option<u64> = None;
+
         if let Some(existing) = locked.store.accounts.iter_mut().find(|a| {
           a.provider_id == incoming.provider_id && a.uuid == incoming.uuid
         }) {
@@ -684,14 +709,26 @@ impl SessionManager {
             });
           let incoming_authenticated =
             incoming.auth_state == AuthState::Authenticated || incoming.provider_id.is_custom();
-          let accept_cookie = if existing.auth_state == AuthState::Authenticated {
+          let blocked_by_active_login = existing.auth_state != AuthState::Authenticated
+            && active_login_guard_ms.is_some_and(|login_ts| {
+              incoming.auth_updated_at_ms == 0 || incoming.auth_updated_at_ms < login_ts
+            });
+          let accept_cookie = if blocked_by_active_login {
+            false
+          } else if existing.auth_state == AuthState::Authenticated {
             incoming_authenticated
               && (incoming.auth_updated_at_ms > existing.auth_updated_at_ms
                 || (incoming.auth_updated_at_ms == 0 && existing.auth_updated_at_ms == 0)
                 || (has_incoming_meta_cookie
                   && incoming.auth_updated_at_ms == existing.auth_updated_at_ms))
+          } else if existing.auth_state == AuthState::LoggedOut {
+            incoming_authenticated
+              && (incoming.auth_updated_at_ms > existing.auth_updated_at_ms
+                || (incoming.auth_updated_at_ms == 0 && existing.auth_updated_at_ms == 0))
           } else {
-            incoming.auth_state != AuthState::LoggedOut
+            incoming_authenticated
+              && (incoming.auth_updated_at_ms >= existing.auth_updated_at_ms
+                || existing.auth_updated_at_ms == 0)
           };
           if accept_cookie {
             accepted_cookie_ts.insert(
@@ -1453,6 +1490,23 @@ impl SessionManager {
     let mut cookie_ok_keys: HashSet<AccountKey> = HashSet::new();
 
     for (key, spec, profile_dir, specs) in pending_cookie_writes {
+      let incoming_ts = accepted_cookie_ts
+        .get(&(key.provider_id.clone(), key.uuid.clone()))
+        .copied()
+        .unwrap_or(0);
+      let skip_due_to_newer_local_auth = {
+        let locked = self.inner.lock().await;
+        locked.store.accounts.iter().any(|a| {
+          a.provider_id == key.provider_id
+            && a.uuid == key.uuid
+            && a.auth_state == AuthState::Authenticated
+            && a.auth_updated_at_ms > 0
+            && a.auth_updated_at_ms >= incoming_ts
+        })
+      };
+      if skip_due_to_newer_local_auth {
+        continue;
+      }
       let Ok(url) = Url::parse(&spec.info.entry_url) else {
         skipped_cookie_accounts += 1;
         continue;
@@ -4618,5 +4672,204 @@ impl SessionManager {
   pub async fn bind_account_email(&self, email: String, code: String) -> Result<String, String> {
     let (url, token, _) = self.resolve_logged_account_credentials().await?;
     crate::welfare::bind_account_email(&url, &token, &email, &code).await
+  }
+
+  pub async fn account_change_password(
+    &self,
+    app: &AppHandle,
+    old_password: String,
+    new_password: String,
+  ) -> Result<(), String> {
+    let (url, token) = {
+      let locked = self.inner.lock().await;
+      let a = &locked.store.cloud_account;
+      if !a.is_logged_in() {
+        return Err("请先登录叠号账号".to_string());
+      }
+      (a.server_url.clone(), a.access_token.clone())
+    };
+    crate::self_hosted_sync::change_password(app, &url, &token, &old_password, &new_password).await
+  }
+
+  async fn resolve_account_server_url(&self, server_url: Option<String>) -> Result<String, String> {
+    let locked = self.inner.lock().await;
+    let explicit = server_url
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(ToString::to_string);
+    explicit
+      .or_else(crate::self_hosted_sync::official_server_url)
+      .or_else(|| {
+        let u = locked.store.cloud_account.server_url.trim();
+        (!u.is_empty()).then(|| u.to_string())
+      })
+      .or_else(|| {
+        let w = &locked.store.settings.webdav;
+        (w.provider == CloudSyncProvider::SelfHosted && !w.url.trim().is_empty())
+          .then(|| w.url.trim().to_string())
+      })
+      .ok_or_else(|| "未配置服务器地址，请填写服务地址".to_string())
+  }
+
+  pub async fn account_send_password_reset_code(
+    &self,
+    app: &AppHandle,
+    server_url: Option<String>,
+    email: String,
+    turnstile_token: Option<String>,
+  ) -> Result<u64, String> {
+    let url = self.resolve_account_server_url(server_url).await?;
+    crate::self_hosted_sync::send_password_reset_code(
+      app,
+      &url,
+      &email,
+      turnstile_token.as_deref(),
+    )
+    .await
+  }
+
+  pub async fn account_confirm_password_reset(
+    &self,
+    app: &AppHandle,
+    server_url: Option<String>,
+    email: String,
+    code: String,
+    new_password: String,
+  ) -> Result<String, String> {
+    let url = self.resolve_account_server_url(server_url).await?;
+    crate::self_hosted_sync::confirm_password_reset(app, &url, &email, &code, &new_password).await
+  }
+
+  pub async fn reset_cloud_e2ee_passphrase(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    new_passphrase: String,
+    push_local_now: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let trimmed = crate::sync_bundle::validate_sync_passphrase(&new_passphrase)?;
+    let (url, token, username, device_id) = {
+      let locked = self.inner.lock().await;
+      let w = &locked.store.settings.webdav;
+      if w.provider == CloudSyncProvider::SelfHosted
+        && !w.url.trim().is_empty()
+        && !w.auth_token.trim().is_empty()
+      {
+        (
+          w.url.clone(),
+          w.auth_token.clone(),
+          w.username.clone(),
+          w.sync_device_id.clone(),
+        )
+      } else if locked.store.cloud_account.is_logged_in() {
+        (
+          locked.store.cloud_account.server_url.clone(),
+          locked.store.cloud_account.access_token.clone(),
+          locked.store.cloud_account.username.clone(),
+          locked.store.cloud_account.device_id.clone(),
+        )
+      } else {
+        return Err("请先登录云同步账号".to_string());
+      }
+    };
+    self.self_hosted_rt.stop();
+    crate::self_hosted_sync::reset_cloud_e2ee(app, &url, &token).await?;
+
+    let (next_cfg, include_proxy, include_full) = {
+      let mut locked = self.inner.lock().await;
+      let previous = locked.store.settings.webdav.clone();
+      let mut next = previous.clone();
+      next.provider = CloudSyncProvider::SelfHosted;
+      next.url = url.clone();
+      next.username = username;
+      next.password.clear();
+      next.auth_token = token.clone();
+      if !device_id.trim().is_empty() {
+        next.sync_device_id = device_id;
+      }
+      next.sync_passphrase = trimmed.clone();
+      next.sync_events_cursor = 0;
+      next.last_remote_exported_at_ms = 0;
+      next.last_sync_at_ms = now_ms();
+      next.last_sync_status = "已重置端到端加密口令".to_string();
+      let inc_proxy = next.auto_include_proxy;
+      let inc_full = next.auto_include_full_config;
+      locked.store.settings.webdav = next.clone();
+      if let Err(err) = locked.persist_metadata() {
+        locked.store.settings.webdav = previous;
+        return Err(err);
+      }
+      (next, inc_proxy, inc_full)
+    };
+    {
+      let mut st = self
+        .cloud_push_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+      st.fatal_passphrase = None;
+      st.consecutive_failures = 0;
+      st.next_retry_at = None;
+    }
+    self.reset_cloud_auto_push_backoff();
+    let snap_mid = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap_mid);
+
+    let push_res = if push_local_now {
+      let req_cfg = crate::sync_bundle::CloudSyncRequestConfig {
+        provider: CloudSyncProvider::SelfHosted,
+        url: next_cfg.url.clone(),
+        username: next_cfg.username.clone(),
+        password: String::new(),
+        filename: None,
+        auth_header_name: String::new(),
+        auth_token: next_cfg.auth_token.clone(),
+        gist_id: String::new(),
+        slot_id: next_cfg.slot_id.clone(),
+        sync_realtime_enabled: next_cfg.sync_realtime_enabled,
+      };
+      self
+        .push_cloud_sync(app, req_cfg, trimmed, include_proxy, None, include_full)
+        .await
+        .map(|_| ())
+    } else {
+      Ok(())
+    };
+    self
+      .self_hosted_rt
+      .sync_with_config(Arc::clone(self), app.clone(), next_cfg);
+    let snap = self.get_snapshot().await;
+    self.emit_snapshot(app, &snap);
+    push_res?;
+    Ok(snap)
+  }
+
+  pub async fn get_server_turnstile_config(
+    &self,
+    server_url: Option<String>,
+  ) -> Result<crate::welfare::TurnstilePublicConfig, String> {
+    let explicit = server_url
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(ToString::to_string);
+    let url = if let Some(u) = explicit {
+      u
+    } else if let Ok((u, _, _)) = self.resolve_logged_account_credentials().await {
+      u
+    } else {
+      let locked = self.inner.lock().await;
+      crate::self_hosted_sync::official_server_url()
+        .or_else(|| {
+          let u = locked.store.cloud_account.server_url.trim();
+          (!u.is_empty()).then(|| u.to_string())
+        })
+        .or_else(|| {
+          let w = &locked.store.settings.webdav;
+          (w.provider == CloudSyncProvider::SelfHosted && !w.url.trim().is_empty())
+            .then(|| w.url.trim().to_string())
+        })
+        .ok_or_else(|| "未配置服务器地址".to_string())?
+    };
+    crate::welfare::fetch_server_turnstile_config(&url).await
   }
 }
