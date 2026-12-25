@@ -47,7 +47,7 @@ use sync_bundle::{
   ExportSyncBundleResponse, LanSyncShareInfo, WebDavPushResult, WebDavTestResult,
 };
 #[cfg(desktop)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 use updater::{InstallUpdateOutcome, InstallUpdateRequest, UpdateCheckResult};
@@ -57,6 +57,9 @@ static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(desktop)]
 static MANAGER_UI_MOUNTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(desktop)]
+static FLOATING_WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(desktop)]
 struct TrayItems {
@@ -100,6 +103,9 @@ async fn add_account(
   proxy_pool_id: Option<String>,
   proxy_pool_node_id: Option<String>,
   proxy_via_relay: Option<bool>,
+  proxy_relay_url: Option<String>,
+  proxy_skip_system_proxy: Option<bool>,
+  group_name: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   mgr
     .add_account(
@@ -112,6 +118,9 @@ async fn add_account(
       proxy_pool_id.as_deref(),
       proxy_pool_node_id.as_deref(),
       proxy_via_relay,
+      proxy_relay_url.as_deref(),
+      proxy_skip_system_proxy,
+      group_name.as_deref(),
     )
     .await
 }
@@ -129,6 +138,9 @@ async fn rename_account(
   proxy_pool_id: Option<String>,
   proxy_pool_node_id: Option<String>,
   proxy_via_relay: Option<bool>,
+  proxy_relay_url: Option<String>,
+  proxy_skip_system_proxy: Option<bool>,
+  group_name: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   mgr
     .update_account_settings(
@@ -141,7 +153,33 @@ async fn rename_account(
       proxy_pool_id.as_deref(),
       proxy_pool_node_id.as_deref(),
       proxy_via_relay,
+      proxy_relay_url.as_deref(),
+      proxy_skip_system_proxy,
+      group_name.as_deref(),
     )
+    .await
+}
+
+#[tauri::command]
+async fn batch_set_account_group(
+  mgr: State<'_, Arc<SessionManager>>,
+  account_keys: Vec<storage::AccountKey>,
+  group_name: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  mgr
+    .batch_set_account_group(&account_keys, group_name.as_deref())
+    .await
+}
+
+#[tauri::command]
+async fn rename_account_group(
+  mgr: State<'_, Arc<SessionManager>>,
+  old_name: String,
+  new_name: Option<String>,
+  provider_id: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  mgr
+    .rename_account_group(&old_name, new_name.as_deref(), provider_id.as_deref())
     .await
 }
 
@@ -685,6 +723,15 @@ async fn remove_account(
   uuid: String,
 ) -> Result<ManagerSnapshot, String> {
   mgr.remove_account(&app, &provider_id, &uuid).await
+}
+
+#[tauri::command]
+async fn batch_remove_accounts(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  account_keys: Vec<storage::AccountKey>,
+) -> Result<ManagerSnapshot, String> {
+  mgr.batch_remove_accounts(&app, &account_keys).await
 }
 
 #[tauri::command]
@@ -1273,6 +1320,30 @@ async fn set_modal_active(
 }
 
 #[tauri::command]
+async fn focus_manager_webview(webview: tauri::Webview) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以请求焦点".to_string());
+  }
+  #[cfg(desktop)]
+  platform::focus_desktop_webview(&webview);
+  Ok(())
+}
+
+#[tauri::command]
+async fn open_muse_network_url(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  uuid: String,
+  url: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以打开 Muse 互联链接".to_string());
+  }
+  mgr.open_muse_network_url(&app, &uuid, url).await
+}
+
+#[tauri::command]
 async fn set_ui_zoom(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -1416,6 +1487,8 @@ async fn test_account_proxy(
   proxy_pool_id: Option<String>,
   proxy_pool_node_id: Option<String>,
   proxy_via_relay: Option<bool>,
+  proxy_relay_url: Option<String>,
+  proxy_skip_system_proxy: Option<bool>,
 ) -> Result<ProxyTestResult, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以测试代理连接".to_string());
@@ -1429,6 +1502,8 @@ async fn test_account_proxy(
       proxy_pool_id.as_deref(),
       proxy_pool_node_id.as_deref(),
       proxy_via_relay,
+      proxy_relay_url.as_deref(),
+      proxy_skip_system_proxy,
     )
     .await
 }
@@ -1490,6 +1565,7 @@ async fn save_proxy_pool(
   bypass_tun: Option<bool>,
   dynamic_rotating: Option<bool>,
   enable_ipv6: Option<bool>,
+  account_node_assignments: Option<Vec<session_manager::ProxyPoolAccountAssignment>>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以配置代理池".to_string());
@@ -1508,6 +1584,7 @@ async fn save_proxy_pool(
       bypass_tun.unwrap_or(true),
       dynamic_rotating.unwrap_or(false),
       enable_ipv6,
+      account_node_assignments,
     )
     .await
 }
@@ -1600,11 +1677,14 @@ async fn clear_account_data(
   webview: tauri::Webview,
   provider_id: String,
   uuid: String,
+  force: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以清理账号缓存".to_string());
   }
-  mgr.clear_account_data(&app, &provider_id, &uuid).await
+  mgr
+    .clear_account_data_with_options(&app, &provider_id, &uuid, force.unwrap_or(false))
+    .await
 }
 
 #[tauri::command]
@@ -1655,6 +1735,34 @@ async fn submit_diagnostic_report(
 }
 
 #[tauri::command]
+async fn set_user_avatar(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  avatar_url: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以修改头像".to_string());
+  }
+  mgr.set_user_avatar(&app, avatar_url).await
+}
+
+#[tauri::command]
+async fn clear_account_video_cooldown(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  provider_id: String,
+  uuid: String,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以管理视频冷却".to_string());
+  }
+  let pid = providers::ProviderId::parse(&provider_id).ok_or_else(|| "无效的服务标识".to_string())?;
+  mgr.clear_account_video_cooldown(&app, &pid, &uuid).await
+}
+
+#[tauri::command]
 async fn update_app_settings(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -1665,6 +1773,7 @@ async fn update_app_settings(
   global_shortcut: String,
   auto_approve: Option<bool>,
   isolate_same_proxy_keep_alive: Option<bool>,
+  shared_ip_warning_enabled: Option<bool>,
   max_warm_desktop_views: Option<u8>,
   idle_reclaim_mins: Option<u16>,
   silent_sync_interval_mins: Option<u16>,
@@ -1683,6 +1792,11 @@ async fn update_app_settings(
   translation_target_lang: Option<String>,
   translation_secondary_lang: Option<String>,
   translation_muse_uuids: Option<Vec<String>>,
+  muse_video_auto_switch_enabled: Option<bool>,
+  muse_video_switch_scope: Option<String>,
+  muse_video_switch_group: Option<String>,
+  muse_video_cooldown_hours: Option<u16>,
+  muse_video_max_switches: Option<u8>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以修改应用设置".to_string());
@@ -1696,6 +1810,7 @@ async fn update_app_settings(
       &global_shortcut,
       auto_approve,
       isolate_same_proxy_keep_alive,
+      shared_ip_warning_enabled,
       max_warm_desktop_views,
       idle_reclaim_mins,
       silent_sync_interval_mins,
@@ -1714,6 +1829,11 @@ async fn update_app_settings(
       translation_target_lang,
       translation_secondary_lang,
       translation_muse_uuids,
+      muse_video_auto_switch_enabled,
+      muse_video_switch_scope,
+      muse_video_switch_group,
+      muse_video_cooldown_hours,
+      muse_video_max_switches,
     )
     .await
 }
@@ -2625,6 +2745,7 @@ async fn self_hosted_sync_auth(
   username: String,
   password: String,
   invite_code: Option<String>,
+  turnstile_token: Option<String>,
   sync_passphrase: String,
   is_register: bool,
   sync_realtime_enabled: Option<bool>,
@@ -2639,6 +2760,7 @@ async fn self_hosted_sync_auth(
       username,
       password,
       invite_code,
+      turnstile_token,
       sync_passphrase,
       is_register,
       sync_realtime_enabled.unwrap_or(true),
@@ -2684,6 +2806,7 @@ async fn self_hosted_sync_logout(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn account_auth(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -2692,14 +2815,98 @@ async fn account_auth(
   username: String,
   password: String,
   invite_code: Option<String>,
+  turnstile_token: Option<String>,
   is_register: bool,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以登录叠号账号".to_string());
   }
   mgr
-    .account_auth(&app, server_url, username, password, invite_code, is_register)
+    .account_auth(
+      &app,
+      server_url,
+      username,
+      password,
+      invite_code,
+      turnstile_token,
+      is_register,
+    )
     .await
+}
+
+#[tauri::command]
+async fn account_change_password(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  old_password: String,
+  new_password: String,
+) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以修改密码".to_string());
+  }
+  mgr
+    .account_change_password(&app, old_password, new_password)
+    .await
+}
+
+#[tauri::command]
+async fn account_send_password_reset_code(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  server_url: Option<String>,
+  email: String,
+  turnstile_token: Option<String>,
+) -> Result<u64, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以发送重置密码验证码".to_string());
+  }
+  mgr
+    .account_send_password_reset_code(&app, server_url, email, turnstile_token)
+    .await
+}
+
+#[tauri::command]
+async fn account_confirm_password_reset(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  server_url: Option<String>,
+  email: String,
+  code: String,
+  new_password: String,
+) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以重置密码".to_string());
+  }
+  mgr
+    .account_confirm_password_reset(&app, server_url, email, code, new_password)
+    .await
+}
+
+#[tauri::command]
+async fn reset_cloud_e2ee_passphrase(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  new_passphrase: String,
+  push_local_now: bool,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以重置加密口令".to_string());
+  }
+  mgr
+    .reset_cloud_e2ee_passphrase(&app, new_passphrase, push_local_now)
+    .await
+}
+
+#[tauri::command]
+async fn get_server_turnstile_config(
+  mgr: State<'_, Arc<SessionManager>>,
+  server_url: Option<String>,
+) -> Result<crate::welfare::TurnstilePublicConfig, String> {
+  mgr.get_server_turnstile_config(server_url).await
 }
 
 #[tauri::command]
@@ -3023,6 +3230,76 @@ async fn save_media_url_to_downloads(
     .await
 }
 
+#[cfg(desktop)]
+const DEFAULT_DESKTOP_WINDOW_WIDTH: f64 = 1360.0;
+#[cfg(desktop)]
+const DEFAULT_DESKTOP_WINDOW_HEIGHT: f64 = 860.0;
+
+#[cfg(desktop)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+struct DesktopWindowState {
+  width: f64,
+  height: f64,
+  #[serde(default)]
+  maximized: bool,
+}
+
+#[cfg(desktop)]
+fn desktop_window_state_path(app_data_dir: &std::path::Path) -> std::path::PathBuf {
+  app_data_dir.join("desktop-window-state.json")
+}
+
+#[cfg(desktop)]
+fn load_desktop_window_state(path: &std::path::Path) -> Option<DesktopWindowState> {
+  let raw = std::fs::read_to_string(path).ok()?;
+  let st: DesktopWindowState = serde_json::from_str(&raw).ok()?;
+  if !st.width.is_finite()
+    || !st.height.is_finite()
+    || !(760.0..=7680.0).contains(&st.width)
+    || !(520.0..=4320.0).contains(&st.height)
+  {
+    return None;
+  }
+  Some(st)
+}
+
+#[cfg(desktop)]
+fn save_desktop_window_state(win: &tauri::Window, path: &std::path::Path) {
+  if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true) {
+    return;
+  }
+  let maximized = win.is_maximized().unwrap_or(false);
+  let state = if maximized {
+    let prev = load_desktop_window_state(path);
+    DesktopWindowState {
+      width: prev.as_ref().map(|s| s.width).unwrap_or(DEFAULT_DESKTOP_WINDOW_WIDTH),
+      height: prev.as_ref().map(|s| s.height).unwrap_or(DEFAULT_DESKTOP_WINDOW_HEIGHT),
+      maximized: true,
+    }
+  } else {
+    let Ok(size) = win.inner_size() else {
+      return;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let w = (size.width as f64) / scale;
+    let h = (size.height as f64) / scale;
+    if !w.is_finite() || !h.is_finite() || w < 760.0 || h < 520.0 {
+      return;
+    }
+    DesktopWindowState {
+      width: w.round(),
+      height: h.round(),
+      maximized: false,
+    }
+  };
+  if let Some(parent) = path.parent() {
+    let _ = std::fs::create_dir_all(parent);
+  }
+  if let Ok(raw) = serde_json::to_string(&state) {
+    let _ = std::fs::write(path, raw);
+  }
+}
+
 fn cleanup_stale_dropped_attachments(app_data_dir: std::path::PathBuf) {
   let dir = app_data_dir.join("dropped_attachments");
   let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -3202,12 +3479,19 @@ async fn update_group_knowledge(
   shared_context: String,
   shared_skills: Vec<GroupSharedSkill>,
   member_roles: Vec<GroupMemberRole>,
+  muse_session_mode: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以保存群聊知识配置".to_string());
   }
   let snap = mgr
-    .update_group_knowledge(group_id.clone(), shared_context, shared_skills, member_roles)
+    .update_group_knowledge(
+      group_id.clone(),
+      shared_context,
+      shared_skills,
+      member_roles,
+      muse_session_mode,
+    )
     .await?;
   mgr.enqueue_group_upsert_by_id(&app, &group_id).await;
   Ok(snap)
@@ -3249,6 +3533,7 @@ async fn upsert_external_agent(
   provider_preset: Option<String>,
   supports_vision: Option<bool>,
   enable_computer_use: Option<bool>,
+  avatar_url: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以管理 API / CLI 成员".to_string());
@@ -3267,6 +3552,7 @@ async fn upsert_external_agent(
       provider_preset,
       supports_vision,
       enable_computer_use,
+      avatar_url,
     )
     .await?;
   mgr.push_local_host_presence(&app).await;
@@ -3544,8 +3830,9 @@ async fn join_lottery(
 async fn send_account_email_code(
   manager: State<'_, Arc<SessionManager>>,
   email: String,
+  turnstile_token: Option<String>,
 ) -> Result<String, String> {
-  manager.send_account_email_code(email).await
+  manager.send_account_email_code(email, turnstile_token).await
 }
 
 #[tauri::command]
@@ -3595,6 +3882,89 @@ async fn window_control(
   #[cfg(not(desktop))]
   let _ = (app, action);
   Ok(())
+}
+
+#[tauri::command]
+async fn open_floating_panel(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  panel: String,
+) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以打开独立浮窗".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    let (clean_panel, title, default_w, default_h, min_w, min_h) = match panel.trim() {
+      "status" => ("status", "叠号 · 状态总览", 420.0_f64, 620.0_f64, 320.0_f64, 360.0_f64),
+      "notes" => ("notes", "叠号 · 笔记本", 460.0_f64, 620.0_f64, 320.0_f64, 360.0_f64),
+      _ => return Err("不支持的浮窗面板类型".to_string()),
+    };
+
+    let existing_floating = app
+      .webview_windows()
+      .keys()
+      .filter(|label| label.starts_with("floating-"))
+      .count();
+    if existing_floating >= 8 {
+      return Err("独立浮窗数量已达上限（最多 8 个），请先关闭部分窗口".to_string());
+    }
+
+    let seq = FLOATING_WINDOW_SEQ.fetch_add(1, Ordering::SeqCst);
+    let label = format!("floating-{clean_panel}-{seq}");
+    let url_path = format!("index.html?floating={clean_panel}");
+
+    let builder = tauri::WebviewWindowBuilder::new(
+      &app,
+      &label,
+      tauri::WebviewUrl::App(url_path.into()),
+    )
+    .title(title)
+    .inner_size(default_w, default_h)
+    .min_inner_size(min_w, min_h)
+    .resizable(true)
+    .decorations(true)
+    .center()
+    .disable_drag_drop_handler()
+    .on_navigation(|url| {
+      url.as_str() == "about:blank"
+        || url.scheme() == "tauri"
+        || url.domain() == Some("tauri.localhost")
+        || (cfg!(dev) && url.host_str() == Some("localhost"))
+    });
+
+    #[cfg(windows)]
+    let builder = {
+      let win_wv_base_dir = app
+        .path()
+        .app_local_data_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| format!("无法解析数据目录: {e}"))?;
+      let sw_mode = platform::windows_manager_should_use_sw_render(&win_wv_base_dir);
+      let args = platform::windows_manager_webview_args(sw_mode);
+      let wv_dir = if sw_mode {
+        win_wv_base_dir.join("manager-webview2-safe")
+      } else {
+        win_wv_base_dir.join("manager-webview2")
+      };
+      let _ = std::fs::create_dir_all(&wv_dir);
+      builder.data_directory(wv_dir).additional_browser_args(&args)
+    };
+
+    let win = builder
+      .build()
+      .map_err(|e| format!("打开独立浮窗失败: {e}"))?;
+    let _ = win.set_zoom(mgr.ui_zoom_factor());
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(label)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (app, mgr, panel);
+    Err("独立浮窗仅支持桌面端".to_string())
+  }
 }
 
 #[cfg(desktop)]
@@ -3691,7 +4061,7 @@ fn try_forward_cue_callback_from_cli() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  let _ = rustls::crypto::ring::default_provider().install_default();
+  let _ = crate::platform::default_rustls_crypto_provider().install_default();
   #[cfg(desktop)]
   if try_forward_cue_callback_from_cli() {
     return;
@@ -3707,6 +4077,35 @@ pub fn run() {
     });
 
   let builder = tauri::Builder::default();
+
+  #[cfg(desktop)]
+  let builder = builder.register_uri_scheme_protocol("musespace", |_ctx, req| {
+    let raw_path = req.uri().path();
+    let token = raw_path.strip_prefix("/preview/").unwrap_or("").trim();
+    if let Some(html) = protocol_muse::lookup_muse_space_preview_html(token) {
+      tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header(
+          "Content-Security-Policy",
+          "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'unsafe-inline' https: data: blob:; img-src https: data: blob:; font-src https: data: blob:; media-src https: data: blob:; connect-src https: data: blob:; frame-src 'none'; form-action 'none'; base-uri 'none';",
+        )
+        .body(html.into_bytes())
+        .unwrap_or_else(|_| {
+          tauri::http::Response::builder()
+            .status(500)
+            .body(b"preview response error".to_vec())
+            .expect("static response")
+        })
+    } else {
+      tauri::http::Response::builder()
+        .status(404)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .body(b"Muse Space preview not found".to_vec())
+        .expect("static 404 response")
+    }
+  });
 
   #[cfg(desktop)]
   let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -3742,6 +4141,8 @@ pub fn run() {
     .setup(|app| {
       let app_data_dir = app.path().app_data_dir()?;
       let cleanup_dir = app_data_dir.clone();
+      #[cfg(desktop)]
+      let win_state_path = desktop_window_state_path(&app_data_dir);
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
@@ -3759,14 +4160,18 @@ pub fn run() {
           Some(icon) => icon,
           None => tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?,
         };
+        let win_state_path_tray = win_state_path.clone();
         let _tray = TrayIconBuilder::with_id("main-tray")
           .icon(tray_icon)
           .menu(&tray_menu)
           .tooltip("叠号 · AI 助手账号切换器")
           .show_menu_on_left_click(false)
-          .on_menu_event(|app_handle, event| match event.id().as_ref() {
+          .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "tray_toggle" => SessionManager::toggle_main_window(app_handle),
             "tray_quit" => {
+              if let Some(win) = app_handle.get_window("main") {
+                save_desktop_window_state(&win, &win_state_path_tray);
+              }
               QUIT_REQUESTED.store(true, Ordering::SeqCst);
               app_handle.exit(0);
             }
@@ -3787,11 +4192,24 @@ pub fn run() {
           toggle: toggle_item,
           quit: quit_item,
         });
+        #[cfg(target_os = "macos")]
+        platform::disable_macos_app_nap();
         SessionManager::register_desktop_stop_shortcut(app.handle());
+
+        let saved_win_state = load_desktop_window_state(&win_state_path);
+        let init_win_w = saved_win_state
+          .as_ref()
+          .map(|s| s.width)
+          .unwrap_or(DEFAULT_DESKTOP_WINDOW_WIDTH);
+        let init_win_h = saved_win_state
+          .as_ref()
+          .map(|s| s.height)
+          .unwrap_or(DEFAULT_DESKTOP_WINDOW_HEIGHT);
+        let restore_maximized = saved_win_state.as_ref().is_some_and(|s| s.maximized);
 
         let main_window_builder = tauri::window::WindowBuilder::new(app, "main")
           .title(APP_TITLE)
-          .inner_size(1240.0, 800.0)
+          .inner_size(init_win_w, init_win_h)
           .min_inner_size(760.0, 520.0);
         #[cfg(target_os = "macos")]
         let main_window_builder = main_window_builder
@@ -3815,12 +4233,12 @@ pub fn run() {
               .inner_size()
               .ok()
               .map(|s| (s.width as f64) / scale)
-              .unwrap_or(1240.0);
+              .unwrap_or(init_win_w);
             let cur_h = main_window
               .inner_size()
               .ok()
               .map(|s| (s.height as f64) / scale)
-              .unwrap_or(800.0);
+              .unwrap_or(init_win_h);
             let max_w = (wa_w - 16.0).max(wa_w.min(760.0)).min(wa_w);
             let max_h = (wa_h - 16.0).max(wa_h.min(520.0)).min(wa_h);
             let target_w = cur_w.min(max_w).max(1.0);
@@ -3862,20 +4280,26 @@ pub fn run() {
               .disable_drag_drop_handler()
               .on_navigation(|url| {
                 url.as_str() == "about:blank"
+                  || url.as_str() == "about:srcdoc"
                   || url.scheme() == "tauri"
+                  || url.scheme() == "musespace"
                   || url.domain() == Some("tauri.localhost")
+                  || url.domain() == Some("musespace.localhost")
                   || (cfg!(dev) && url.host_str() == Some("localhost"))
               });
           #[cfg(windows)]
           let builder = {
             let args = platform::windows_manager_webview_args(sw_mode);
-            let wv_dir = if sw_mode {
-              win_wv_base_dir.join("manager-webview2-safe")
+            if sw_mode {
+              let wv_dir = win_wv_base_dir.join("manager-webview2-safe");
+              let _ = std::fs::create_dir_all(&wv_dir);
+              builder
+                .data_directory(wv_dir)
+                .additional_browser_args(&args)
+                .initialization_script("window.__maamForcePerfMode = true;")
             } else {
-              win_wv_base_dir.join("manager-webview2")
-            };
-            let _ = std::fs::create_dir_all(&wv_dir);
-            builder.data_directory(wv_dir).additional_browser_args(&args)
+              builder.additional_browser_args(&args)
+            }
           };
           builder
         };
@@ -3968,10 +4392,14 @@ pub fn run() {
                     .disable_drag_drop_handler()
                     .data_directory(safe_dir)
                     .additional_browser_args(&safe_args)
+                    .initialization_script("window.__maamForcePerfMode = true;")
                     .on_navigation(|url| {
                       url.as_str() == "about:blank"
+                        || url.as_str() == "about:srcdoc"
                         || url.scheme() == "tauri"
+                        || url.scheme() == "musespace"
                         || url.domain() == Some("tauri.localhost")
+                        || url.domain() == Some("musespace.localhost")
                         || (cfg!(dev) && url.host_str() == Some("localhost"))
                     });
                 if let Ok(new_wv) = win.add_child(
@@ -4003,7 +4431,7 @@ pub fn run() {
           let mgr_wd = Arc::clone(&session_mgr);
           let trigger_wd = Arc::clone(&trigger_sw_recreate);
           tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(12)).await;
             if MANAGER_UI_MOUNTED.load(Ordering::SeqCst) {
               return;
             }
@@ -4011,9 +4439,14 @@ pub fn run() {
             if let Some(wv) = app_wd.get_webview("manager") {
               platform::force_show_and_reload_windows_webview(&wv);
             }
-            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             if MANAGER_UI_MOUNTED.load(Ordering::SeqCst) {
               return;
+            }
+            if let Some(win) = app_wd.get_window("main") {
+              if win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true) {
+                return;
+              }
             }
             trigger_wd();
           });
@@ -4021,9 +4454,17 @@ pub fn run() {
         #[cfg(not(windows))]
         let _ = _manager_wv.set_zoom(initial_zoom);
 
+        platform::focus_desktop_webview(&_manager_wv);
+
+        if restore_maximized {
+          let _ = main_window.maximize();
+        }
+
         let app_for_resize = app.handle().clone();
         let mgr_for_resize = Arc::clone(&session_mgr);
         let resize_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let save_win_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let win_state_path_evt = win_state_path.clone();
         main_window.on_window_event(move |event| match event {
           tauri::WindowEvent::Resized(_)
           | tauri::WindowEvent::ScaleFactorChanged { .. } => {
@@ -4042,6 +4483,18 @@ pub fn run() {
                 mgr_inner.recompute_desktop_bounds(&app_inner).await;
               }
             });
+            let save_seq = save_win_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let save_seq_ref = Arc::clone(&save_win_seq);
+            let app_save = app_for_resize.clone();
+            let path_save = win_state_path_evt.clone();
+            tauri::async_runtime::spawn(async move {
+              tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+              if save_seq_ref.load(Ordering::SeqCst) == save_seq {
+                if let Some(win) = app_save.get_window("main") {
+                  save_desktop_window_state(&win, &path_save);
+                }
+              }
+            });
           }
           tauri::WindowEvent::Focused(focused) => {
             mgr_for_resize.set_main_window_focused(*focused);
@@ -4054,7 +4507,6 @@ pub fn run() {
               let app_inner = app_for_resize.clone();
               let mgr_inner = Arc::clone(&mgr_for_resize);
               tauri::async_runtime::spawn(async move {
-                #[cfg(windows)]
                 mgr_inner.recompute_desktop_bounds(&app_inner).await;
                 mgr_inner.trigger_silent_sync(&app_inner, false).await;
                 mgr_inner.trigger_cloud_pull_on_resume(&app_inner, 60_000);
@@ -4062,6 +4514,9 @@ pub fn run() {
             }
           }
           tauri::WindowEvent::CloseRequested { api, .. } => {
+            if let Some(win) = app_for_resize.get_window("main") {
+              save_desktop_window_state(&win, &win_state_path_evt);
+            }
             mgr_for_resize.trigger_telemetry_flush();
             if !QUIT_REQUESTED.load(Ordering::SeqCst) && mgr_for_resize.minimize_to_tray_enabled() {
               api.prevent_close();
@@ -4198,15 +4653,22 @@ pub fn run() {
       set_protocol_capture_enabled,
       export_protocol_capture,
       remove_account,
+      batch_remove_accounts,
       reorder_accounts,
+      batch_set_account_group,
+      rename_account_group,
       reorder_providers,
       reorder_group_chats,
       reload_account,
       clear_account_data,
+      clear_account_video_cooldown,
+      set_user_avatar,
       reveal_downloaded_file,
       pick_download_directory,
       switch_account,
       set_modal_active,
+      focus_manager_webview,
+      open_muse_network_url,
       set_ui_zoom,
       set_desktop_drawer_open,
       set_desktop_left_pane_width,
@@ -4288,6 +4750,7 @@ pub fn run() {
       send_account_email_code,
       bind_account_email,
       window_control,
+      open_floating_panel,
       open_external_url,
       export_sync_bundle,
       import_sync_bundle,
@@ -4308,6 +4771,11 @@ pub fn run() {
       self_hosted_sync_logout,
       self_hosted_sync_pull_events_now,
       account_auth,
+      account_change_password,
+      account_send_password_reset_code,
+      account_confirm_password_reset,
+      reset_cloud_e2ee_passphrase,
+      get_server_turnstile_config,
       account_refresh_profile,
       account_list_devices,
       account_revoke_device,
