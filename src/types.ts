@@ -290,6 +290,9 @@ export interface LocalGatewayConfig {
   port: number;
   allowLan: boolean;
   apiKey: string;
+  mediaEnabled?: boolean;
+  minAccountIntervalSecs?: number;
+  errorCooldownSecs?: number;
   pools: LocalGatewayPool[];
 }
 
@@ -300,6 +303,10 @@ export interface LocalGatewayStatus {
   port: number;
   allowLan: boolean;
   apiKey: string;
+  mediaEnabled?: boolean;
+  minAccountIntervalSecs?: number;
+  errorCooldownSecs?: number;
+  coolingAccounts?: number;
   baseUrl: string;
   lanUrls: string[];
   activePools: number;
@@ -322,6 +329,7 @@ export interface AppSettings {
   globalShortcut: string;
   autoApprove: boolean;
   isolateSameProxyKeepAlive: boolean;
+  sharedIpWarningEnabled?: boolean;
   maxWarmDesktopViews?: number;
   idleReclaimMins?: number;
   silentSyncIntervalMins: number;
@@ -349,6 +357,11 @@ export interface AppSettings {
   translationTargetLang?: string;
   translationSecondaryLang?: string;
   translationMuseUuids?: string[];
+  museVideoAutoSwitchEnabled?: boolean;
+  museVideoSwitchScope?: "same_group" | "specific_group" | "all";
+  museVideoSwitchGroup?: string | null;
+  museVideoCooldownHours?: number;
+  museVideoMaxSwitches?: number;
 }
 
 export type AppearanceDensity = "comfortable" | "compact";
@@ -435,10 +448,13 @@ export interface AccountRecord {
   providerId: ProviderId;
   uuid: string;
   alias: string;
+  accountEmail?: string | null;
   createdAtMs: number;
   autoAlias: boolean;
   proxyUrl: string | null;
   proxyViaRelay?: boolean;
+  proxyRelayUrl?: string | null;
+  proxySkipSystemProxy?: boolean;
   proxyPoolId?: string | null;
   proxyPoolNodeId?: string | null;
   proxySessionNonce?: string | null;
@@ -453,6 +469,8 @@ export interface AccountRecord {
   lightweightChat?: boolean;
   cueAgents?: CueAgentProfile[];
   activeCueAgentUid?: string | null;
+  videoQuotaCooldownUntilMs?: number | null;
+  groupName?: string | null;
 }
 
 export interface ConflictItem {
@@ -770,6 +788,7 @@ export interface CloudAccountDevicesResponse {
 
 export interface ProLicenseStatusSnapshot {
   enforced: boolean;
+  showProUi?: boolean;
   active: boolean;
   mode: "licensed" | "preview" | "locked" | string;
   deviceId: string;
@@ -1140,4 +1159,13 @@ export interface DiagnosticSubmitResult {
   logLines: number;
   byteSize: number;
   message: string;
+}
+
+export interface TurnstilePublicConfig {
+  enabled: boolean;
+  siteKey: string;
+  requireEmailCode: boolean;
+  requireRegister: boolean;
+  serverOrigin: string;
+  widgetBaseUrl: string;
 }
