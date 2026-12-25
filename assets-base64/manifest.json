@@ -1,11 +1,5 @@
 [
   {
-    "path": "src-tauri/icons/32x32.png",
-    "b64": "assets-base64/src-tauri__icons__32x32.png.b64",
-    "bytes": 1405,
-    "sha256": "b0c22a6aa4e501b81ab9f764c404a5566806aab5f0b165f37926f1f2cfe3625b"
-  },
-  {
     "path": "src-tauri/icons/128x128.png",
     "b64": "assets-base64/src-tauri__icons__128x128.png.b64",
     "bytes": 7680,
@@ -18,10 +12,166 @@
     "sha256": "b11fde99aeb8cbc340012efec1f29839304c5c9b947946977fb31b171062fd77"
   },
   {
-    "path": "src-tauri/icons/icon.ico",
-    "b64": "assets-base64/src-tauri__icons__icon.ico.b64",
-    "bytes": 31995,
-    "sha256": "e8736362fa4a8194283bd3467b0e3042d9cda5a1d81a43a7d71885bc0995913c"
+    "path": "src-tauri/icons/32x32.png",
+    "b64": "assets-base64/src-tauri__icons__32x32.png.b64",
+    "bytes": 1405,
+    "sha256": "b0c22a6aa4e501b81ab9f764c404a5566806aab5f0b165f37926f1f2cfe3625b"
+  },
+  {
+    "path": "src-tauri/icons/64x64.png",
+    "b64": "assets-base64/src-tauri__icons__64x64.png.b64",
+    "bytes": 3534,
+    "sha256": "742685411002cf820f393a5148a8d47c288c19e30f7040de59a6590c02e2cb0f"
+  },
+  {
+    "path": "src-tauri/icons/Square107x107Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square107x107Logo.png.b64",
+    "bytes": 6311,
+    "sha256": "70aa27ce9a259874efc471b0d3807c7c356d6693efa1f7ef08630bc5f6363977"
+  },
+  {
+    "path": "src-tauri/icons/Square142x142Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square142x142Logo.png.b64",
+    "bytes": 8788,
+    "sha256": "40f7aef11c529074edbfbd562c7d4cc28b3aa95f7c9e80ca52d4829b0ac3cf03"
+  },
+  {
+    "path": "src-tauri/icons/Square150x150Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square150x150Logo.png.b64",
+    "bytes": 9175,
+    "sha256": "4e2fe24443d98b82bac4eaccf5949e8a33d683cb8bd4e0d976d169ef64fa35fb"
+  },
+  {
+    "path": "src-tauri/icons/Square284x284Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square284x284Logo.png.b64",
+    "bytes": 18347,
+    "sha256": "a721983f5ef13939ebfcbbe985905915cf66cebedcc46e29855454b37935fa29"
+  },
+  {
+    "path": "src-tauri/icons/Square30x30Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square30x30Logo.png.b64",
+    "bytes": 1263,
+    "sha256": "9b6c9ba854b27dc563b3abdd300d1a354310df9be33d786747e11afc8101cba0"
+  },
+  {
+    "path": "src-tauri/icons/Square310x310Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square310x310Logo.png.b64",
+    "bytes": 20196,
+    "sha256": "d409aee1415e132f47fb826266bdcc6db9cf117465fa9b9918e7c276e0d405a1"
+  },
+  {
+    "path": "src-tauri/icons/Square44x44Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square44x44Logo.png.b64",
+    "bytes": 2175,
+    "sha256": "595630b4a26109a8bcf1c8f9b19342d5527a94fdd266ff9f80903d0a6f8e6ce4"
+  },
+  {
+    "path": "src-tauri/icons/Square71x71Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square71x71Logo.png.b64",
+    "bytes": 4022,
+    "sha256": "72b75946cc777b86e63d35f3159e7c84f5f5b204fc7bcfa8d87598ea96380022"
+  },
+  {
+    "path": "src-tauri/icons/Square89x89Logo.png",
+    "b64": "assets-base64/src-tauri__icons__Square89x89Logo.png.b64",
+    "bytes": 5188,
+    "sha256": "ed87fe9389a646532e46b8f9e22b06e9129a1687d94ea851db9c8f31026439f6"
+  },
+  {
+    "path": "src-tauri/icons/StoreLogo.png",
+    "b64": "assets-base64/src-tauri__icons__StoreLogo.png.b64",
+    "bytes": 2636,
+    "sha256": "f27ae265ef2e40b6702e075aa8f7a564a84fbc4a530ac9a0d43d79af6b4659dd"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-hdpi/ic_launcher.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-hdpi__ic_launcher.png.b64",
+    "bytes": 4055,
+    "sha256": "a31c458cdc6c4d9d2b2c111814e7967cb4d2e7735670b5c34286e0c7907d8c17"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-hdpi/ic_launcher_foreground.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-hdpi__ic_launcher_foreground.png.b64",
+    "bytes": 10031,
+    "sha256": "79dac8cb392fb123ad0de4ab5394d5a0a21aa3b5aca1e3732f03ffb8b54effb9"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-hdpi/ic_launcher_round.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-hdpi__ic_launcher_round.png.b64",
+    "bytes": 4055,
+    "sha256": "a31c458cdc6c4d9d2b2c111814e7967cb4d2e7735670b5c34286e0c7907d8c17"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-mdpi/ic_launcher.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-mdpi__ic_launcher.png.b64",
+    "bytes": 2416,
+    "sha256": "674ebb64d0044f6f888369909d9f8d1a9edbb2166b186efa13d80de265125bfd"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-mdpi/ic_launcher_foreground.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-mdpi__ic_launcher_foreground.png.b64",
+    "bytes": 6452,
+    "sha256": "276d9036e6751d3c34be912e60fe0d5cf9e47755e872de390d6ddaf11804e7d1"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-mdpi/ic_launcher_round.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-mdpi__ic_launcher_round.png.b64",
+    "bytes": 2416,
+    "sha256": "674ebb64d0044f6f888369909d9f8d1a9edbb2166b186efa13d80de265125bfd"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xhdpi/ic_launcher.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xhdpi__ic_launcher.png.b64",
+    "bytes": 5718,
+    "sha256": "349e367db66ab83c29d262f002741f4f9a800978622cba2103a558222101429c"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xhdpi/ic_launcher_foreground.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xhdpi__ic_launcher_foreground.png.b64",
+    "bytes": 13314,
+    "sha256": "d8573b8d9082ac25f5b709c0cdab00ffe2b354b83d3cea433b2f369f7cce84bf"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xhdpi/ic_launcher_round.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xhdpi__ic_launcher_round.png.b64",
+    "bytes": 5718,
+    "sha256": "349e367db66ab83c29d262f002741f4f9a800978622cba2103a558222101429c"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xxhdpi/ic_launcher.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xxhdpi__ic_launcher.png.b64",
+    "bytes": 8705,
+    "sha256": "8913f640cf2682ed0207fddc6aa48b07859405ba06d3eeb0238d946244c610c5"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_foreground.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xxhdpi__ic_launcher_foreground.png.b64",
+    "bytes": 20995,
+    "sha256": "bf437cf27177039775d2b18f6abd4c7f05ac0f5d43c3cd0e5a0e12a1540a4f7d"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xxhdpi/ic_launcher_round.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xxhdpi__ic_launcher_round.png.b64",
+    "bytes": 8705,
+    "sha256": "8913f640cf2682ed0207fddc6aa48b07859405ba06d3eeb0238d946244c610c5"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xxxhdpi__ic_launcher.png.b64",
+    "bytes": 11779,
+    "sha256": "e4d2b81077d5dd6d95963e88110928350268b79edcae643fdbc8be6f75fe93b7"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xxxhdpi__ic_launcher_foreground.png.b64",
+    "bytes": 28541,
+    "sha256": "05fe6a1d02528f68b5c33f9c7112e63969c28b316b3c8e6856303f3bbd9ecf52"
+  },
+  {
+    "path": "src-tauri/icons/android/mipmap-xxxhdpi/ic_launcher_round.png",
+    "b64": "assets-base64/src-tauri__icons__android__mipmap-xxxhdpi__ic_launcher_round.png.b64",
+    "bytes": 11779,
+    "sha256": "e4d2b81077d5dd6d95963e88110928350268b79edcae643fdbc8be6f75fe93b7"
   },
   {
     "path": "src-tauri/icons/icon.icns",
@@ -30,16 +180,124 @@
     "sha256": "546ddd4013d18326aa49a4554d98c58bfd6f09ce617cc67ca1d3838850ac3616"
   },
   {
+    "path": "src-tauri/icons/icon.ico",
+    "b64": "assets-base64/src-tauri__icons__icon.ico.b64",
+    "bytes": 31995,
+    "sha256": "e8736362fa4a8194283bd3467b0e3042d9cda5a1d81a43a7d71885bc0995913c"
+  },
+  {
     "path": "src-tauri/icons/icon.png",
     "b64": "assets-base64/src-tauri__icons__icon.png.b64",
     "bytes": 29975,
     "sha256": "3dc74fd834396b05754d9f012fb3c27330644ae94b2b1211f3fd236bd6cfc564"
   },
   {
-    "path": "src-tauri/icons/64x64.png",
-    "b64": "assets-base64/src-tauri__icons__64x64.png.b64",
-    "bytes": 3534,
-    "sha256": "742685411002cf820f393a5148a8d47c288c19e30f7040de59a6590c02e2cb0f"
+    "path": "src-tauri/icons/ios/AppIcon-20x20@1x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-20x20@1x.png.b64",
+    "bytes": 743,
+    "sha256": "3b23c0a40b1ef24934da190c4a7f371c5448051a9b080ba795fb5aac9ebb434c"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-20x20@2x-1.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-20x20@2x-1.png.b64",
+    "bytes": 1879,
+    "sha256": "b769ef42564be7d03ebf0c26e7407169088727d43002ce6580479529cd435c2b"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-20x20@2x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-20x20@2x.png.b64",
+    "bytes": 1879,
+    "sha256": "b769ef42564be7d03ebf0c26e7407169088727d43002ce6580479529cd435c2b"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-20x20@3x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-20x20@3x.png.b64",
+    "bytes": 3305,
+    "sha256": "f9963349cf0b1e3ded837226ba2926db46d74feac45a094b70e105aa941ce6b0"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-29x29@1x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-29x29@1x.png.b64",
+    "bytes": 1195,
+    "sha256": "63584ddf9917a9806304a9b525dad80f52aeab88d3906591a576be3fa6346df3"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-29x29@2x-1.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-29x29@2x-1.png.b64",
+    "bytes": 3066,
+    "sha256": "9d62c38a78f20da8c38ebe38337b34fec9fcfbb595c9644a33590466db099880"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-29x29@2x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-29x29@2x.png.b64",
+    "bytes": 3066,
+    "sha256": "9d62c38a78f20da8c38ebe38337b34fec9fcfbb595c9644a33590466db099880"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-29x29@3x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-29x29@3x.png.b64",
+    "bytes": 5090,
+    "sha256": "1ea69f52173a34b85959ab7df34e16f2716af28435e1fc3eeb0e4f1d6f001020"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-40x40@1x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-40x40@1x.png.b64",
+    "bytes": 1879,
+    "sha256": "b769ef42564be7d03ebf0c26e7407169088727d43002ce6580479529cd435c2b"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-40x40@2x-1.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-40x40@2x-1.png.b64",
+    "bytes": 4570,
+    "sha256": "edc41f6dc52155e6566a26873972ab9097b3fdb46454d27e30c6931c066c4105"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-40x40@2x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-40x40@2x.png.b64",
+    "bytes": 4570,
+    "sha256": "edc41f6dc52155e6566a26873972ab9097b3fdb46454d27e30c6931c066c4105"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-40x40@3x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-40x40@3x.png.b64",
+    "bytes": 7182,
+    "sha256": "89e85dfa709cb75ade70d324f9691d352f374f4b14d1935e50f71822d5f0a007"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-512@2x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-512@2x.png.b64",
+    "bytes": 15771,
+    "sha256": "5133022a17bbb2846e65d68274613ac2663cefe6158f5a4e9682fd8f29133f80"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-60x60@2x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-60x60@2x.png.b64",
+    "bytes": 7182,
+    "sha256": "89e85dfa709cb75ade70d324f9691d352f374f4b14d1935e50f71822d5f0a007"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-60x60@3x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-60x60@3x.png.b64",
+    "bytes": 10869,
+    "sha256": "46a96900d2401f154e6c414fb9af092281f8a7d3110e3cbf1675ef6694238404"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-76x76@1x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-76x76@1x.png.b64",
+    "bytes": 4270,
+    "sha256": "c251705364f7f09f26b95b3d774c4bdb9943e1d59bdd4815de55597d67b0ea6f"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-76x76@2x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-76x76@2x.png.b64",
+    "bytes": 9238,
+    "sha256": "8cb723866fd4c4caee2de45e891eb37b943ea1f44babbbbb3c846a1b7fc229c0"
+  },
+  {
+    "path": "src-tauri/icons/ios/AppIcon-83.5x83.5@2x.png",
+    "b64": "assets-base64/src-tauri__icons__ios__AppIcon-83.5x83.5@2x.png.b64",
+    "bytes": 10332,
+    "sha256": "b0d9988ccf7af903b52a02a9105884fcdaefc34b70a8d90e7b42bba306e9cb0a"
   },
   {
     "path": "public/logos/cue.png",
@@ -90,6 +348,12 @@
     "sha256": "f060e16877432c7e344788348d7240a1e1fa4f624f69f596b5c5be582e6e24f8"
   },
   {
+    "path": "browser-extension/icons/128.png",
+    "b64": "assets-base64/browser-extension__icons__128.png.b64",
+    "bytes": 7680,
+    "sha256": "7c55ad20eaf23027aea17c9e1a41e2eb9c2de24fa1beb5156e09a97e9dad9cbb"
+  },
+  {
     "path": "browser-extension/icons/32.png",
     "b64": "assets-base64/browser-extension__icons__32.png.b64",
     "bytes": 1405,
@@ -100,185 +364,5 @@
     "b64": "assets-base64/browser-extension__icons__64.png.b64",
     "bytes": 3534,
     "sha256": "742685411002cf820f393a5148a8d47c288c19e30f7040de59a6590c02e2cb0f"
-  },
-  {
-    "path": "browser-extension/icons/128.png",
-    "b64": "assets-base64/browser-extension__icons__128.png.b64",
-    "bytes": 7680,
-    "sha256": "7c55ad20eaf23027aea17c9e1a41e2eb9c2de24fa1beb5156e09a97e9dad9cbb"
-  },
-  {
-    "path": "public/office/office-bg.webp",
-    "b64": "assets-base64/public__office__office-bg.webp.b64",
-    "bytes": 430766,
-    "sha256": "fb25574165b34d8e9426079fcff640df28eb7054541a0d5173c0becd1860c332"
-  },
-  {
-    "path": "public/office/sprites/acc-bow.webp",
-    "b64": "assets-base64/public__office__sprites__acc-bow.webp.b64",
-    "bytes": 19066,
-    "sha256": "22fe9b888bf5d9367fe4b7aa69bb70a270f887e63624a309a1c93337a22b9de0"
-  },
-  {
-    "path": "public/office/sprites/acc-bowtie.webp",
-    "b64": "assets-base64/public__office__sprites__acc-bowtie.webp.b64",
-    "bytes": 10968,
-    "sha256": "cecd6a7e1ae7cdd7cf9577dc4fc239ed150ffac16d3c27c9a3e42453469e0825"
-  },
-  {
-    "path": "public/office/sprites/acc-cap.webp",
-    "b64": "assets-base64/public__office__sprites__acc-cap.webp.b64",
-    "bytes": 14140,
-    "sha256": "040738530fc355814ee6c8ef8f17af9068c75844c8783fdfb007dc97cfcc7652"
-  },
-  {
-    "path": "public/office/sprites/acc-flower.webp",
-    "b64": "assets-base64/public__office__sprites__acc-flower.webp.b64",
-    "bytes": 16644,
-    "sha256": "26ecea424265408c4d9090d1e13e7af14dadc9f42829ce1b601a7f54c15a27ec"
-  },
-  {
-    "path": "public/office/sprites/acc-glasses.webp",
-    "b64": "assets-base64/public__office__sprites__acc-glasses.webp.b64",
-    "bytes": 18296,
-    "sha256": "29d83aacd60d676de7740ae8c06e15df7155b73d1bf26f676bec1a6bc2993e55"
-  },
-  {
-    "path": "public/office/sprites/acc-headphones.webp",
-    "b64": "assets-base64/public__office__sprites__acc-headphones.webp.b64",
-    "bytes": 19398,
-    "sha256": "016e0cdc1df3d8bd9935f80c8027bea9aa44a70dcf389dec0a635c2d0597db7e"
-  },
-  {
-    "path": "public/office/sprites/acc-scarf.webp",
-    "b64": "assets-base64/public__office__sprites__acc-scarf.webp.b64",
-    "bytes": 17830,
-    "sha256": "710bee95e90a37d938b716210d36eb795b72a367fba76e25d989941ce0f9d2c9"
-  },
-  {
-    "path": "public/office/sprites/acc-star.webp",
-    "b64": "assets-base64/public__office__sprites__acc-star.webp.b64",
-    "bytes": 15892,
-    "sha256": "bfa42b1dce92394966b480fb1c166f7b1e2d27198542e2847b69546aea6c63ce"
-  },
-  {
-    "path": "public/office/sprites/blink.webp",
-    "b64": "assets-base64/public__office__sprites__blink.webp.b64",
-    "bytes": 18276,
-    "sha256": "0c7eba4c3ef03cbac7d9476ce1ab3b55118edba1dd14eb75b5f8e348c43804dc"
-  },
-  {
-    "path": "public/office/sprites/coffee.webp",
-    "b64": "assets-base64/public__office__sprites__coffee.webp.b64",
-    "bytes": 18354,
-    "sha256": "cc38b886692d4c22f4c56feddf382724a4b71be1245a7c07bd0e072d0239de30"
-  },
-  {
-    "path": "public/office/sprites/idle0.webp",
-    "b64": "assets-base64/public__office__sprites__idle0.webp.b64",
-    "bytes": 18250,
-    "sha256": "d47d9aa7d9cb43b64e1c2ac00bbe832054c4907e45d41ce0902c5e51fa4e7490"
-  },
-  {
-    "path": "public/office/sprites/idle1.webp",
-    "b64": "assets-base64/public__office__sprites__idle1.webp.b64",
-    "bytes": 16164,
-    "sha256": "7e2e773e4d75db1eef7efb505c0c8571ef40badb20cddc4940f2b727d5add415"
-  },
-  {
-    "path": "public/office/sprites/phone.webp",
-    "b64": "assets-base64/public__office__sprites__phone.webp.b64",
-    "bytes": 18140,
-    "sha256": "a6785aa6d7a3d10e1ca719a8c11d2420009e49dfe98243ee99e7d272fe06b8e5"
-  },
-  {
-    "path": "public/office/sprites/sleep.webp",
-    "b64": "assets-base64/public__office__sprites__sleep.webp.b64",
-    "bytes": 14548,
-    "sha256": "c6051d7f91e8520a372ee878e1a1a1c81cee2e8b260b565f27b85e8d3649b40c"
-  },
-  {
-    "path": "public/office/sprites/standcoffee.webp",
-    "b64": "assets-base64/public__office__sprites__standcoffee.webp.b64",
-    "bytes": 17822,
-    "sha256": "586bd78894ef1c0939d251533dacc283c76ce524e7baf6f9c67f00ed2db55d5b"
-  },
-  {
-    "path": "public/office/sprites/stretch.webp",
-    "b64": "assets-base64/public__office__sprites__stretch.webp.b64",
-    "bytes": 21310,
-    "sha256": "247ef72d4cf46845d9b72888330a1af14a25579cd86e2b9e6ba32f1904a3b47f"
-  },
-  {
-    "path": "public/office/sprites/type0.webp",
-    "b64": "assets-base64/public__office__sprites__type0.webp.b64",
-    "bytes": 16902,
-    "sha256": "ba647ed198a0f9318b18a68e678b14f89d66587b50ff23a56adb8c066fcf65fe"
-  },
-  {
-    "path": "public/office/sprites/type1.webp",
-    "b64": "assets-base64/public__office__sprites__type1.webp.b64",
-    "bytes": 18078,
-    "sha256": "2e0c9460cd638b88b118b07757a3e66648c2d270e279445cba7068dc2e31db17"
-  },
-  {
-    "path": "public/office/sprites/type2.webp",
-    "b64": "assets-base64/public__office__sprites__type2.webp.b64",
-    "bytes": 17316,
-    "sha256": "36acd57c6b5fadbacce6cbc160bd61df22ea5b5a0f1c37f55ce9e7ae899deedd"
-  },
-  {
-    "path": "public/office/sprites/walk0.webp",
-    "b64": "assets-base64/public__office__sprites__walk0.webp.b64",
-    "bytes": 16292,
-    "sha256": "f2f0ffd2138fe3fcb0fad640bbf53aec1b7e4831d4422153f3d096a25307d9d6"
-  },
-  {
-    "path": "public/office/sprites/walk1.webp",
-    "b64": "assets-base64/public__office__sprites__walk1.webp.b64",
-    "bytes": 13898,
-    "sha256": "508135ce15537d490893e808f27d22654518a993f8edcf69e77bfc7167b7ab92"
-  },
-  {
-    "path": "public/office/sprites/walk2.webp",
-    "b64": "assets-base64/public__office__sprites__walk2.webp.b64",
-    "bytes": 15736,
-    "sha256": "003e9587c7bec5c2993f38c85ffafa6e487d950c4d6f47fb624d0b412c77cd4e"
-  },
-  {
-    "path": "public/office/sprites/walk3.webp",
-    "b64": "assets-base64/public__office__sprites__walk3.webp.b64",
-    "bytes": 17502,
-    "sha256": "f667718fdb78fd60c948ac7b5cb2fe4909b64b0270a2886a2487ecebba893bf0"
-  },
-  {
-    "path": "public/office/sprites/walk4.webp",
-    "b64": "assets-base64/public__office__sprites__walk4.webp.b64",
-    "bytes": 17718,
-    "sha256": "72bb7ba2ba65c40950696cce23ac8547892e8e0685e47d52c9d1c9e3deadc614"
-  },
-  {
-    "path": "public/office/sprites/walk5.webp",
-    "b64": "assets-base64/public__office__sprites__walk5.webp.b64",
-    "bytes": 14064,
-    "sha256": "bb191166b2f6a35ee9f214efd5d033a215c8873b09904cf700014c9252a7f73a"
-  },
-  {
-    "path": "public/office/sprites/walk6.webp",
-    "b64": "assets-base64/public__office__sprites__walk6.webp.b64",
-    "bytes": 16360,
-    "sha256": "f328c46a0d5bd2956f778314b878c81731e17ff625fc02a01c96e481e3df2775"
-  },
-  {
-    "path": "public/office/sprites/walk7.webp",
-    "b64": "assets-base64/public__office__sprites__walk7.webp.b64",
-    "bytes": 15748,
-    "sha256": "e30252b7ea783cd972ff08580d8d86558f11f331aaf1b82501d33ac7cb15148f"
-  },
-  {
-    "path": "public/office/sprites/wave.webp",
-    "b64": "assets-base64/public__office__sprites__wave.webp.b64",
-    "bytes": 18340,
-    "sha256": "dc38f2c1728970c255d013299c05bc82da6ba85c0934cb0122de8066e2b8f9b5"
   }
 ]
