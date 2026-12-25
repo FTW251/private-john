@@ -1163,6 +1163,71 @@ pub async fn join_lottery(
   })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnstilePublicConfig {
+  pub enabled: bool,
+  pub site_key: String,
+  pub require_email_code: bool,
+  pub require_register: bool,
+  pub server_origin: String,
+  pub widget_base_url: String,
+}
+
+pub async fn fetch_server_turnstile_config(base_url: &str) -> Result<TurnstilePublicConfig, String> {
+  let clean_base = is_allowed_server_base(base_url)
+    .ok_or_else(|| "服务端地址无效".to_string())?;
+  let parsed = Url::parse(&clean_base).map_err(|_| "服务端地址无效".to_string())?;
+  let server_origin = parsed.origin().ascii_serialization();
+  let widget_base_url = format!("{clean_base}/v1/auth/turnstile");
+  let client = shared_http_client()?;
+  let url = format!("{clean_base}/health");
+  let resp = client
+    .get(&url)
+    .timeout(Duration::from_secs(8))
+    .send()
+    .await
+    .map_err(|e| format!("读取服务端验证配置失败: {e}"))?;
+  if !resp.status().is_success() {
+    return Ok(TurnstilePublicConfig {
+      server_origin,
+      widget_base_url,
+      ..Default::default()
+    });
+  }
+  let val: Value = resp.json().await.unwrap_or(Value::Null);
+  let ts = val.get("turnstile");
+  let enabled = ts
+    .and_then(|v| v.get("enabled"))
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+  let site_key = ts
+    .and_then(|v| v.get("siteKey"))
+    .and_then(|v| v.as_str())
+    .unwrap_or("")
+    .trim()
+    .to_string();
+  let active = enabled && !site_key.is_empty();
+  let require_email_code = active
+    && ts
+      .and_then(|v| v.get("requireEmailCode"))
+      .and_then(|v| v.as_bool())
+      .unwrap_or(false);
+  let require_register = active
+    && ts
+      .and_then(|v| v.get("requireRegister"))
+      .and_then(|v| v.as_bool())
+      .unwrap_or(false);
+  Ok(TurnstilePublicConfig {
+    enabled: active,
+    site_key,
+    require_email_code,
+    require_register,
+    server_origin,
+    widget_base_url,
+  })
+}
+
 pub async fn send_account_email_code(
   base_url: &str,
   token: &str,
