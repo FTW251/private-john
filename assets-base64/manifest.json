@@ -2,44 +2,44 @@
   {
     "path": "src-tauri/icons/32x32.png",
     "b64": "assets-base64/src-tauri__icons__32x32.png.b64",
-    "bytes": 649,
-    "sha256": "bffeb5a7827dd459e7b11f95de78a8f5c8b12927ea57d72de1386a502a5a4d8b"
+    "bytes": 1405,
+    "sha256": "b0c22a6aa4e501b81ab9f764c404a5566806aab5f0b165f37926f1f2cfe3625b"
   },
   {
     "path": "src-tauri/icons/128x128.png",
     "b64": "assets-base64/src-tauri__icons__128x128.png.b64",
-    "bytes": 2178,
-    "sha256": "73f456494dfa0f7f39ff13b236a5e3493e8acbd0c53c2b62b504e40047d93c74"
+    "bytes": 7680,
+    "sha256": "7c55ad20eaf23027aea17c9e1a41e2eb9c2de24fa1beb5156e09a97e9dad9cbb"
   },
   {
     "path": "src-tauri/icons/128x128@2x.png",
     "b64": "assets-base64/src-tauri__icons__128x128@2x.png.b64",
-    "bytes": 4436,
-    "sha256": "a3fd0f6ce60054c858fd2dcb120af3383e310e83b001cebadfbde2cf7ce5ae01"
+    "bytes": 15377,
+    "sha256": "b11fde99aeb8cbc340012efec1f29839304c5c9b947946977fb31b171062fd77"
   },
   {
     "path": "src-tauri/icons/icon.ico",
     "b64": "assets-base64/src-tauri__icons__icon.ico.b64",
-    "bytes": 8992,
-    "sha256": "485c8313d5c31e59ffd715af2c4b0936a923b536caeec90b14e855a0fc4e3f6e"
+    "bytes": 31995,
+    "sha256": "e8736362fa4a8194283bd3467b0e3042d9cda5a1d81a43a7d71885bc0995913c"
   },
   {
     "path": "src-tauri/icons/icon.icns",
     "b64": "assets-base64/src-tauri__icons__icon.icns.b64",
-    "bytes": 52052,
-    "sha256": "7ef0f6d46d81ae572a7c09eb354c6d151f6b5b258b4bfd0fb7e4e8cdcc757ac4"
+    "bytes": 93737,
+    "sha256": "546ddd4013d18326aa49a4554d98c58bfd6f09ce617cc67ca1d3838850ac3616"
   },
   {
     "path": "src-tauri/icons/icon.png",
     "b64": "assets-base64/src-tauri__icons__icon.png.b64",
-    "bytes": 8548,
-    "sha256": "165adb27e42a00db1c34c001b0ef5a370805167d876c8de36ac03f31ffa2ee05"
+    "bytes": 29975,
+    "sha256": "3dc74fd834396b05754d9f012fb3c27330644ae94b2b1211f3fd236bd6cfc564"
   },
   {
     "path": "src-tauri/icons/64x64.png",
     "b64": "assets-base64/src-tauri__icons__64x64.png.b64",
-    "bytes": 1231,
-    "sha256": "21176c92f871de08b742824683a0a66d79bc34a5c9125cc9df3a1ac4af9b85dc"
+    "bytes": 3534,
+    "sha256": "742685411002cf820f393a5148a8d47c288c19e30f7040de59a6590c02e2cb0f"
   },
   {
     "path": "public/logos/cue.png",
@@ -92,19 +92,193 @@
   {
     "path": "browser-extension/icons/32.png",
     "b64": "assets-base64/browser-extension__icons__32.png.b64",
-    "bytes": 649,
-    "sha256": "bffeb5a7827dd459e7b11f95de78a8f5c8b12927ea57d72de1386a502a5a4d8b"
+    "bytes": 1405,
+    "sha256": "b0c22a6aa4e501b81ab9f764c404a5566806aab5f0b165f37926f1f2cfe3625b"
   },
   {
     "path": "browser-extension/icons/64.png",
     "b64": "assets-base64/browser-extension__icons__64.png.b64",
-    "bytes": 1231,
-    "sha256": "21176c92f871de08b742824683a0a66d79bc34a5c9125cc9df3a1ac4af9b85dc"
+    "bytes": 3534,
+    "sha256": "742685411002cf820f393a5148a8d47c288c19e30f7040de59a6590c02e2cb0f"
   },
   {
     "path": "browser-extension/icons/128.png",
     "b64": "assets-base64/browser-extension__icons__128.png.b64",
-    "bytes": 2178,
-    "sha256": "73f456494dfa0f7f39ff13b236a5e3493e8acbd0c53c2b62b504e40047d93c74"
+    "bytes": 7680,
+    "sha256": "7c55ad20eaf23027aea17c9e1a41e2eb9c2de24fa1beb5156e09a97e9dad9cbb"
+  },
+  {
+    "path": "public/office/office-bg.webp",
+    "b64": "assets-base64/public__office__office-bg.webp.b64",
+    "bytes": 430766,
+    "sha256": "fb25574165b34d8e9426079fcff640df28eb7054541a0d5173c0becd1860c332"
+  },
+  {
+    "path": "public/office/sprites/acc-bow.webp",
+    "b64": "assets-base64/public__office__sprites__acc-bow.webp.b64",
+    "bytes": 19066,
+    "sha256": "22fe9b888bf5d9367fe4b7aa69bb70a270f887e63624a309a1c93337a22b9de0"
+  },
+  {
+    "path": "public/office/sprites/acc-bowtie.webp",
+    "b64": "assets-base64/public__office__sprites__acc-bowtie.webp.b64",
+    "bytes": 10968,
+    "sha256": "cecd6a7e1ae7cdd7cf9577dc4fc239ed150ffac16d3c27c9a3e42453469e0825"
+  },
+  {
+    "path": "public/office/sprites/acc-cap.webp",
+    "b64": "assets-base64/public__office__sprites__acc-cap.webp.b64",
+    "bytes": 14140,
+    "sha256": "040738530fc355814ee6c8ef8f17af9068c75844c8783fdfb007dc97cfcc7652"
+  },
+  {
+    "path": "public/office/sprites/acc-flower.webp",
+    "b64": "assets-base64/public__office__sprites__acc-flower.webp.b64",
+    "bytes": 16644,
+    "sha256": "26ecea424265408c4d9090d1e13e7af14dadc9f42829ce1b601a7f54c15a27ec"
+  },
+  {
+    "path": "public/office/sprites/acc-glasses.webp",
+    "b64": "assets-base64/public__office__sprites__acc-glasses.webp.b64",
+    "bytes": 18296,
+    "sha256": "29d83aacd60d676de7740ae8c06e15df7155b73d1bf26f676bec1a6bc2993e55"
+  },
+  {
+    "path": "public/office/sprites/acc-headphones.webp",
+    "b64": "assets-base64/public__office__sprites__acc-headphones.webp.b64",
+    "bytes": 19398,
+    "sha256": "016e0cdc1df3d8bd9935f80c8027bea9aa44a70dcf389dec0a635c2d0597db7e"
+  },
+  {
+    "path": "public/office/sprites/acc-scarf.webp",
+    "b64": "assets-base64/public__office__sprites__acc-scarf.webp.b64",
+    "bytes": 17830,
+    "sha256": "710bee95e90a37d938b716210d36eb795b72a367fba76e25d989941ce0f9d2c9"
+  },
+  {
+    "path": "public/office/sprites/acc-star.webp",
+    "b64": "assets-base64/public__office__sprites__acc-star.webp.b64",
+    "bytes": 15892,
+    "sha256": "bfa42b1dce92394966b480fb1c166f7b1e2d27198542e2847b69546aea6c63ce"
+  },
+  {
+    "path": "public/office/sprites/blink.webp",
+    "b64": "assets-base64/public__office__sprites__blink.webp.b64",
+    "bytes": 18276,
+    "sha256": "0c7eba4c3ef03cbac7d9476ce1ab3b55118edba1dd14eb75b5f8e348c43804dc"
+  },
+  {
+    "path": "public/office/sprites/coffee.webp",
+    "b64": "assets-base64/public__office__sprites__coffee.webp.b64",
+    "bytes": 18354,
+    "sha256": "cc38b886692d4c22f4c56feddf382724a4b71be1245a7c07bd0e072d0239de30"
+  },
+  {
+    "path": "public/office/sprites/idle0.webp",
+    "b64": "assets-base64/public__office__sprites__idle0.webp.b64",
+    "bytes": 18250,
+    "sha256": "d47d9aa7d9cb43b64e1c2ac00bbe832054c4907e45d41ce0902c5e51fa4e7490"
+  },
+  {
+    "path": "public/office/sprites/idle1.webp",
+    "b64": "assets-base64/public__office__sprites__idle1.webp.b64",
+    "bytes": 16164,
+    "sha256": "7e2e773e4d75db1eef7efb505c0c8571ef40badb20cddc4940f2b727d5add415"
+  },
+  {
+    "path": "public/office/sprites/phone.webp",
+    "b64": "assets-base64/public__office__sprites__phone.webp.b64",
+    "bytes": 18140,
+    "sha256": "a6785aa6d7a3d10e1ca719a8c11d2420009e49dfe98243ee99e7d272fe06b8e5"
+  },
+  {
+    "path": "public/office/sprites/sleep.webp",
+    "b64": "assets-base64/public__office__sprites__sleep.webp.b64",
+    "bytes": 14548,
+    "sha256": "c6051d7f91e8520a372ee878e1a1a1c81cee2e8b260b565f27b85e8d3649b40c"
+  },
+  {
+    "path": "public/office/sprites/standcoffee.webp",
+    "b64": "assets-base64/public__office__sprites__standcoffee.webp.b64",
+    "bytes": 17822,
+    "sha256": "586bd78894ef1c0939d251533dacc283c76ce524e7baf6f9c67f00ed2db55d5b"
+  },
+  {
+    "path": "public/office/sprites/stretch.webp",
+    "b64": "assets-base64/public__office__sprites__stretch.webp.b64",
+    "bytes": 21310,
+    "sha256": "247ef72d4cf46845d9b72888330a1af14a25579cd86e2b9e6ba32f1904a3b47f"
+  },
+  {
+    "path": "public/office/sprites/type0.webp",
+    "b64": "assets-base64/public__office__sprites__type0.webp.b64",
+    "bytes": 16902,
+    "sha256": "ba647ed198a0f9318b18a68e678b14f89d66587b50ff23a56adb8c066fcf65fe"
+  },
+  {
+    "path": "public/office/sprites/type1.webp",
+    "b64": "assets-base64/public__office__sprites__type1.webp.b64",
+    "bytes": 18078,
+    "sha256": "2e0c9460cd638b88b118b07757a3e66648c2d270e279445cba7068dc2e31db17"
+  },
+  {
+    "path": "public/office/sprites/type2.webp",
+    "b64": "assets-base64/public__office__sprites__type2.webp.b64",
+    "bytes": 17316,
+    "sha256": "36acd57c6b5fadbacce6cbc160bd61df22ea5b5a0f1c37f55ce9e7ae899deedd"
+  },
+  {
+    "path": "public/office/sprites/walk0.webp",
+    "b64": "assets-base64/public__office__sprites__walk0.webp.b64",
+    "bytes": 16292,
+    "sha256": "f2f0ffd2138fe3fcb0fad640bbf53aec1b7e4831d4422153f3d096a25307d9d6"
+  },
+  {
+    "path": "public/office/sprites/walk1.webp",
+    "b64": "assets-base64/public__office__sprites__walk1.webp.b64",
+    "bytes": 13898,
+    "sha256": "508135ce15537d490893e808f27d22654518a993f8edcf69e77bfc7167b7ab92"
+  },
+  {
+    "path": "public/office/sprites/walk2.webp",
+    "b64": "assets-base64/public__office__sprites__walk2.webp.b64",
+    "bytes": 15736,
+    "sha256": "003e9587c7bec5c2993f38c85ffafa6e487d950c4d6f47fb624d0b412c77cd4e"
+  },
+  {
+    "path": "public/office/sprites/walk3.webp",
+    "b64": "assets-base64/public__office__sprites__walk3.webp.b64",
+    "bytes": 17502,
+    "sha256": "f667718fdb78fd60c948ac7b5cb2fe4909b64b0270a2886a2487ecebba893bf0"
+  },
+  {
+    "path": "public/office/sprites/walk4.webp",
+    "b64": "assets-base64/public__office__sprites__walk4.webp.b64",
+    "bytes": 17718,
+    "sha256": "72bb7ba2ba65c40950696cce23ac8547892e8e0685e47d52c9d1c9e3deadc614"
+  },
+  {
+    "path": "public/office/sprites/walk5.webp",
+    "b64": "assets-base64/public__office__sprites__walk5.webp.b64",
+    "bytes": 14064,
+    "sha256": "bb191166b2f6a35ee9f214efd5d033a215c8873b09904cf700014c9252a7f73a"
+  },
+  {
+    "path": "public/office/sprites/walk6.webp",
+    "b64": "assets-base64/public__office__sprites__walk6.webp.b64",
+    "bytes": 16360,
+    "sha256": "f328c46a0d5bd2956f778314b878c81731e17ff625fc02a01c96e481e3df2775"
+  },
+  {
+    "path": "public/office/sprites/walk7.webp",
+    "b64": "assets-base64/public__office__sprites__walk7.webp.b64",
+    "bytes": 15748,
+    "sha256": "e30252b7ea783cd972ff08580d8d86558f11f331aaf1b82501d33ac7cb15148f"
+  },
+  {
+    "path": "public/office/sprites/wave.webp",
+    "b64": "assets-base64/public__office__sprites__wave.webp.b64",
+    "bytes": 18340,
+    "sha256": "dc38f2c1728970c255d013299c05bc82da6ba85c0934cb0122de8066e2b8f9b5"
   }
 ]

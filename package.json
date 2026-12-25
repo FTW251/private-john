@@ -15,6 +15,7 @@
     "@tauri-apps/api": "2.12.5",
     "@xyflow/react": "^13.1.0",
     "pdfjs-dist": "^6.5.438",
+    "pixi.js": "^8.24.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

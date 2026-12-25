@@ -1,20 +1,26 @@
 :root {
-  --rail-bg: #f2f5fa;
-  --rail-hover: #e7ecf5;
-  --rail-active: #e3eeff;
-  --list-bg: #ffffff;
-  --stage-bg: #f7f9fc;
-  --card-hover: #f5f8fc;
-  --card-active: #eff6ff;
-  --card-active-border: #c7dfff;
-  --border: #e6ebf2;
-  --border-strong: #d0dae7;
-  --text-main: #111827;
-  --text-sub: #64748b;
-  --text-muted: #94a3b8;
-  --primary: #0064e0;
-  --primary-hover: #0054bd;
-  --primary-soft: rgba(0, 100, 224, 0.11);
+  --rail-bg: #F7F3EC;
+  --rail-hover: #F0E9DE;
+  --rail-active: #FBE9DC;
+  --list-bg: #FFFEFB;
+  --stage-bg: #FAF7F2;
+  --card-hover: #FAF5EE;
+  --card-active: #FDF0E4;
+  --card-active-border: #F3D9C2;
+  --border: #EDE6DA;
+  --border-strong: #DFD3BF;
+  --text-main: #2B2620;
+  --text-sub: #7A7264;
+  --text-muted: #A89E8D;
+  --primary: #D96F4E;
+  --primary-hover: #C65F3E;
+  --primary-soft: rgba(217, 111, 78, .12);
+  --rainbow-blue: #6E9BF5;
+  --rainbow-violet: #A78BDB;
+  --rainbow-peach: #F2A97E;
+  --radius-card: 16px;
+  --radius-bubble: 18px;
+  --shadow-soft: 0 8px 28px rgba(120, 90, 60, .10);
   --online: #10b981;
   --danger: #ef4444;
   --danger-hover: #dc2626;
@@ -186,8 +192,8 @@ body,
 }
 
 .rail-btn.active .rail-logo-box {
-  border-color: rgba(0, 100, 224, 0.28);
-  box-shadow: 0 3px 9px rgba(0, 100, 224, 0.13);
+  border-color: rgba(217, 111, 78, 0.30);
+  box-shadow: 0 3px 9px rgba(217, 111, 78, 0.14);
 }
 
 .rail-btn.disabled .rail-logo-box {
@@ -402,7 +408,7 @@ body,
   background: var(--primary);
   border-color: var(--primary);
   color: #ffffff;
-  box-shadow: 0 2px 5px rgba(0, 100, 224, 0.18);
+  box-shadow: 0 2px 5px rgba(217, 111, 78, 0.20);
 }
 
 .icon-btn.primary:hover {
@@ -500,9 +506,9 @@ body,
 }
 
 .account-row.active {
-  background: linear-gradient(180deg, #f3f8ff 0%, #edf4ff 100%);
-  border-color: #8fbfff;
-  box-shadow: 0 3px 10px rgba(0, 100, 224, 0.08);
+  background: var(--card-active);
+  border-color: var(--card-active-border);
+  box-shadow: 0 3px 10px rgba(217, 111, 78, 0.10);
 }
 
 .account-row.alert-extra {
@@ -554,8 +560,8 @@ body,
 }
 
 .account-row.switching {
-  background: #f5f9ff;
-  border-color: #bfd8ff;
+  background: var(--card-active);
+  border-color: var(--card-active-border);
 }
 
 .account-header {
@@ -1341,14 +1347,14 @@ body,
 }
 
 .action-icon-btn.lightweight-toggle-btn.active {
-  background: rgba(37, 99, 235, 0.14);
+  background: var(--primary-soft);
   color: var(--primary);
 }
 
 .lightweight-pill {
-  background: rgba(37, 99, 235, 0.12);
+  background: var(--primary-soft);
   color: var(--primary);
-  border-color: rgba(37, 99, 235, 0.24);
+  border-color: rgba(217, 111, 78, 0.24);
 }
 
 .modal-check-row {
@@ -1585,7 +1591,7 @@ body,
   background: var(--primary);
   border-color: var(--primary);
   color: #ffffff;
-  box-shadow: 0 2px 5px rgba(0, 100, 224, 0.18);
+  box-shadow: 0 2px 5px rgba(217, 111, 78, 0.22);
 }
 
 .btn.primary:hover {
@@ -1642,9 +1648,9 @@ body,
   position: absolute;
   inset: 0;
   border-radius: 21px;
-  border: 2.5px solid rgba(0, 100, 224, 0.13);
+  border: 2.5px solid rgba(217, 111, 78, 0.14);
   border-top-color: var(--primary);
-  border-right-color: rgba(0, 100, 224, 0.5);
+  border-right-color: rgba(242, 169, 126, 0.6);
   animation: maam-spin 0.85s cubic-bezier(0.45, 0.15, 0.55, 0.85) infinite;
 }
 
@@ -1690,7 +1696,7 @@ body,
   width: 184px;
   height: 4px;
   border-radius: 999px;
-  background: rgba(0, 100, 224, 0.11);
+  background: var(--primary-soft);
   overflow: hidden;
   margin-top: 2px;
 }
@@ -1699,7 +1705,7 @@ body,
   width: 45%;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #60a5fa, var(--primary));
+  background: linear-gradient(90deg, var(--rainbow-peach), var(--primary));
   animation: maam-progress 1.1s ease-in-out infinite;
 }
 
@@ -2709,22 +2715,22 @@ body,
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --rail-bg: #111622;
-  --rail-hover: #1b2234;
-  --rail-active: #1d2d4e;
-  --list-bg: #151b28;
-  --stage-bg: #0f141f;
-  --card-hover: #1b2334;
-  --card-active: #1a2a47;
-  --card-active-border: #2e538d;
-  --border: #252f44;
-  --border-strong: #33415c;
-  --text-main: #f1f5f9;
-  --text-sub: #94a3b8;
-  --text-muted: #64748b;
-  --primary: #3b82f6;
-  --primary-hover: #2563eb;
-  --primary-soft: rgba(59, 130, 246, 0.22);
+  --rail-bg: #1D1A17;
+  --rail-hover: #282320;
+  --rail-active: #3A2C22;
+  --list-bg: #221E1B;
+  --stage-bg: #1A1715;
+  --card-hover: #282320;
+  --card-active: #33281F;
+  --card-active-border: #54402E;
+  --border: #332C26;
+  --border-strong: #463B31;
+  --text-main: #F3EDE4;
+  --text-sub: #B4A894;
+  --text-muted: #857A68;
+  --primary: #E08A63;
+  --primary-hover: #EA9A76;
+  --primary-soft: rgba(224, 138, 99, .18);
   --online: #10b981;
   --danger: #f87171;
   --danger-hover: #ef4444;
@@ -2748,8 +2754,8 @@ body,
 }
 
 :root[data-theme="dark"] .rail-btn.active .rail-logo-box {
-  border-color: rgba(59, 130, 246, 0.55);
-  box-shadow: 0 3px 9px rgba(59, 130, 246, 0.2);
+  border-color: rgba(224, 138, 99, 0.55);
+  box-shadow: 0 3px 9px rgba(224, 138, 99, 0.20);
 }
 
 :root[data-theme="dark"] .rail-pending-tag,
@@ -2787,8 +2793,8 @@ body,
 }
 
 :root[data-theme="dark"] .account-row.active {
-  background: linear-gradient(180deg, #1d2c48 0%, #19263e 100%);
-  border-color: #3b82f6;
+  background: var(--card-active);
+  border-color: var(--card-active-border);
 }
 
 :root[data-theme="dark"] .account-row.alert-extra {
@@ -2831,8 +2837,8 @@ body,
 }
 
 :root[data-theme="dark"] .account-row.logged-out.active {
-  background: linear-gradient(180deg, #19243a 0%, #162136 100%);
-  border-color: #3b82f6;
+  background: var(--card-active);
+  border-color: var(--card-active-border);
 }
 
 :root[data-theme="dark"] .avatar.muse {
@@ -3964,7 +3970,7 @@ body,
   color: #ffffff;
   border-top-right-radius: 4px;
   border-bottom-right-radius: 15px;
-  box-shadow: 0 2px 8px rgba(0, 100, 224, 0.16);
+  box-shadow: 0 2px 8px rgba(217, 111, 78, 0.14);
 }
 
 .group-msg-quote-ref {
@@ -4493,7 +4499,7 @@ body,
 
 .group-target-chip.active {
   background: var(--primary-soft);
-  border-color: rgba(0, 100, 224, 0.36);
+  border-color: var(--card-active-border);
   color: var(--primary);
   font-weight: 600;
 }
@@ -18344,4 +18350,766 @@ input.modal-input:hover,
     color: HighlightText;
     background: Highlight;
   }
+}
+
+/* === Warm-white redesign (2026-12-25) === */
+
+/* 1. Warm-white light & warm-charcoal dark tokens (win cascade over W1/W2/W3) */
+:root {
+  color-scheme: light;
+  --rail-bg: #F7F3EC;
+  --rail-hover: #F0E9DE;
+  --rail-active: #FBE9DC;
+  --list-bg: #FFFEFB;
+  --stage-bg: #FAF7F2;
+  --card-hover: #FAF5EE;
+  --card-active: #FDF0E4;
+  --card-active-border: #F3D9C2;
+  --border: #EDE6DA;
+  --border-strong: #DFD3BF;
+  --border-subtle: rgba(122, 114, 100, 0.14);
+  --text-main: #2B2620;
+  --text-sub: #7A7264;
+  --text-muted: #A89E8D;
+  --primary: #D96F4E;
+  --primary-hover: #C65F3E;
+  --primary-soft: rgba(217, 111, 78, .12);
+  --primary-action-bg: #D96F4E;
+  --primary-action-hover: #C65F3E;
+  --primary-text: #C65F3E;
+  --link: #C65F3E;
+  --rainbow-blue: #6E9BF5;
+  --rainbow-violet: #A78BDB;
+  --rainbow-peach: #F2A97E;
+  --radius-card: 16px;
+  --radius-bubble: 18px;
+  --shadow-soft: 0 8px 28px rgba(120, 90, 60, .10);
+  --accent: var(--primary);
+  --bg: var(--stage-bg);
+  --bg-soft: var(--rail-bg);
+  --surface: var(--list-bg);
+  --card-bg: var(--list-bg);
+  --panel-bg: var(--stage-bg);
+  --text: var(--text-main);
+  --scroll-thumb: rgba(168, 158, 141, .42);
+  --scroll-thumb-hover: rgba(122, 114, 100, .62);
+  --selection-bg: rgba(242, 169, 126, .35);
+  --selection-text: #2B2620;
+  --focus-outline: #D96F4E;
+  --focus-ring: rgba(242, 169, 126, .35);
+  --caret: #D96F4E;
+  --w2-glow: rgba(242, 169, 126, .16);
+  --w2-wx-glow: rgba(242, 169, 126, .14);
+  --soft-primary: var(--primary);
+  --soft-primary-soft: var(--primary-soft);
+  --soft-border: var(--border);
+  --soft-border-strong: var(--border-strong);
+  --soft-rail-bg: var(--rail-bg);
+  --soft-stage-bg: var(--stage-bg);
+  --soft-card-active: var(--card-active);
+  --soft-text-main: var(--text-main);
+  --soft-text-sub: var(--text-sub);
+  --soft-ring: 0 0 0 3px rgba(242, 169, 126, .35);
+  --soft-shadow-card: 0 4px 16px rgba(120, 90, 60, .07);
+  --soft-shadow-raised: var(--shadow-soft);
+  --soft-shadow-primary: 0 6px 18px rgba(217, 111, 78, .24);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --rail-bg: #1D1A17;
+  --rail-hover: #282320;
+  --rail-active: #3A2C22;
+  --list-bg: #221E1B;
+  --stage-bg: #1A1715;
+  --card-hover: #282320;
+  --card-active: #33281F;
+  --card-active-border: #54402E;
+  --border: #332C26;
+  --border-strong: #463B31;
+  --border-subtle: rgba(180, 168, 148, 0.12);
+  --text-main: #F3EDE4;
+  --text-sub: #B4A894;
+  --text-muted: #857A68;
+  --primary: #E08A63;
+  --primary-hover: #EA9A76;
+  --primary-soft: rgba(224, 138, 99, .18);
+  --primary-action-bg: #C45E3E;
+  --primary-action-hover: #B15133;
+  --primary-text: #E08A63;
+  --link: #EA9A76;
+  --shadow-soft: 0 8px 28px rgba(0, 0, 0, .32);
+  --scroll-thumb: rgba(180, 168, 148, .28);
+  --scroll-thumb-hover: rgba(180, 168, 148, .46);
+  --selection-bg: rgba(224, 138, 99, .36);
+  --selection-text: #F3EDE4;
+  --focus-outline: #E08A63;
+  --focus-ring: rgba(224, 138, 99, .32);
+  --caret: #EA9A76;
+  --w2-glow: rgba(224, 138, 99, .16);
+  --w2-wx-glow: rgba(224, 138, 99, .13);
+  --soft-ring: 0 0 0 3px rgba(224, 138, 99, .30);
+  --soft-shadow-card: 0 5px 18px rgba(0, 0, 0, .28);
+  --soft-shadow-raised: var(--shadow-soft);
+  --soft-shadow-primary: 0 6px 18px rgba(0, 0, 0, .32);
+}
+
+/* Sync wx-desktop shell variables to warm palette */
+.desktop-shell.wx-desktop {
+  --wx-rail-bg: rgba(247, 243, 236, 0.78);
+  --wx-rail-icon: #7A7264;
+  --wx-rail-hover: var(--rail-hover);
+  --wx-rail-hover-text: var(--text-main);
+  --wx-rail-active: var(--primary);
+  --wx-rail-divider: rgba(223, 211, 191, 0.6);
+  --wx-list-bg: var(--list-bg);
+  --wx-list-hover: var(--card-hover);
+  --wx-list-active: var(--card-active);
+  --wx-stage-bg: var(--stage-bg);
+  --wx-header-bg: rgba(255, 254, 251, 0.90);
+  --wx-drawer-bg: var(--list-bg);
+  --wx-composer-bg: var(--stage-bg);
+  --wx-card-bg: var(--list-bg);
+  --wx-input-bg: #F4EFE6;
+  --wx-border: var(--border);
+  --wx-bubble-user: #FDEBDD;
+  --wx-bubble-user-text: var(--text-main);
+  --wx-bubble-ai: var(--list-bg);
+  --wx-accent: var(--primary);
+  --wx-accent-hover: var(--primary-hover);
+  --wx-accent-text: var(--primary);
+  --wx-text: var(--text-main);
+  --wx-text-sub: var(--text-sub);
+  --wx-text-muted: var(--text-muted);
+}
+
+:root[data-theme="dark"] .desktop-shell.wx-desktop {
+  --wx-rail-bg: rgba(29, 26, 23, 0.78);
+  --wx-rail-icon: #B4A894;
+  --wx-rail-hover: var(--rail-hover);
+  --wx-rail-hover-text: var(--text-main);
+  --wx-rail-active: var(--primary);
+  --wx-rail-divider: rgba(70, 59, 49, 0.55);
+  --wx-list-bg: var(--list-bg);
+  --wx-list-hover: var(--card-hover);
+  --wx-list-active: var(--card-active);
+  --wx-stage-bg: var(--stage-bg);
+  --wx-header-bg: rgba(34, 30, 27, 0.90);
+  --wx-drawer-bg: var(--list-bg);
+  --wx-composer-bg: var(--stage-bg);
+  --wx-card-bg: #26211D;
+  --wx-input-bg: #2C2621;
+  --wx-border: var(--border);
+  --wx-bubble-user: rgba(224, 138, 99, .22);
+  --wx-bubble-user-text: var(--text-main);
+  --wx-bubble-ai: #26211D;
+  --wx-accent: var(--primary);
+  --wx-accent-hover: var(--primary-hover);
+  --wx-accent-text: var(--primary);
+  --wx-text: var(--text-main);
+  --wx-text-sub: var(--text-sub);
+  --wx-text-muted: var(--text-muted);
+}
+
+/* 2. Frosted translucent warm rail */
+.wx-rail,
+.service-rail {
+  background: rgba(247, 243, 236, 0.78);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  border-right: 1px solid rgba(223, 211, 191, 0.45);
+}
+
+:root[data-theme="dark"] .wx-rail,
+:root[data-theme="dark"] .service-rail {
+  background: rgba(29, 26, 23, 0.78);
+  border-right-color: rgba(70, 59, 49, 0.45);
+}
+
+/* 3. Round rail nav & utility buttons */
+.wx-rail-btn,
+.wx-rail-util-btn,
+.rail-btn {
+  border-radius: 999px;
+  transition:
+    background-color 0.2s cubic-bezier(.22, .61, .36, 1),
+    color 0.18s cubic-bezier(.22, .61, .36, 1),
+    box-shadow 0.2s cubic-bezier(.22, .61, .36, 1),
+    transform 0.2s cubic-bezier(.22, 1.25, .36, 1);
+}
+
+.wx-rail-btn:hover,
+.wx-rail-util-btn:hover,
+.rail-btn:hover {
+  background: var(--rail-hover);
+  color: var(--text-main);
+}
+
+.wx-rail-btn.active,
+.wx-rail-btn[aria-current="page"],
+.wx-rail-btn[aria-selected="true"],
+.rail-btn.active {
+  background: var(--rail-active);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1px rgba(242, 169, 126, .28);
+}
+
+:root[data-theme="dark"] .wx-rail-btn.active,
+:root[data-theme="dark"] .wx-rail-btn[aria-current="page"],
+:root[data-theme="dark"] .wx-rail-btn[aria-selected="true"],
+:root[data-theme="dark"] .rail-btn.active {
+  box-shadow: inset 0 0 0 1px rgba(224, 138, 99, .32);
+}
+
+.rail-btn.active::before {
+  background: linear-gradient(180deg, var(--rainbow-blue), var(--rainbow-violet), var(--rainbow-peach));
+}
+
+.wx-rail-count-pill {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+/* 4. Chat list & contact rows (rounded inset feel via ::before, no layout shift) */
+.wx-chat-row,
+.wx-contact-row {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border-radius: 14px;
+  box-shadow: none;
+  transition: color 0.18s ease;
+}
+
+.wx-chat-row::before,
+.wx-contact-row::before {
+  content: "";
+  position: absolute;
+  inset: 1px 6px;
+  border-radius: 14px;
+  background: transparent;
+  z-index: -1;
+  pointer-events: none;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.wx-chat-row.pinned {
+  background: transparent;
+}
+
+.wx-chat-row.pinned::before {
+  background: rgba(242, 169, 126, .08);
+}
+
+.wx-chat-row:hover,
+.wx-contact-row:hover,
+.wx-chat-row:active,
+.wx-contact-row:active {
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+.wx-chat-row:hover::before,
+.wx-contact-row:hover::before {
+  background: var(--card-hover);
+}
+
+.wx-chat-row:active::before,
+.wx-contact-row:active::before {
+  background: var(--card-active);
+}
+
+.wx-desktop .wx-chat-row.active,
+.wx-desktop .wx-contact-row.active,
+.wx-chat-row.active,
+.wx-contact-row.active,
+.wx-chat-row[aria-selected="true"],
+.wx-contact-row[aria-selected="true"],
+.wx-chat-row[aria-current="true"],
+.wx-contact-row[aria-current="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.wx-desktop .wx-chat-row.active::before,
+.wx-desktop .wx-contact-row.active::before,
+.wx-chat-row.active::before,
+.wx-contact-row.active::before,
+.wx-chat-row[aria-selected="true"]::before,
+.wx-contact-row[aria-selected="true"]::before,
+.wx-chat-row[aria-current="true"]::before,
+.wx-contact-row[aria-current="true"]::before {
+  background: var(--card-active);
+  box-shadow: inset 0 0 0 1px var(--card-active-border);
+}
+
+.wx-chat-row:focus-visible,
+.wx-contact-row:focus-visible {
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.wx-chat-row:focus-visible::before,
+.wx-contact-row:focus-visible::before {
+  box-shadow: inset 0 0 0 1.5px var(--rainbow-peach);
+}
+
+.account-row,
+.account-card {
+  border-radius: var(--radius-card);
+  border-color: var(--border);
+  background: var(--list-bg);
+}
+
+.account-row:hover {
+  background: var(--card-hover);
+  border-color: var(--border-strong);
+}
+
+.account-row.active,
+.account-row[aria-selected="true"],
+.account-row[aria-current="true"] {
+  background: var(--card-active);
+  border-color: var(--card-active-border);
+  box-shadow: 0 2px 12px rgba(120, 90, 60, .08);
+}
+
+:root[data-theme="dark"] .account-row {
+  background: var(--list-bg);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .account-row:hover {
+  background: var(--card-hover);
+  border-color: var(--border-strong);
+}
+
+:root[data-theme="dark"] .account-row.active {
+  background: var(--card-active);
+  border-color: var(--card-active-border);
+  box-shadow: none;
+}
+
+:root[data-theme="dark"] .account-row.logged-out {
+  background: #1B1815;
+  border-color: var(--border-strong);
+}
+
+/* 5. Pill buttons & warm primary actions */
+.btn,
+.icon-btn,
+.wx-pill-btn,
+.wx-hdr-btn,
+.wx-toolbar-chip,
+.wx-tool-chip,
+.ghost-icon-btn,
+.mini-btn {
+  border-radius: 999px;
+}
+
+.wx-desktop .group-header-actions .btn,
+.wx-desktop .cue-direct-actions .btn {
+  border-radius: 999px;
+}
+
+.btn.primary,
+.icon-btn.primary,
+.wx-pill-btn.primary {
+  background: var(--primary-action-bg);
+  border-color: var(--primary-action-bg);
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(217, 111, 78, .22), 0 2px 5px rgba(120, 90, 60, .08);
+}
+
+.btn.primary:hover,
+.icon-btn.primary:hover,
+.wx-pill-btn.primary:hover {
+  background: var(--primary-action-hover);
+  border-color: var(--primary-action-hover);
+  box-shadow: 0 8px 22px rgba(217, 111, 78, .28), 0 2px 6px rgba(120, 90, 60, .10);
+}
+
+:root[data-theme="dark"] .btn.primary,
+:root[data-theme="dark"] .icon-btn.primary,
+:root[data-theme="dark"] .wx-pill-btn.primary {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .28);
+}
+
+.btn:not(.primary):not(.danger):not(.danger-outline),
+.ghost-icon-btn,
+.icon-btn:not(.primary),
+.mini-btn {
+  border-color: var(--border);
+  background: var(--list-bg);
+  color: var(--text-main);
+}
+
+.btn:not(.primary):not(.danger):not(.danger-outline):hover,
+.ghost-icon-btn:hover,
+.icon-btn:not(.primary):hover,
+.mini-btn:hover {
+  background: var(--card-hover);
+  border-color: var(--border-strong);
+}
+
+:root[data-theme="dark"] .mobile-tab.active,
+:root[data-theme="dark"] .ghost-icon-btn,
+:root[data-theme="dark"] .icon-btn:not(.primary),
+:root[data-theme="dark"] .mini-btn,
+:root[data-theme="dark"] .btn:not(.primary):not(.danger):not(.danger-outline) {
+  background: #282320;
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+:root[data-theme="dark"] .btn:not(.primary):not(.danger):not(.danger-outline):hover,
+:root[data-theme="dark"] .ghost-icon-btn:hover {
+  background: #332C26;
+}
+
+/* 6. Composer */
+.composer-input-box {
+  border-radius: 22px;
+  border: 1px solid var(--border-strong);
+  background: var(--list-bg);
+  box-shadow: var(--shadow-soft);
+}
+
+.composer-input-box:hover {
+  border-color: var(--rainbow-peach);
+}
+
+.composer-input-box:focus-within,
+:root[data-theme="dark"] .composer-input-box:focus-within {
+  border-color: var(--rainbow-peach);
+  box-shadow: 0 0 0 3.5px rgba(242, 169, 126, .35), var(--shadow-soft);
+}
+
+/* 7. Chat bubbles (soft peach own-message with readable dark text) */
+.group-bubble {
+  border-radius: var(--radius-bubble);
+}
+
+.group-bubble.user,
+:root[data-theme="dark"] .group-bubble.user {
+  background: #FDEBDD;
+  color: var(--text-main);
+  border: 1px solid #F3D9C2;
+  border-top-right-radius: 6px;
+  border-bottom-right-radius: var(--radius-bubble);
+  box-shadow: 0 2px 10px rgba(120, 90, 60, .06);
+}
+
+:root[data-theme="dark"] .group-bubble.user {
+  background: rgba(224, 138, 99, .22);
+  color: var(--text-main);
+  border-color: rgba(224, 138, 99, .30);
+  box-shadow: none;
+}
+
+.group-bubble.user .group-msg-quote-ref {
+  border-left-color: var(--rainbow-peach);
+  background: rgba(43, 38, 32, .05);
+  color: var(--text-sub);
+}
+
+:root[data-theme="dark"] .group-bubble.user .group-msg-quote-ref {
+  background: rgba(243, 237, 228, .08);
+  color: var(--text-sub);
+}
+
+.group-bubble.user .direct-user-copy {
+  color: var(--text-sub);
+}
+
+.group-bubble.user .direct-user-copy:hover {
+  color: var(--text-main);
+}
+
+.group-bubble.user .direct-user-file-pill {
+  background: rgba(43, 38, 32, .07);
+  color: var(--text-main);
+}
+
+:root[data-theme="dark"] .group-bubble.user .direct-user-file-pill {
+  background: rgba(243, 237, 228, .12);
+  color: var(--text-main);
+}
+
+.group-bubble.user .direct-user-img {
+  border-color: var(--border);
+}
+
+.group-bubble.assistant {
+  background: var(--list-bg);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-top-left-radius: 6px;
+  box-shadow: 0 2px 10px rgba(120, 90, 60, .05);
+}
+
+:root[data-theme="dark"] .group-bubble.assistant {
+  background: #26211D;
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+/* 8. Cards, modals, popovers */
+.modal-card,
+.wx-plus-menu,
+.cmd-palette {
+  border-radius: 20px !important;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.wx-drawer-card,
+.wx-drawer-context-box,
+.wx-target-popover,
+.wx-pool-card,
+.download-toast,
+.notice-bar,
+.conflict-box,
+.direct-approval-card,
+.group-auth-card,
+.group-error-box {
+  border-radius: 18px;
+  border-color: var(--border);
+}
+
+.wx-target-popover,
+.download-toast {
+  box-shadow: var(--shadow-soft);
+}
+
+.wx-plus-menu,
+.wx-target-popover,
+.modal-card {
+  background: var(--list-bg);
+}
+
+:root[data-theme="dark"] .wx-plus-menu,
+:root[data-theme="dark"] .wx-target-popover,
+:root[data-theme="dark"] .modal-card {
+  background: #26211D;
+  border-color: var(--border);
+}
+
+.inline-modal {
+  background: rgba(250, 247, 242, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+:root[data-theme="dark"] .inline-modal {
+  background: rgba(26, 23, 21, 0.78);
+}
+
+/* 9. Inputs, selects, textareas */
+.modal-input,
+input.modal-input,
+.setting-select,
+.chat-search-input,
+.note-content-textarea,
+input[type="text"]:not(.wx-search-input),
+input[type="search"]:not(.wx-search-input) {
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--list-bg);
+  color: var(--text-main);
+}
+
+.modal-input:focus,
+input.modal-input:focus,
+.setting-select:focus,
+.chat-search-input:focus,
+.note-content-textarea:focus,
+input[type="text"]:not(.wx-search-input):focus,
+input[type="search"]:not(.wx-search-input):focus {
+  border-color: var(--rainbow-peach);
+  box-shadow: 0 0 0 3px rgba(242, 169, 126, .35);
+  outline: none;
+}
+
+:root[data-theme="dark"] .modal-input,
+:root[data-theme="dark"] .setting-select,
+:root[data-theme="dark"] .chat-search-input,
+:root[data-theme="dark"] .note-content-textarea {
+  background: #2C2621;
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+.wx-search-box {
+  border-radius: 12px;
+  border: 1px solid transparent;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.wx-search-box:focus-within {
+  border-color: var(--rainbow-peach);
+  background: var(--list-bg);
+  box-shadow: 0 0 0 3px rgba(242, 169, 126, .28);
+}
+
+.wx-plus-btn {
+  border-radius: 999px;
+}
+
+/* 10. Chrome accents & subtle rainbow details */
+.wx-chat-filter-pill.active,
+.settings-nav-item.active,
+.wx-mode-opt.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  box-shadow: inset 0 0 0 1px rgba(242, 169, 126, .30);
+}
+
+.wx-chat-filter-pill:hover,
+.settings-nav-item:hover,
+.wx-chat-filter-config-btn:hover {
+  color: var(--primary);
+  background: var(--card-hover);
+}
+
+.wx-brand-tag.web {
+  background: rgba(110, 155, 245, .14);
+  color: #4672CE;
+}
+
+:root[data-theme="dark"] .desktop-shell.wx-desktop .wx-brand-tag.web,
+:root[data-theme="dark"] .wx-mobile .wx-brand-tag.web {
+  background: rgba(110, 155, 245, .20);
+  color: #A4C2FA;
+}
+
+.wx-brand-tag.group,
+.wx-brand-tag.proto,
+.wx-stage-mode-pill.webview,
+.wx-stage-mode-pill.proto {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.wx-pin-btn.pinned,
+.wx-sort-toggle-btn.active {
+  color: var(--primary);
+}
+
+.wx-group-icon-pill {
+  background: var(--rainbow-peach);
+}
+
+.wx-group-icon-pill.ext {
+  background: var(--rainbow-violet);
+}
+
+.wx-chat-avatar,
+.wx-contact-avatar,
+.wx-drawer-grid-avatar {
+  background: linear-gradient(135deg, var(--rainbow-blue), var(--rainbow-violet));
+}
+
+.shortcut-pill,
+.count-badge,
+.status-pill,
+.rail-pending-tag,
+.shortcut-status-pill {
+  background: var(--rail-hover);
+  color: var(--text-sub);
+  border-color: var(--border);
+}
+
+.account-row.active .shortcut-pill {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--card-active-border);
+}
+
+:root[data-theme="dark"] .rail-pending-tag,
+:root[data-theme="dark"] .count-badge,
+:root[data-theme="dark"] .status-pill,
+:root[data-theme="dark"] .empty-icon-circle,
+:root[data-theme="dark"] .shortcut-status-pill {
+  background: #2C2621;
+  color: var(--text-sub);
+}
+
+:root[data-theme="dark"] .rail-logo-box,
+:root[data-theme="dark"] .stage-logo-tile {
+  background: #2A241F;
+  border-color: var(--border-strong);
+}
+
+.empty-icon-circle {
+  box-shadow: 0 8px 24px rgba(242, 169, 126, .16);
+}
+
+.chat-msg-actions .mini-link-btn:hover,
+.group-media-file {
+  color: var(--primary);
+}
+
+.stage-card .btn:focus-visible,
+.wx-pill-btn:focus-visible,
+.wx-contact-empty:focus-visible,
+:where(button, [role="button"], a[href], input, textarea, select,
+       [contenteditable="true"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-outline);
+  outline-offset: 2px;
+}
+
+.wx-rail-btn:focus-visible,
+.wx-rail-util-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--soft-ring);
+}
+
+::selection {
+  color: var(--selection-text);
+  background: var(--selection-bg);
+}
+
+/* 11. Scrollbars: thin (8px), warm translucent thumb, transparent track */
+:where(*),
+.account-list,
+.wx-list-scroll,
+.wx-drawer-body {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+:where(*)::-webkit-scrollbar,
+.account-list::-webkit-scrollbar,
+.wx-list-scroll::-webkit-scrollbar,
+.wx-drawer-body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+:where(*)::-webkit-scrollbar-track,
+.account-list::-webkit-scrollbar-track,
+.wx-list-scroll::-webkit-scrollbar-track,
+.wx-drawer-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:where(*)::-webkit-scrollbar-thumb,
+.account-list::-webkit-scrollbar-thumb,
+.wx-list-scroll::-webkit-scrollbar-thumb,
+.wx-drawer-body::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: var(--scroll-thumb);
+  background-clip: padding-box;
+}
+
+:where(*)::-webkit-scrollbar-thumb:hover,
+.account-list::-webkit-scrollbar-thumb:hover,
+.wx-list-scroll::-webkit-scrollbar-thumb:hover,
+.wx-drawer-body::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scroll-thumb-hover);
+  background-clip: padding-box;
 }

@@ -51,6 +51,13 @@ if (typeof window !== "undefined") {
   });
 }
 import "./styles.css";
+import "./office.css";
+import {
+  OFFICE_SEATS,
+  renderOfficeHtml,
+  startOfficeAnimations,
+  type OfficeAgentInput,
+} from "./office";
 import {
   attachLiquidLens,
   animateModalMorphClose,
@@ -3205,6 +3212,7 @@ function setChatPlatformFilter(next: string): void {
 const mobileCollapsedGroups = new Set<string>(loadStringSetStorage(MOBILE_COLLAPSED_GROUPS_KEY));
 type DesktopTab = "chats" | "contacts" | "pools" | "notes" | (string & {});
 let desktopTab: DesktopTab = "chats";
+let officePage = 0;
 let desktopSearchQuery = "";
 let desktopQuickMenuOpen = false;
 let desktopDrawerOpen = false;
@@ -3577,6 +3585,7 @@ function waitNextFramePainted(): Promise<void> {
 
 function computeDesktopOverlayShouldHide(): boolean {
   return (
+    desktopTab === "office" ||
     modal.kind !== "none" ||
     hasActiveExtensionModal() ||
     Boolean(findDesktopExtensionTab(desktopTab)?.hidesNativeWebview) ||
@@ -6006,6 +6015,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         ${renderAppLogoSvg("glass-topbar-brand-img")}
         <span class="glass-topbar-title">${tHtml("叠号")}</span>
         <div class="lg-topbar-nav-chips">
+          <button class="lg-topbar-chip ${desktopTab === "office" ? "active" : ""}" data-desktop-tab="office" type="button">${tHtml("办公室")}</button>
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
@@ -6909,6 +6919,36 @@ function renderDesktopNotesTab(state: ManagerSnapshot, query: string): string {
       }
     </div>
   `;
+}
+
+
+function renderDesktopOffice(state: ManagerSnapshot): string {
+  const enabledProviders = new Map(
+    state.providers.filter((p) => p.enabled).map((p) => [p.id, p])
+  );
+  const agents: OfficeAgentInput[] = state.accounts
+    .filter((acc) => enabledProviders.has(acc.providerId))
+    .map((acc) => {
+      const presence = resolveAccountPresence(state, acc);
+      const prov = enabledProviders.get(acc.providerId);
+      return {
+        key: `acc:${acc.providerId}:${acc.uuid}`,
+        providerId: acc.providerId,
+        uuid: acc.uuid,
+        name: localizeAccountAlias(acc.alias) || acc.uuid.slice(0, 8),
+        providerName: prov?.shortName || prov?.name || acc.providerId,
+        presence: presence.state,
+        presenceLabel: presence.label,
+        unread: getUnreadCount(unreadKeyForAccount(acc.providerId, acc.uuid)),
+        active: viewMode === "provider" && isSameKey(state.activeAccount, acc),
+      };
+    });
+  const pageCount = Math.max(1, Math.ceil(agents.length / OFFICE_SEATS));
+  if (officePage >= pageCount) officePage = pageCount - 1;
+  if (officePage < 0) officePage = 0;
+  const pageAgents = agents.slice(officePage * OFFICE_SEATS, (officePage + 1) * OFFICE_SEATS);
+  const onlineCount = agents.filter((a) => a.presence === "online").length;
+  return renderOfficeHtml(pageAgents, officePage, pageCount, agents.length, onlineCount);
 }
 
 function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInfo): string {
@@ -18693,8 +18733,9 @@ function render(): void {
                 </div>`
               : ""
           }
+          ${desktopTab === "office" && splitLeftVisible ? renderDesktopOffice(snapshot) : `
           ${!fullWidthExtStage && splitLeftVisible ? renderDesktopMiddleColumn(snapshot, provider) : ""}
-          ${splitLeftVisible ? renderDesktopStageArea(snapshot, provider, isGroupsView) : ""}
+          ${splitLeftVisible ? renderDesktopStageArea(snapshot, provider, isGroupsView) : ""}`}
           ${
             splitWorkspaceActive && splitRightVisible && socialExtTab?.renderSplitStage && splitExtCtx
               ? (() => {
@@ -19731,6 +19772,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       syncDesktopOverlayActive();
       rerenderPreservingScroll();
       syncDesktopLeftPaneWidthToBackend(true);
+    });
+  });
+
+  startOfficeAnimations();
+  document.querySelectorAll<HTMLElement>(".office-hotspot").forEach((el) => {
+    el.addEventListener("click", () => {
+      // 先切回聊天视图，现有的 [data-switch-uuid] 处理随后打开该账号会话。
+      changeDesktopTab("chats");
+      window.setTimeout(() => syncDesktopOverlayActive(), 400);
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-office-page]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      officePage += Number(btn.dataset.officePage || 0);
+      rerenderPreservingScroll();
     });
   });
 
