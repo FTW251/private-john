@@ -4532,7 +4532,8 @@ function buildOfficeRoom(scene: THREE.Scene): DynamicRoomParts {
   windowSun.position.set(-15.2, 10.2, 2.4);
   windowSun.target.position.set(1.5, 0, -0.15);
   windowSun.castShadow = true;
-  windowSun.shadow.mapSize.set(2048, 2048);
+  // 降载：1024 阴影贴图 GPU 填充约降为 1/4，边缘略柔化
+  windowSun.shadow.mapSize.set(1024, 1024);
   windowSun.shadow.camera.near = 2;
   windowSun.shadow.camera.far = 36;
   windowSun.shadow.camera.left = -11.5;
@@ -4976,6 +4977,13 @@ class Office3DEngine {
   private rafId = 0;
   private running = false;
   private lastTime = 0;
+  /** 30fps 节流用；跳帧时不更新 lastTime，保证 dt 按真实间隔累计 */
+  private lastFpsGate = 0;
+  private static readonly FRAME_MIN_MS = 1000 / 30;
+  /** 实际 render 帧计数，用于阴影隔帧更新（约 15Hz） */
+  private renderFrameCount = 0;
+  /** 悬停射线隔帧（走动时角色会移入光标下） */
+  private hoverRaycastTick = 0;
   private width = 960;
   private height = 540;
 
@@ -5009,14 +5017,17 @@ class Office3DEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
-      powerPreference: "high-performance",
+      // 不传 powerPreference，让系统优先核显/平衡策略，降低独显功耗与风扇
     });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.03;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // 手动隔帧刷新阴影贴图，避免每帧全量 shadow pass
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.domElement.className = "office-webgl";
 
     const vignette = document.createElement("div");
@@ -5180,7 +5191,7 @@ class Office3DEngine {
     if (w !== this.width || h !== this.height) {
       this.width = w;
       this.height = h;
-      this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      this.renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
       this.renderer.setSize(w, h, false);
     }
     const aspect = w / h;
@@ -5280,6 +5291,7 @@ class Office3DEngine {
     if (this.running) return;
     this.running = true;
     this.lastTime = performance.now();
+    this.lastFpsGate = 0;
     this.rafId = requestAnimationFrame(this.frame);
   }
 
@@ -5296,6 +5308,14 @@ class Office3DEngine {
       this.stopLoop();
       return;
     }
+
+    this.rafId = requestAnimationFrame(this.frame);
+
+    // 封顶 30fps：跳过的 rAF 不更新 lastTime，dt 仍反映真实时间差
+    if (this.lastFpsGate > 0 && now - this.lastFpsGate < Office3DEngine.FRAME_MIN_MS) {
+      return;
+    }
+    this.lastFpsGate = now;
 
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
@@ -5410,13 +5430,22 @@ class Office3DEngine {
       }
     }
 
-    // 5. 若鼠标停留画面内且角色在走动，刷新悬停命中
+    // 5. 指针在画面内时偶发刷新悬停（走动角色移入光标下）；指针移动已在 pointermove 里即时拾取
     if (this.pointerInside) {
-      this.updateHover();
+      this.hoverRaycastTick++;
+      if (this.hoverRaycastTick % 3 === 0) {
+        this.updateHover();
+      }
+    } else {
+      this.hoverRaycastTick = 0;
     }
 
+    this.renderFrameCount++;
+    // 隔一帧重算阴影（30fps 下约 15Hz），人物投影人眼几乎无感
+    if (this.renderFrameCount % 2 === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.render(this.scene, this.camera);
-    this.rafId = requestAnimationFrame(this.frame);
   };
 }
 
