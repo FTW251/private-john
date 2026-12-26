@@ -5213,7 +5213,7 @@ impl SessionManager {
           gid.clone(),
           member_key.uuid.clone(),
           mid.clone(),
-          muse_sid,
+          muse_sid.unwrap_or_default(),
           final_text.clone(),
           total_media_count,
           Some(approval.approval_id.clone()),

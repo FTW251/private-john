@@ -3337,7 +3337,7 @@ impl SessionManager {
           continue;
         }
         let _ = mgr_sh_dirty
-          .run_cloud_auto_push(&app_sh_dirty, CloudAutoPushTrigger::Dirty)
+          .run_cloud_auto_push(&app_sh_dirty, true)
           .await;
       }
     });
@@ -3391,7 +3391,7 @@ impl SessionManager {
           mgr_periodic.trigger_silent_sync(&app_periodic, false).await;
         }
         let _ = mgr_periodic
-          .run_cloud_auto_push(&app_periodic, CloudAutoPushTrigger::Periodic)
+          .run_cloud_auto_push(&app_periodic, false)
           .await;
       }
     });
@@ -4664,7 +4664,8 @@ impl SessionManager {
     } else {
       "zh-CN"
     };
-    let _ = crate::observability::flush_telemetry_once(&official_url, locale).await;
+    let _ =
+      crate::observability::flush_telemetry_once(&official_url, None, false, locale).await;
   }
 
   async fn build_diagnostic_meta_and_auth(

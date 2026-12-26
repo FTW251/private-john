@@ -61,6 +61,9 @@ impl SessionManager {
                                     .map(|g| g.name.trim().to_string())
                                     .filter(|s| !s.is_empty())
                                     .unwrap_or_else(|| group_id.chars().take(8).collect());
+                                let muse_session_mode = group_opt
+                                    .map(|g| g.effective_muse_session_mode(member_key))
+                                    .unwrap_or("side_chat");
                                 let bound = group_opt
                                     .and_then(|g| {
                                         g.thread_bindings.iter().find(|tb| &tb.member == member_key)
@@ -91,6 +94,7 @@ impl SessionManager {
                                     spec.info.entry_url,
                                     bound,
                                     group_name,
+                                    muse_session_mode,
                                 ))
                             }
                         }
@@ -98,7 +102,8 @@ impl SessionManager {
                 }
             }
         };
-        let (enabled, proxy_url, timezone, entry_url, bound_thread_url, group_name) = match setup {
+        let (enabled, proxy_url, timezone, entry_url, mut bound_thread_url, group_name, muse_session_mode) =
+            match setup {
             Ok(val) => val,
             Err(SetupAbort::Fallback) => return None,
             Err(SetupAbort::MobileError(msg)) => {
@@ -507,25 +512,44 @@ impl SessionManager {
                 }
             } else {
                 self.cancel_group_muse_watcher(&base_key.uuid, group_id);
-                let muse_group_title = format!("叠号群聊 · {group_name}");
-                Box::pin(self.send_muse_group_protocol_with_tracking(
-                    &base_key,
-                    &muse_group_title,
-                    bound_thread_url.as_deref(),
-                    proxy_url.as_ref(),
-                    &cookie_header,
-                    &prompt,
-                    &user_uploads,
-                    Some(prog_tx.clone()),
-                    Some(&checkpoint),
-                ))
-                .await
+                if muse_session_mode == "main" {
+                    Box::pin(self.send_muse_protocol_with_tracking(
+                        &base_key,
+                        proxy_url.as_ref(),
+                        &cookie_header,
+                        &prompt,
+                        &user_uploads,
+                        Some(prog_tx.clone()),
+                        Some(&checkpoint),
+                    ))
+                    .await
+                } else {
+                    let muse_group_title = format!("叠号群聊 · {group_name}");
+                    let (res, resolved_turl) = Box::pin(self.send_muse_group_protocol_with_tracking(
+                        &base_key,
+                        &muse_group_title,
+                        bound_thread_url.as_deref(),
+                        proxy_url.as_ref(),
+                        &cookie_header,
+                        &prompt,
+                        &user_uploads,
+                        Some(prog_tx.clone()),
+                        Some(&checkpoint),
+                    ))
+                    .await;
+                    if let Some(turl) = resolved_turl {
+                        self.save_group_thread_url_binding(app, group_id, member_key, turl.clone())
+                            .await;
+                        bound_thread_url = Some(turl);
+                    }
+                    res
+                }
             };
             let should_retry_pre_send = proto_attempt == 0
                 && matches!(
                   &attempt_outcome,
                   crate::protocol_client::ProtocolOutcome::FallbackWebView(reason)
-                    if crate::protocol_client::is_transient_pre_send_error_message(reason)
+                    if crate::protocol_client::is_transient_pre_send_error_message(reason.as_str())
                 )
                 && {
                     let locked = self.inner.lock().await;

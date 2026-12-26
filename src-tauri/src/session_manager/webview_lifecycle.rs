@@ -562,82 +562,6 @@ impl SessionManager {
     Ok(snap)
   }
 
-  #[cfg(desktop)]
-  #[allow(dead_code)]
-  pub(crate) async fn account_webview_label(&self, key: &AccountKey) -> Option<String> {
-    let locked = self.inner.lock().await;
-    locked.warm_pool.get(key).map(|e| e.webview_label.clone())
-  }
-
-  pub async fn open_muse_network_url(
-    self: &Arc<Self>,
-    app: &AppHandle,
-    raw_uuid: &str,
-    raw_url: Option<String>,
-  ) -> Result<ManagerSnapshot, String> {
-    let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的 Muse 账号 UUID".to_string())?;
-    let target_raw = raw_url
-      .as_deref()
-      .map(str::trim)
-      .filter(|s| !s.is_empty())
-      .unwrap_or("https://muse.ai/network");
-    let parsed = Url::parse(target_raw).map_err(|_| "无效的 Muse 互联链接".to_string())?;
-    if parsed.scheme() != "https" {
-      return Err("仅支持 https:// 开头的 Muse / Meta 互联链接".to_string());
-    }
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let host_ok = host == "muse.ai"
-      || host.ends_with(".muse.ai")
-      || host == "meta.ai"
-      || host.ends_with(".meta.ai")
-      || host == "meta.com"
-      || host.ends_with(".meta.com");
-    if !host_ok {
-      return Err("仅支持 muse.ai / meta.ai / meta.com 域名链接".to_string());
-    }
-    let key = AccountKey {
-      provider_id: ProviderId::muse(),
-      uuid: uuid.clone(),
-    };
-    let is_lightweight = {
-      let locked = self.inner.lock().await;
-      let acc = locked
-        .store
-        .accounts
-        .iter()
-        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
-        .ok_or_else(|| "未找到对应的 Muse 账号".to_string())?;
-      acc.lightweight_chat
-    };
-    if is_lightweight {
-      let _ = self.set_account_lightweight_chat(app, "muse", &uuid, false).await;
-    }
-    #[cfg(desktop)]
-    let is_warm = {
-      let mut locked = self.inner.lock().await;
-      let warm = locked.warm_pool.contains_key(&key);
-      if !warm {
-        locked.pending_open_urls.insert(key.clone(), parsed.to_string());
-      }
-      warm
-    };
-    #[cfg(not(desktop))]
-    {
-      let mut locked = self.inner.lock().await;
-      locked.pending_open_urls.insert(key.clone(), parsed.to_string());
-    }
-    let snap = self.switch_account_internal(app, key.clone(), false).await?;
-    #[cfg(desktop)]
-    if is_warm {
-      if let Some(lbl) = self.account_webview_label(&key).await {
-        if let Some(wv) = app.get_webview(&lbl) {
-          let _ = wv.navigate(parsed.clone());
-        }
-      }
-    }
-    Ok(snap)
-  }
-
   pub async fn switch_account_by_index(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -1084,8 +1008,6 @@ impl SessionManager {
           account: AccountRecord,
           app_data_dir: PathBuf,
           view_instance_id: u64,
-          load_gen: Arc<AtomicU64>,
-          entry_url: Url,
         },
         Abort(ManagerSnapshot),
       }
@@ -2810,89 +2732,6 @@ impl SessionManager {
       let _ = webview.hide();
     }
     self.navigate_desktop_account(app, &webview, key, view_instance_id, load_gen).await
-  }
-
-  #[cfg(desktop)]
-  const INITIAL_PROXY_LOAD_TIMEOUT_MS: u64 = 30_000;
-
-  #[cfg(desktop)]
-  fn spawn_fg_early_paint_probe(
-    self: &Arc<Self>,
-    app: AppHandle,
-    key: AccountKey,
-    view_instance_id: u64,
-    entry_url: Url,
-    load_gen: Arc<AtomicU64>,
-  ) {
-    let mgr = Arc::clone(self);
-    tauri::async_runtime::spawn(async move {
-      for wait_ms in [2500_u64, 2000_u64, 2500_u64, 3000_u64, 4000_u64, 5000_u64] {
-        tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-        let probe_target = {
-          let locked = mgr.inner.lock().await;
-          let is_fg_waiting = locked.active_slot.as_ref().is_some_and(|s| {
-            s.account_key == key && s.view_instance_id == view_instance_id && !s.committed
-          });
-          if !is_fg_waiting {
-            None
-          } else {
-            locked.warm_pool.get(&key).and_then(|entry| {
-              if entry.view_instance_id != view_instance_id
-                || !entry.alive_flag.load(Ordering::SeqCst)
-                || entry.navigation_reached
-                || entry.paint_ready
-              {
-                None
-              } else {
-                Some((entry.webview_label.clone(), Arc::clone(&entry.alive_flag)))
-              }
-            })
-          }
-        };
-        let Some((wv_label, alive_flag)) = probe_target else {
-          return;
-        };
-        if !alive_flag.load(Ordering::SeqCst) {
-          return;
-        }
-        let Some(wv) = app.get_webview(&wv_label) else {
-          return;
-        };
-        if Self::eval_paint_ready(&wv).await {
-          if !alive_flag.load(Ordering::SeqCst) {
-            return;
-          }
-          let already_reached = {
-            let locked = mgr.inner.lock().await;
-            locked.warm_pool.get(&key).is_none_or(|entry| {
-              entry.view_instance_id != view_instance_id
-                || entry.navigation_reached
-                || entry.paint_ready
-            })
-          };
-          if already_reached {
-            return;
-          }
-          let target_url = wv
-            .url()
-            .ok()
-            .filter(|u| u.scheme() == "https")
-            .unwrap_or_else(|| entry_url.clone());
-          let expected_gen = load_gen.fetch_add(1, Ordering::SeqCst) + 1;
-          mgr
-            .wait_paint_and_finalize_desktop(
-              &app,
-              key,
-              view_instance_id,
-              target_url,
-              expected_gen,
-              false,
-            )
-            .await;
-          return;
-        }
-      }
-    });
   }
 
   #[cfg(desktop)]
