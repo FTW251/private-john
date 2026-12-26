@@ -65,10 +65,12 @@
     "allow-reorder-group-chats",
     "allow-reload-account",
     "allow-clear-account-data",
+    "allow-clear-account-video-cooldown",
     "allow-reveal-downloaded-file",
     "allow-pick-download-directory",
     "allow-switch-account",
     "allow-set-modal-active",
+    "allow-focus-manager-webview",
     "allow-set-ui-zoom",
     "allow-set-desktop-drawer-open",
     "allow-set-desktop-left-pane-width",
@@ -135,6 +137,7 @@
     "allow-bind-account-email",
     "allow-record-telemetry-feature",
     "allow-window-control",
+    "allow-open-floating-panel",
     "allow-open-external-url",
     "allow-export-sync-bundle",
     "allow-import-sync-bundle",
@@ -155,6 +158,11 @@
     "allow-self-hosted-sync-logout",
     "allow-self-hosted-sync-pull-events-now",
     "allow-account-auth",
+    "allow-account-change-password",
+    "allow-account-send-password-reset-code",
+    "allow-account-confirm-password-reset",
+    "allow-reset-cloud-e2ee-passphrase",
+    "allow-get-server-turnstile-config",
     "allow-account-refresh-profile",
     "allow-account-list-devices",
     "allow-account-revoke-device",
@@ -179,6 +187,7 @@
     "allow-delete-mcp-server",
     "allow-test-mcp-server",
     "allow-pick-local-attachment-files",
-    "allow-stop-group-relay"
+    "allow-stop-group-relay",
+    "allow-open-muse-network-url"
   ]
 }

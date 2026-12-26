@@ -1,0 +1,13 @@
+{
+  "identifier": "floating-panels-minimal",
+  "description": "Grant minimal state-read and account-switch permissions strictly to local detached floating panel windows",
+  "local": true,
+  "windows": ["floating-*"],
+  "webviews": ["floating-*"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-manager-state",
+    "allow-switch-account"
+  ]
+}
