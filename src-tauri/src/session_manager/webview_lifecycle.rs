@@ -709,7 +709,6 @@ impl SessionManager {
           .collect::<Vec<_>>()
       };
 
-      let sync_sem = Arc::new(tokio::sync::Semaphore::new(4));
       #[cfg(target_os = "macos")]
       let warm_set: HashSet<AccountKey> = warm_targets.iter().map(|(k, _, _)| k.clone()).collect();
 
@@ -5737,21 +5736,6 @@ impl SessionManager {
       changed = true;
     }
     let should_push_auth = became_authenticated && !suppressed_by_recent_sync;
-
-    let detected_email = identity_opt
-      .as_deref()
-      .and_then(crate::storage::normalize_account_email)
-      .or_else(|| {
-        soft_identity_opt
-          .as_deref()
-          .and_then(crate::storage::normalize_account_email)
-      });
-    if let Some(email) = detected_email {
-      if target.account_email.as_deref() != Some(email.as_str()) {
-        target.account_email = Some(email);
-        changed = true;
-      }
-    }
 
     let detected_email = identity_opt
       .as_deref()

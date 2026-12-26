@@ -633,6 +633,19 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
       authCheck.reason = '';
       authCheck.checkedAt = Date.now();
     };
+    const markAuthProxyError = (reason) => {
+      authCheck.status = 'proxy_error';
+      authCheck.reason = String(reason || 'proxy_error');
+      authCheck.checkedAt = Date.now();
+    };
+    const isLikelyAuth403Body = (ct, body) => {
+      const lowCt = String(ct || '').toLowerCase();
+      const text = String(body || '');
+      if (lowCt.includes('text/html') || /<!doctype\s+html|<html\b|cf-browser-verification|just a moment|challenge-platform/i.test(text)) {
+        return false;
+      }
+      return /"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"|unauthenticated|unauthorized|session_expired|not_authenticated/i.test(text);
+    };
     const BAD_EMAIL_RE = /^(?:support|privacy|help|legal|press|noreply|no-reply|info|security|contact|abuse|feedback|sales|terms|hello|team|admin|postmaster|notifications)@/i;
     const EMAIL_STRICT_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
     const PROVIDER_EMAIL_RE = /@(?:[a-z0-9-]+\.)?(?:muse\.ai|hark\.com|meta\.com|facebook\.com)$/i;
@@ -959,8 +972,18 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
               cache: 'no-store',
               headers: { Accept: 'application/json' }
             });
-            if (r2 && (r2.status === 401 || r2.status === 403)) {
-              markAuthInvalid('auth_check_' + r2.status);
+            if (r2 && r2.status === 401) {
+              markAuthInvalid('auth_check_401');
+              return;
+            }
+            if (r2 && r2.status === 403) {
+              const ct2 = (r2.headers && r2.headers.get('content-type')) || '';
+              const body2 = await r2.text().catch(() => '');
+              if (isLikelyAuth403Body(ct2, body2)) {
+                markAuthInvalid('auth_check_403');
+              } else {
+                markAuthProxyError('auth_check_403_waf');
+              }
               return;
             }
             if (r2 && r2.ok) {
@@ -1010,8 +1033,18 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
             },
             body: '{}'
           });
-          if (r && (r.status === 401 || r.status === 403)) {
-            markAuthInvalid('cue_userinfo_' + r.status);
+          if (r && r.status === 401) {
+            markAuthInvalid('cue_userinfo_401');
+            return;
+          }
+          if (r && r.status === 403) {
+            const ctCue = (r.headers && r.headers.get('content-type')) || '';
+            const bodyCue = await r.text().catch(() => '');
+            if (isLikelyAuth403Body(ctCue, bodyCue)) {
+              markAuthInvalid('cue_userinfo_403');
+            } else {
+              markAuthProxyError('cue_userinfo_403_waf');
+            }
             return;
           }
           if (r && r.ok) {
@@ -1038,8 +1071,18 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
             cache: 'no-store',
             headers: { Accept: 'application/json' }
           });
-          if (r && (r.status === 401 || r.status === 403)) {
-            markAuthInvalid('doubao_' + r.status);
+          if (r && r.status === 401) {
+            markAuthInvalid('doubao_401');
+            return;
+          }
+          if (r && r.status === 403) {
+            const ctDb = (r.headers && r.headers.get('content-type')) || '';
+            const bodyDb = await r.text().catch(() => '');
+            if (isLikelyAuth403Body(ctDb, bodyDb)) {
+              markAuthInvalid('doubao_403');
+            } else {
+              markAuthProxyError('doubao_403_waf');
+            }
             return;
           }
           if (r && r.ok) {
@@ -1063,8 +1106,18 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
             cache: 'no-store',
             headers: { Accept: 'application/json' }
           });
-          if (r && (r.status === 401 || r.status === 403)) {
-            markAuthInvalid('dot_' + r.status);
+          if (r && r.status === 401) {
+            markAuthInvalid('dot_401');
+            return;
+          }
+          if (r && r.status === 403) {
+            const ctDot = (r.headers && r.headers.get('content-type')) || '';
+            const bodyDot = await r.text().catch(() => '');
+            if (isLikelyAuth403Body(ctDot, bodyDot)) {
+              markAuthInvalid('dot_403');
+            } else {
+              markAuthProxyError('dot_403_waf');
+            }
             return;
           }
           if (r && r.ok) {
@@ -1479,14 +1532,22 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                     markAuthInvalid('http_401');
                   }
                 } else if (res.status === 403 && initHost.endsWith('muse.ai')) {
-                  if (reqPath === '/api/auth/check') {
-                    markAuthInvalid('auth_check_403');
-                  } else if (ct.includes('json') && !res.bodyUsed) {
+                  if (ct.includes('json') && !res.bodyUsed) {
                     res.clone().text().then((body) => {
-                      if (/"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"/i.test(body)) {
-                        markAuthInvalid('auth_403');
+                      if (isLikelyAuth403Body(ct, body)) {
+                        markAuthInvalid(reqPath === '/api/auth/check' ? 'auth_check_403' : 'auth_403');
+                      } else if (reqPath === '/api/auth/check') {
+                        markAuthProxyError('auth_check_403_waf');
                       }
                     }).catch(() => {});
+                  } else if (
+                    reqPath === '/api/auth/check' ||
+                    reqPath === '/api/client-version' ||
+                    reqPath === '/api/profile' ||
+                    reqPath.startsWith('/api/chat') ||
+                    reqPath.startsWith('/api/messages')
+                  ) {
+                    markAuthProxyError('http_403_waf');
                   }
                 } else if (
                   res.ok &&

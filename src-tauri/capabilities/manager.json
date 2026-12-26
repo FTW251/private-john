@@ -60,7 +60,10 @@
     "allow-set-protocol-capture-enabled",
     "allow-export-protocol-capture",
     "allow-remove-account",
+    "allow-batch-remove-accounts",
     "allow-reorder-accounts",
+    "allow-batch-set-account-group",
+    "allow-rename-account-group",
     "allow-reorder-providers",
     "allow-reorder-group-chats",
     "allow-reload-account",
@@ -188,6 +191,14 @@
     "allow-test-mcp-server",
     "allow-pick-local-attachment-files",
     "allow-stop-group-relay",
-    "allow-open-muse-network-url"
+    "allow-open-muse-network-url",
+    "allow-set-user-avatar",
+    "allow-record-client-diagnostic-log",
+    "allow-build-diagnostic-preview",
+    "allow-export-diagnostic-bundle",
+    "allow-submit-diagnostic-report",
+    "allow-read-clipboard-image",
+    "allow-convert-heic-to-jpeg",
+    "allow-get-desktop-queue-status"
   ]
 }

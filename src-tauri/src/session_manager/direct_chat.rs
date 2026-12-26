@@ -1033,7 +1033,7 @@ impl SessionManager {
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
           self
-            .apply_logged_out_state_with_reason(app, key, 0, "dot_refresh_needs_auth")
+            .apply_logged_out_state_with_reason(app, key, 0, "hark_refresh_needs_auth")
             .await;
           let mut locked = self.inner.lock().await;
           if emit_notice {
@@ -1105,7 +1105,7 @@ impl SessionManager {
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
           self
-            .apply_logged_out_state_with_reason(app, key, 0, "gemini_refresh_needs_auth")
+            .apply_logged_out_state_with_reason(app, key, 0, "muse_refresh_needs_auth")
             .await;
           let mut locked = self.inner.lock().await;
           if emit_notice {
@@ -1235,7 +1235,7 @@ impl SessionManager {
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
           self
-            .apply_logged_out_state_with_reason(app, key, 0, "muse_refresh_needs_auth")
+            .apply_logged_out_state_with_reason(app, key, 0, "gemini_refresh_needs_auth")
             .await;
           let mut locked = self.inner.lock().await;
           if emit_notice {
@@ -1311,7 +1311,7 @@ impl SessionManager {
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
           self
-            .apply_logged_out_state_with_reason(app, key, 0, "hark_refresh_needs_auth")
+            .apply_logged_out_state_with_reason(app, key, 0, "dot_refresh_needs_auth")
             .await;
           let mut locked = self.inner.lock().await;
           if emit_notice {
