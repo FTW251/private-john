@@ -1341,7 +1341,6 @@ fn build_xiaodou_content_blocks(
 }
 
 #[derive(Debug, Clone)]
-#[derive(Debug, Clone)]
 pub struct XiaodouAccountStatus {
     #[allow(dead_code)]
     pub user_id: String,
@@ -2333,6 +2332,82 @@ pub(crate) fn collect_xiaodou_media_from_value(
     }
 }
 
+fn detect_xiaodou_media_creation_hint(val: &Value, depth: u8) -> (bool, bool) {
+    if depth > 8 {
+        return (false, false);
+    }
+    match val {
+        Value::String(s) => {
+            let t = s.trim();
+            if (t.starts_with('{') || t.starts_with('[')) && t.len() <= 200_000 {
+                if let Ok(parsed) = serde_json::from_str::<Value>(t) {
+                    return detect_xiaodou_media_creation_hint(&parsed, depth + 1);
+                }
+            }
+            (false, false)
+        }
+        Value::Array(arr) => {
+            let mut any_m = false;
+            let mut any_v = false;
+            for item in arr {
+                let (m, v) = detect_xiaodou_media_creation_hint(item, depth + 1);
+                any_m |= m;
+                any_v |= v;
+                if any_v {
+                    break;
+                }
+            }
+            (any_m, any_v)
+        }
+        Value::Object(map) => {
+            let mut any_m = false;
+            let mut any_v = false;
+            if let Some(bt) = map.get("block_type").and_then(|v| v.as_i64()) {
+                if matches!(bt, 2010 | 2014 | 2074 | 2075 | 2080) {
+                    any_m = true;
+                    if matches!(bt, 2075 | 2080) {
+                        any_v = true;
+                    }
+                }
+            }
+            for key in [
+                "creation_block",
+                "image_block",
+                "video_block",
+                "creations",
+                "image_ori",
+                "image_ori_raw",
+                "video_ori",
+                "play_info",
+                "video_info",
+                "video_model",
+                "gen_image",
+                "gen_video",
+            ] {
+                if map.contains_key(key) {
+                    any_m = true;
+                    if matches!(
+                        key,
+                        "video_block" | "video_ori" | "play_info" | "video_info" | "video_model"
+                            | "gen_video"
+                    ) {
+                        any_v = true;
+                    }
+                }
+            }
+            for key in ["patch_op", "patch_value", "message", "content_block", "content"] {
+                if let Some(child) = map.get(key) {
+                    let (m, v) = detect_xiaodou_media_creation_hint(child, depth + 1);
+                    any_m |= m;
+                    any_v |= v;
+                }
+            }
+            (any_m, any_v)
+        }
+        _ => (false, false),
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct XiaodouSseAccumulator {
     pub question_id: Option<String>,
@@ -2341,6 +2416,8 @@ pub struct XiaodouSseAccumulator {
     blocks: HashMap<String, XiaodouAccBlock>,
     full_text: String,
     pub media: Vec<GroupMediaAttachment>,
+    pub saw_media_creation: bool,
+    pub saw_video_creation: bool,
     pub finished: bool,
     pub error_code: Option<i64>,
     pub error_msg: Option<String>,
@@ -2513,6 +2590,9 @@ impl XiaodouSseAccumulator {
         if trimmed_ev == "FULL_MSG_NOTIFY" {
             let msg_obj = val.get("message").unwrap_or(&val);
             if msg_obj.get("user_type").and_then(|v| v.as_i64()) == Some(2) || user_type.is_none() {
+                let (hm, hv) = detect_xiaodou_media_creation_hint(msg_obj, 0);
+                self.saw_media_creation |= hm;
+                self.saw_video_creation |= hv;
                 collect_xiaodou_media_from_value(msg_obj, &mut self.media, 0);
                 let txt = extract_text_from_message_obj(msg_obj);
                 if !txt.trim().is_empty()
@@ -2573,6 +2653,9 @@ impl XiaodouSseAccumulator {
             return self.combined_text() != before;
         }
 
+        let (hm, hv) = detect_xiaodou_media_creation_hint(&val, 0);
+        self.saw_media_creation |= hm;
+        self.saw_video_creation |= hv;
         collect_xiaodou_media_from_value(&val, &mut self.media, 0);
 
         if let Some(patches) = val.get("patch_op").and_then(|v| v.as_array()) {

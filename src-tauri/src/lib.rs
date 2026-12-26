@@ -2760,7 +2760,6 @@ async fn self_hosted_sync_auth(
       username,
       password,
       invite_code,
-      turnstile_token,
       sync_passphrase,
       is_register,
       sync_realtime_enabled.unwrap_or(true),
@@ -2828,7 +2827,6 @@ async fn account_auth(
       username,
       password,
       invite_code,
-      turnstile_token,
       is_register,
     )
     .await
@@ -3832,7 +3830,7 @@ async fn send_account_email_code(
   email: String,
   turnstile_token: Option<String>,
 ) -> Result<String, String> {
-  manager.send_account_email_code(email, turnstile_token).await
+  manager.send_account_email_code(email).await
 }
 
 #[tauri::command]

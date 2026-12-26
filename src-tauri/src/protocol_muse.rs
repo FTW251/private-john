@@ -1973,6 +1973,66 @@ impl MuseNoiseConn {
         None
     }
 
+    async fn fetch_daemon_raw_only(
+        &mut self,
+        raw_path: &str,
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        let rel = normalize_muse_daemon_rel_path(raw_path)?;
+        let encoded_rel = rel
+            .split('/')
+            .filter(|seg| !seg.is_empty())
+            .map(percent_encode_path_segment)
+            .collect::<Vec<_>>()
+            .join("/");
+        if encoded_rel.is_empty() {
+            return None;
+        }
+        let raw_endpoint = format!("/fs/raw/{encoded_rel}");
+        match self
+            .unary_raw_with_idle_timeout(
+                SERVICE_DAEMON,
+                "GET",
+                &raw_endpoint,
+                &[],
+                Duration::from_secs(20),
+                Duration::from_secs(45),
+            )
+            .await
+        {
+            Ok((st, bytes)) if (200..300).contains(&st) => {
+                extract_muse_daemon_payload_bytes(bytes, max_bytes).map(|(b, _)| b)
+            }
+            Ok((404, _)) => None,
+            Ok(_) => {
+                let abs_fs_path = format!("/{rel}");
+                for candidate_path in [&abs_fs_path, &rel] {
+                    let read_body = serde_json::json!({ "path": candidate_path }).to_string();
+                    if let Ok((st, bytes)) = self
+                        .unary_raw_with_idle_timeout(
+                            SERVICE_DAEMON,
+                            "POST",
+                            "/fs/read",
+                            read_body.as_bytes(),
+                            Duration::from_secs(20),
+                            Duration::from_secs(45),
+                        )
+                        .await
+                    {
+                        if (200..300).contains(&st) {
+                            if let Some((b, _)) = extract_muse_daemon_payload_bytes(bytes, max_bytes)
+                            {
+                                return Some(b);
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
     async fn fetch_all_pending_approvals_with_sessions(&mut self) -> Vec<MuseParsedApproval> {
         Box::pin(async move {
             let val = match self
@@ -9393,13 +9453,12 @@ async fn send_on_connected_muse(
             Ok((st, val)) if (200..300).contains(&st) => muse_history_latest_meta(&val).0,
             _ => None,
         };
-        let pre_send_approval_ids = Some(
-            conn.fetch_all_pending_approvals()
-                .await
-                .into_iter()
-                .map(|r| r.approval_id)
-                .collect(),
-        );
+        let pre_send_approval_ids: HashSet<String> = conn
+            .fetch_all_pending_approvals()
+            .await
+            .into_iter()
+            .map(|r| r.approval_id)
+            .collect();
 
         let node_id = Uuid::new_v4().hyphenated().to_string();
         let mut chat_json = serde_json::json!({
@@ -9452,10 +9511,8 @@ async fn send_on_connected_muse(
             node_id,
             clean_sid.map(ToString::to_string),
             Some(prompt),
-            baseline_history_seq,
-            pre_send_approval_ids,
             progress_tx.clone(),
-            HashSet::new(),
+            pre_send_approval_ids,
             Some(stream_sid),
             auto_approve,
         ))

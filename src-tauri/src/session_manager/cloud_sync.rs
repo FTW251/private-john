@@ -959,6 +959,7 @@ impl SessionManager {
             provider_preset: ext.provider_preset.trim().chars().take(40).collect(),
             supports_vision: ext.supports_vision,
             enable_computer_use: ext.enable_computer_use,
+            avatar_url: ext.avatar_url.clone(),
             host_device_id: ext.host_device_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             host_device_name: ext
               .host_device_name
@@ -979,6 +980,7 @@ impl SessionManager {
             &ext.provider_preset,
             ext.supports_vision,
             ext.enable_computer_use,
+            ext.avatar_url.as_deref(),
             Some(ext.created_at_ms),
           ) else {
             continue;
