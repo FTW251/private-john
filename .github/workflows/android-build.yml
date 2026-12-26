@@ -1,0 +1,194 @@
+# Android APK build for john's fork (adapted from upstream release.yml android job).
+# Removed vs upstream: .pro-overlay private extension, official server/pro/relay
+# secrets. Kept: SDK/NDK setup, mobile sing-box (Go), launcher name, manifest
+# patches, debug/release APK build, release signing via repo secrets.
+# Release signing needs secrets: ANDROID_KEYSTORE_BASE64,
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD.
+# Without them, run variant=debug (installable test APK; debug key changes per
+# runner, so upgrades may need uninstall first -- use release for daily use).
+
+name: Android build (APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: APK variant
+        type: choice
+        options: [debug, release]
+        default: debug
+        required: true
+  push:
+    tags: ["v*-john.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  android:
+    name: Android arm64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      NDK_VERSION: 28.2.13676358
+      BUILD_TOOLS: 36.0.0
+      SINGBOX_ANDROID_ABIS: arm64-v8a
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+      CARGO_PROFILE_RELEASE_STRIP: "true"
+      APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || inputs.variant }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: src-tauri/mobile-sing-box/go.sum
+
+      - name: Install Android SDK and NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+
+      - name: Restore binary assets from base64
+        run: node scripts/restore-binary-assets.mjs
+
+      - run: npm ci --include=dev
+
+      - run: npm run tauri -- android init --ci --skip-targets-install
+
+      - name: Set localized Android launcher name
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          res_dir = pathlib.Path("src-tauri/gen/android/app/src/main/res")
+          en_strings = res_dir / "values" / "strings.xml"
+          txt = en_strings.read_text(encoding="utf-8")
+          for key in ("app_name", "main_activity_title"):
+              txt = re.sub(rf'(<string name="{key}">)[^<]*(</string>)', r'\1Diehao\2', txt)
+          en_strings.write_text(txt, encoding="utf-8")
+          zh_dir = res_dir / "values-zh"
+          zh_dir.mkdir(parents=True, exist_ok=True)
+          zh_txt = txt
+          for key in ("app_name", "main_activity_title"):
+              zh_txt = re.sub(rf'(<string name="{key}">)[^<]*(</string>)', r'\1叠号\2', zh_txt)
+          (zh_dir / "strings.xml").write_text(zh_txt, encoding="utf-8")
+          PY
+
+      - name: Pin Android compileSdk/targetSdk to 36
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("src-tauri/gen/android/app/build.gradle.kts")
+          txt = p.read_text(encoding="utf-8")
+          txt = re.sub(r"\bcompileSdk\s*=\s*\d+", "compileSdk = 36", txt)
+          txt = re.sub(r"\btargetSdk\s*=\s*\d+", "targetSdk = 36", txt)
+          if "isMinifyEnabled = true" not in txt:
+              txt = txt.replace('getByName("release") {', 'getByName("release") {\n            isMinifyEnabled = true\n            isShrinkResources = true', 1)
+          if "useLegacyPackaging" in txt:
+              txt = re.sub(r"useLegacyPackaging\s*=\s*true", "useLegacyPackaging = false", txt)
+          else:
+              txt = txt.replace("    compileOptions {", "    packaging {\n        jniLibs {\n            useLegacyPackaging = false\n        }\n    }\n    compileOptions {", 1)
+          p.write_text(txt, encoding="utf-8")
+          PY
+
+      - name: Patch AndroidManifest soft input mode
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          txt = p.read_text(encoding="utf-8")
+          if "android:windowSoftInputMode" not in txt:
+              txt = re.sub(r'(<activity\b[^>]*android:name="\.MainActivity")', r'\1\n            android:windowSoftInputMode="adjustResize"', txt, count=1)
+          if "android:largeHeap" not in txt:
+              txt = re.sub(r'(<application\b)', r'\1 android:largeHeap="true"', txt, count=1)
+          p.write_text(txt, encoding="utf-8")
+          PY
+
+      - name: Build debug APK
+        if: env.APK_VARIANT == 'debug'
+        run: |
+          ok=0
+          for attempt in 1 2 3; do
+            if npm run tauri -- android build --debug --apk --target aarch64 --ci; then ok=1; break; fi
+            echo "Android debug APK build failed on attempt $attempt, retrying..." >&2
+            sleep 20
+          done
+          [ "$ok" -eq 1 ] || exit 1
+          debug_apk=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/debug/*.apk' | head -n 1)
+          : "${debug_apk:?Missing debug APK}"
+          cp "$debug_apk" "$RUNNER_TEMP/diehao-john-debug.apk"
+
+      - name: Build release APK (unsigned)
+        if: env.APK_VARIANT == 'release'
+        run: |
+          ok=0
+          for attempt in 1 2 3; do
+            if npm run tauri -- android build --apk --target aarch64 --ci; then ok=1; break; fi
+            echo "Android release APK build failed on attempt $attempt, retrying..." >&2
+            sleep 20
+          done
+          [ "$ok" -eq 1 ] || exit 1
+
+      - name: Sign release APK
+        if: env.APK_VARIANT == 'release'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          umask 077
+          : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64 secret}"
+          keystore="$RUNNER_TEMP/android-release.keystore"
+          aligned="$RUNNER_TEMP/diehao-john-aligned.apk"
+          trap 'rm -f "$keystore" "$aligned"' EXIT
+          printf %s "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unsigned=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/release/*-unsigned.apk' | head -n 1)
+          : "${unsigned:?Missing unsigned APK}"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign" -P 16 -f 4 "$unsigned" "$aligned"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
+            --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out "$RUNNER_TEMP/diehao-john-release.apk" "$aligned"
+
+      - name: Verify APK signature
+        run: |
+          apk=$(find "$RUNNER_TEMP" -maxdepth 1 -name 'diehao-john-*.apk' | head -n 1)
+          : "${apk:?Missing built APK}"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --verbose "$apk"
+          ls -lh "$apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64-apk-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diehao-john-*.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
