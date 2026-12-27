@@ -446,8 +446,8 @@ class OfficeActionsHarness {
       <div class="oa-shell">
         <header class="oa-header">
           <div class="oa-title">
-            <span class="oa-plaque">派活 #33 · SPEC §20</span>
-            <span>行走坐下真帧预览与像素标尺/锚点 Harness</span>
+            <span class="oa-plaque">派活 #35 · SPEC §20/§22</span>
+            <span>Q 版四向行走 & 坐下椅子真帧预览与像素标尺/锚点 Harness</span>
             <span class="oa-fps" data-fps>-- FPS</span>
           </div>
           <nav class="oa-tabs">
@@ -721,10 +721,10 @@ class OfficeActionsHarness {
     ctx.fillStyle = "#f8f2e6";
     ctx.fillRect(0, 0, this.canvasEl.width, this.canvasEl.height);
 
-    if (!officeAtlas.hasWalkSit) {
+    if (!officeAtlas.hasWalkSit || !officeAtlas.hasWalkChibi) {
       ctx.fillStyle = "#6e4f37";
       ctx.font = '700 15px system-ui, sans-serif';
-      ctx.fillText("正在加载 atlas-walk-sit.png 真帧精灵图集…", 32, 48);
+      ctx.fillText("正在加载 atlas-walk-chibi.png 与 atlas-walk-sit.png 真帧精灵图集…", 32, 48);
       return;
     }
 
@@ -760,7 +760,7 @@ class OfficeActionsHarness {
 
   private renderOverview(ctx: CanvasRenderingContext2D): void {
     // 1. 左上：四向 4 帧行走跑步机 & 防滑步标尺
-    this.drawPanelFrame(ctx, 12, 12, 662, 370, "① 四向行走真帧 (32×48, 锚点 16,46) & 防滑步公式 (64px/s ÷ 8px = 8切帧/2循环)");
+    this.drawPanelFrame(ctx, 12, 12, 662, 370, `① Q 版四向行走 (32×48, 锚点 16,46, ${WALK_FRAME_INTERVAL_MS}ms) & 防滑步 (64px/s ÷ 8px = 8切帧/2循环)`);
     const vWalk = ALL_21_VARIANTS[this.walkVariantIdx];
     const moving = this.walkSpeed > 0;
     const motion = moving
@@ -985,7 +985,7 @@ class OfficeActionsHarness {
   }
 
   private renderWalkDeepDive(ctx: CanvasRenderingContext2D): void {
-    this.drawPanelFrame(ctx, 12, 12, 1336, 440, "四向 4 帧标准精灵网格检查器（32×48 px，锚点 (16, 46)，2px 阴影留白，133ms / 8px 步幅）");
+    this.drawPanelFrame(ctx, 12, 12, 1336, 440, `Q 版四向 4 帧标准精灵网格检查器（32×48 px，锚点 (16, 46)，2px 阴影留白，${WALK_FRAME_INTERVAL_MS}ms / 8px 步幅，交汇帧 bobY=-1px / 阴影 0.90×）`);
     const v = ALL_21_VARIANTS[this.walkVariantIdx];
     const dirs: WalkFacing[] = ["down", "up", "left", "right"];
     const z = 2.0;
@@ -1269,14 +1269,14 @@ class OfficeActionsHarness {
       `<b>Formula</b>: speed=${this.walkSpeed}px/s / stride=${STRIDE_HALF_PX}px (cycle=${STRIDE_CYCLE_PX}px) -> 64px=8切帧`,
       `<b>LiveWalk</b>: dist=${this.walkDist.toFixed(1)}px phase=${this.walkStridePhase.toFixed(2)} frame=${this.walkFrameIndex} (stepsIn64=${this.walkTransitionsIn64})`,
       `<b>Sit</b>: mode=${this.sitMode} t=${Math.round(this.sitElapsedMs)}ms phase=${p.phase} chairDy=${p.chairDy.toFixed(1)}px tilt=${p.chairTiltDeg.toFixed(1)}° scaleY=${p.charScaleY.toFixed(2)}`,
-      `<b>Atlas</b>: walkSit=${officeAtlas.hasWalkSit ? "READY" : "LOADING"} variants=21`,
+      `<b>Atlas</b>: walkChibi=${officeAtlas.hasWalkChibi ? "READY" : "LOADING"} walkSit=${officeAtlas.hasWalkSit ? "READY" : "LOADING"} variants=21`,
     ];
     this.telemetryEl.innerHTML = chips.map((c) => `<span class="oa-chip">${c}</span>`).join("");
   }
 
   private exposeApi(): void {
     window.__officePreview = {
-      isAtlasReady: () => officeAtlas.isReady && officeAtlas.hasWalkSit,
+      isAtlasReady: () => officeAtlas.isReady && officeAtlas.hasWalkSit && officeAtlas.hasWalkChibi,
       setTab: (tab) => this.setTab(tab),
       setRuler: (on) => {
         this.showRuler = on;
@@ -1308,7 +1308,7 @@ class OfficeActionsHarness {
         const poseUp = this.getCurrentSitPose("up");
         return {
           tab: this.tab,
-          atlasReady: officeAtlas.isReady && officeAtlas.hasWalkSit,
+          atlasReady: officeAtlas.isReady && officeAtlas.hasWalkSit && officeAtlas.hasWalkChibi,
           walk: {
             facing: this.walkFacing,
             speed: this.walkSpeed,

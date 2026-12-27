@@ -107,8 +107,8 @@ type AgentMode = "work" | "desk-idle" | "standup" | "walk" | "sitdown" | "away";
 type DeskIdleKind = "phone" | "desk-coffee" | "desk-stretch" | "daydream";
 type EggKind = "snack" | "spin" | "yawn" | "peek";
 
-/** SPEC §20.2：WALK_SPEED_PX=64 px/s，STRIDE_HALF_PX=8 px（完整 4 帧循环 32px，64px=8次切帧） */
-const FACING_DEBOUNCE_MS = 80;
+/** SPEC §20.2 / §23.1：WALK_SPEED_PX=64 px/s，STRIDE_HALF_PX=6 px（完整 4 帧循环 24px 半步×4） */
+const FACING_DEBOUNCE_MS = 100; // §23.1 拐角防抖 80–120ms
 const FACING_DOM_RATIO = 0.15;
 const SIT_TRANS_DUR = 0.34;
 const DESK_SIT_DOWN_DUR = SIT_TIMING_MS.total / 1000; // 450ms (200拉椅 + 150半蹲 + 100回弹)
@@ -1235,26 +1235,24 @@ class OfficeAtlasEngine {
 
   private updateWalkFacing(st: AgentState, dx: number, dy: number, dist: number, now: number): void {
     if (dist < 0.001 || st.speed < 0.5) return;
-    const ux = dx / dist;
-    const uy = dy / dist;
-    const vx = ux * st.speed;
-    const vy = uy * st.speed;
     const candidate: FacingDir =
-      Math.abs(vx) > Math.abs(vy) ? (vx >= 0 ? "right" : "left") : vy >= 0 ? "down" : "up";
+      Math.abs(dx) > Math.abs(dy) ? (dx >= 0 ? "right" : "left") : dy >= 0 ? "down" : "up";
     if (candidate === st.facing) {
       st.pendingFacing = null;
       return;
     }
+    // §23.1：|vx|-|vy| 换算为路径分量差 × speed，优势须 > 0.15*speed 且持续达标再切换
     const dom = (Math.abs(Math.abs(dx) - Math.abs(dy)) / dist) * st.speed;
-    if (dom > FACING_DOM_RATIO * st.speed) {
-      st.facing = candidate;
+    if (dom <= FACING_DOM_RATIO * st.speed) {
       st.pendingFacing = null;
       return;
     }
     if (st.pendingFacing !== candidate) {
       st.pendingFacing = candidate;
       st.pendingFacingAt = now;
-    } else if (now - st.pendingFacingAt >= FACING_DEBOUNCE_MS) {
+      return;
+    }
+    if (now - st.pendingFacingAt >= FACING_DEBOUNCE_MS) {
       st.facing = candidate;
       st.pendingFacing = null;
     }
@@ -1628,7 +1626,7 @@ class OfficeAtlasEngine {
       const step = Math.min(dist, st.speed * dt);
       st.x += (dx / dist) * step;
       st.y += (dy / dist) * step;
-      // SPEC §20.2 防滑步位移强绑定公式（STRIDE_HALF_PX = 8px）
+      // SPEC §23.1 防滑步位移强绑定公式（STRIDE_HALF_PX = 6px）
       const stride = advanceWalkStride(st.stridePhase, step, st.speed);
       st.stridePhase = stride.stridePhase;
       st.frameIndex = stride.frameIndex;
@@ -1857,7 +1855,7 @@ class OfficeAtlasEngine {
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     const ox = facing === "left" ? -9 : facing === "right" ? 2 : -4;
-    const oy = -23;
+    const oy = -20;
     const px = Math.round(x + ox);
     const py = Math.round(y + oy);
     ctx.fillStyle = "#52321b";
@@ -1902,6 +1900,7 @@ class OfficeAtlasEngine {
     const isNorthDesk = Boolean((atDesk || deskTrans) && seat && seat.side === "north");
     const isHovered = this.hoveredKey === agent.key;
     const useWalkSit = officeAtlas.hasWalkSit;
+    const useChibiWalk = officeAtlas.hasWalkChibi || useWalkSit;
 
     // 选中/悬停脚底柔和光圈提示可点击切号
     if ((agent.active || isHovered) && !this.diyMode) {
@@ -2071,12 +2070,16 @@ class OfficeAtlasEngine {
       return;
     }
 
-    // 4. 行走：SPEC §20.1/§20.2 四向 4 帧真帧（锚点 16,46）+ 防滑步 stridePhase + 重心起伏 + 阴影呼吸
+    // 4. 行走：SPEC §23.1 Q 版四向 4 帧 + STRIDE_HALF 6px + 交汇帧 bobY=-2px & 阴影 0.85×/0.18
     if (st.mode === "walk") {
       const moving = st.speed > 0.5 && st.path.length > 0;
       const frameIdx = moving ? walkFrameIndex(st.stridePhase) : 0;
+      const walkFacing =
+        st.facing === "left" || st.facing === "right" || st.facing === "up" || st.facing === "down"
+          ? st.facing
+          : "down";
       const motion = moving
-        ? computeWalkBodyMotion(st.stridePhase)
+        ? computeWalkBodyMotion(st.stridePhase, walkFacing)
         : {
             bobY: 0,
             swayX: 0,
@@ -2098,12 +2101,8 @@ class OfficeAtlasEngine {
 
       const drawX = Math.round(st.x + motion.swayX);
       const drawY = Math.round(st.y + motion.bobY);
-      const walkFacing =
-        st.facing === "left" || st.facing === "right" || st.facing === "up" || st.facing === "down"
-          ? st.facing
-          : "down";
 
-      if (useWalkSit) {
+      if (useChibiWalk) {
         const frameId = walkSitFrameId(walkFacing, frameIdx, moving);
         officeAtlas.drawWalkSitCharacter(ctx, st.variant, frameId, walkFacing, "stand", drawX, drawY, {
           scaleX: motion.scaleX,
@@ -2330,7 +2329,7 @@ class OfficeAtlasEngine {
       return;
     }
 
-    if (useWalkSit) {
+    if (useChibiWalk) {
       officeAtlas.drawWalkSitCharacter(ctx, st.variant, "idle_down", "down", "stand", st.x, st.y, {
         shadow: true,
         shadowShape: "ellipse",
@@ -2878,8 +2877,8 @@ class OfficeAtlasEngine {
         }
       }
 
-      const pxX = clamp(anchorX * scaleX, 38, this.displayW - 38);
-      const pxY = clamp(anchorY * scaleY, 18, this.displayH - 10);
+      const pxX = Math.round(clamp(anchorX * scaleX, 38, this.displayW - 38));
+      const pxY = Math.round(clamp(anchorY * scaleY, 18, this.displayH - 10));
       items.push({ agent, st, nodes, pxX, pxY, below });
     }
 
@@ -2938,7 +2937,9 @@ class OfficeAtlasEngine {
       const hasBubble = Boolean(st.bubble) && !this.diyMode;
       const bubbleLift = hasBubble ? (below ? -7 : 7) * scaleY : 0;
       nodes.root.classList.toggle("is-below", below);
-      nodes.root.style.transform = `translate3d(${pxX.toFixed(1)}px, ${(pxY + bubbleLift).toFixed(1)}px, 0)`;
+      const labelX = Math.round(pxX);
+      const labelY = Math.round(pxY + bubbleLift);
+      nodes.root.style.transform = `translate3d(${labelX}px, ${labelY}px, 0)`;
       nodes.root.style.zIndex =
         this.hoveredKey === agent.key
           ? "900"
@@ -2952,7 +2953,7 @@ class OfficeAtlasEngine {
       const plateNudge = hasBubble ? (below ? 5 : -5) * scaleY : 0;
       nodes.plate.style.transform =
         plateNudge && !(agent.active || this.hoveredKey === agent.key)
-          ? `translateY(${plateNudge.toFixed(1)}px)`
+          ? `translateY(${Math.round(plateNudge)}px)`
           : "";
       if (nodes.lastBubble !== (hasBubble ? st.bubble : "")) {
         nodes.lastBubble = hasBubble ? st.bubble : "";

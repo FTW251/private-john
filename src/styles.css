@@ -23357,3 +23357,360 @@ html.sd-doc-hidden .sd-account-loading .sd-load-progress-fill {
   }
 }
 
+/* ==========================================================================
+   §21 Platform empty-state bulletin card (all providers) + left list slot
+   ========================================================================== */
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) {
+  background-color: #F6EFE2;
+  background-image:
+    linear-gradient(118deg, rgba(232, 190, 122, 0.035) 0%, transparent 42%, rgba(107, 142, 112, 0.02) 100%),
+    radial-gradient(ellipse 90% 70% at 50% 12%, rgba(255, 252, 244, 0.85) 0%, transparent 62%),
+    radial-gradient(circle at 8% 92%, rgba(122, 78, 45, 0.04) 0%, transparent 38%),
+    radial-gradient(circle at 92% 88%, rgba(122, 78, 45, 0.05) 0%, transparent 40%);
+  box-shadow: inset 0 0 120px rgba(60, 35, 20, 0.06);
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) {
+  background-color: #221912;
+  background-image:
+    radial-gradient(ellipse 72% 58% at 50% 38%, rgba(232, 190, 122, 0.08) 0%, transparent 68%),
+    radial-gradient(circle at 12% 88%, rgba(60, 35, 20, 0.35) 0%, transparent 42%),
+    radial-gradient(circle at 88% 10%, rgba(60, 35, 20, 0.28) 0%, transparent 38%);
+  box-shadow: inset 0 0 100px rgba(0, 0, 0, 0.22);
+}
+
+.wx-desktop .wx-stage-primary:not(.is-empty-onboard) > .right-placeholder:not(.sd-account-loading) {
+  background-color: #F6EFE2;
+  background-image:
+    linear-gradient(118deg, rgba(232, 190, 122, 0.035) 0%, transparent 42%, rgba(107, 142, 112, 0.02) 100%),
+    radial-gradient(ellipse 90% 70% at 50% 12%, rgba(255, 252, 244, 0.85) 0%, transparent 62%),
+    radial-gradient(circle at 8% 92%, rgba(122, 78, 45, 0.04) 0%, transparent 38%),
+    radial-gradient(circle at 92% 88%, rgba(122, 78, 45, 0.05) 0%, transparent 40%);
+  box-shadow: inset 0 0 120px rgba(60, 35, 20, 0.06);
+}
+
+html:root[data-theme="dark"] .wx-desktop .wx-stage-primary:not(.is-empty-onboard) > .right-placeholder:not(.sd-account-loading) {
+  background-color: #221912;
+  background-image:
+    radial-gradient(ellipse 72% 58% at 50% 38%, rgba(232, 190, 122, 0.08) 0%, transparent 68%),
+    radial-gradient(circle at 12% 88%, rgba(60, 35, 20, 0.35) 0%, transparent 42%),
+    radial-gradient(circle at 88% 10%, rgba(60, 35, 20, 0.28) 0%, transparent 38%);
+  box-shadow: inset 0 0 100px rgba(0, 0, 0, 0.22);
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard)::before {
+  display: none !important;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  flex: none;
+  align-self: center;
+  width: min(460px, calc(100% - 32px));
+  max-width: 460px;
+  min-width: 280px;
+  overflow: hidden;
+  padding: 28px 32px;
+  gap: 14px;
+  border-radius: 16px;
+  border: 2px solid #7A4E2D;
+  background: #FFFDF7;
+  box-shadow:
+    0 4px 0 rgba(60, 35, 20, 0.1),
+    0 10px 24px rgba(60, 35, 20, 0.16);
+  text-align: center;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card {
+  background: #2E2219;
+  border-color: #8C6239;
+  box-shadow:
+    0 4px 0 rgba(12, 8, 5, 0.35),
+    0 10px 24px rgba(12, 8, 5, 0.45);
+}
+
+.wx-desktop .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card,
+.wx-desktop .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card.cue-stage-card {
+  flex: none;
+  width: min(460px, calc(100% - 32px));
+  max-width: 460px;
+  min-width: 280px;
+  height: auto;
+  min-height: 0;
+  border-radius: 16px;
+  border: 2px solid #7A4E2D;
+  background: #FFFDF7;
+  box-shadow:
+    0 4px 0 rgba(60, 35, 20, 0.1),
+    0 10px 24px rgba(60, 35, 20, 0.16);
+}
+
+html:root[data-theme="dark"] .wx-desktop .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card,
+html:root[data-theme="dark"] .wx-desktop .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card.cue-stage-card {
+  background: #2E2219;
+  border-color: #8C6239;
+}
+
+@media (max-width: 480px) {
+  .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card {
+    padding: 22px 20px;
+  }
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card::before {
+  display: none !important;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  border-radius: inherit;
+  background:
+    linear-gradient(#6E3F1A, #6E3F1A) 8px 8px / 4px 4px no-repeat,
+    linear-gradient(#6E3F1A, #6E3F1A) calc(100% - 12px) 8px / 4px 4px no-repeat,
+    linear-gradient(#6E3F1A, #6E3F1A) 8px calc(100% - 12px) / 4px 4px no-repeat,
+    linear-gradient(#6E3F1A, #6E3F1A) calc(100% - 12px) calc(100% - 12px) / 4px 4px no-repeat;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card::after {
+  background:
+    linear-gradient(#5C3818, #5C3818) 8px 8px / 4px 4px no-repeat,
+    linear-gradient(#5C3818, #5C3818) calc(100% - 12px) 8px / 4px 4px no-repeat,
+    linear-gradient(#5C3818, #5C3818) 8px calc(100% - 12px) / 4px 4px no-repeat,
+    linear-gradient(#5C3818, #5C3818) calc(100% - 12px) calc(100% - 12px) / 4px 4px no-repeat;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .stage-logo-tile,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .stage-logo-orbit .stage-logo-tile {
+  width: 52px;
+  height: 52px;
+  flex: 0 0 auto;
+  margin: 0;
+  border-radius: 12px;
+  border: 2px solid #7A4E2D;
+  background: #E8D4B4;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.35);
+  animation: none;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .stage-logo-tile,
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .stage-logo-orbit .stage-logo-tile {
+  background: #3A2A1E;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.08);
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .stage-logo-tile img,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .stage-logo-orbit .stage-logo-tile img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .stage-logo-tile img.full-bleed,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .stage-logo-orbit .stage-logo-tile img.full-bleed {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .stage-logo-orbit {
+  width: 52px;
+  height: 52px;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .stage-orbit-ring {
+  border-radius: 12px;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-avatar-img {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  border: 2px solid #7A4E2D;
+  background: #E8D4B4;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.35);
+  object-fit: cover;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-avatar-img {
+  background: #3A2A1E;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-heading {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  justify-content: center;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .placeholder-title {
+  font-family: var(--font-sans);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: center;
+  white-space: normal;
+  color: #3C2314;
+  letter-spacing: 0;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .placeholder-title {
+  color: #F5E9D6;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .placeholder-desc {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.6;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: center;
+  white-space: normal;
+  color: #6E4F37;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .placeholder-desc {
+  color: #C9B296;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .stage-card-actions {
+  width: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn:not(.mini-link-btn):not(.danger-outline),
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn:not(.mini-link-btn):not(.danger-outline),
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card #stage-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 22px;
+  border-radius: 10px;
+  border: 2px solid #7A4E2D;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  box-shadow: 0 3px 0 rgba(60, 35, 20, 0.22);
+  transition:
+    background-color var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn.primary:not(.mini-link-btn),
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn.primary:not(.mini-link-btn),
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card #stage-add-btn {
+  background: #6B8E70;
+  color: #FFFDF7;
+  border-color: #7A4E2D;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn.primary:not(.mini-link-btn):hover,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn.primary:not(.mini-link-btn):hover,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card #stage-add-btn:hover {
+  background: #56775B;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn.primary:not(.mini-link-btn),
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn.primary:not(.mini-link-btn),
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card #stage-add-btn {
+  background: #7FA684;
+  color: #FFFDF7;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn.primary:not(.mini-link-btn):hover,
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn.primary:not(.mini-link-btn):hover,
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card #stage-add-btn:hover {
+  background: #6B8E70;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn:not(.primary):not(.mini-link-btn):not(.danger-outline),
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn:not(.primary):not(.mini-link-btn):not(.danger-outline) {
+  background: #E8D4B4;
+  color: #3C2314;
+}
+
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn:not(.primary):not(.mini-link-btn):not(.danger-outline),
+html:root[data-theme="dark"] .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn:not(.primary):not(.mini-link-btn):not(.danger-outline) {
+  background: #3A2A1E;
+  color: #F5E9D6;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn:not(.mini-link-btn):active,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn:not(.mini-link-btn):active,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card #stage-add-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-token-box,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-meta-rows,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .update-error-box,
+.right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .progress-track {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* Left contacts column — empty provider list hint slot */
+.wx-desktop .wx-contact-empty {
+  margin: 12px 10px;
+  padding: 16px 12px;
+  border-radius: 12px;
+  border: 1.5px dashed #C9B296;
+  background: rgba(255, 253, 247, 0.45);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: center;
+  color: var(--text-secondary, #6E4F37);
+}
+
+html:root[data-theme="dark"] .wx-desktop .wx-contact-empty {
+  border-color: #6E4F37;
+  background: rgba(46, 34, 25, 0.45);
+  color: #C9B296;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wx-desktop .wx-contact-empty:hover {
+    color: var(--text-primary, #3C2314);
+    background: rgba(255, 253, 247, 0.62);
+  }
+
+  html:root[data-theme="dark"] .wx-desktop .wx-contact-empty:hover {
+    color: #F5E9D6;
+    background: rgba(46, 34, 25, 0.62);
+  }
+}
+
+.wx-desktop .wx-contact-empty.is-unsupported {
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card .cue-stage-actions .btn:not(.mini-link-btn),
+  .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card > .btn:not(.mini-link-btn),
+  .right-placeholder:not(.sd-account-loading):not(.sd-empty-onboard) > .stage-card #stage-add-btn {
+    transition: none;
+  }
+}
+

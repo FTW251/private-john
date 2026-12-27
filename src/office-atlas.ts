@@ -12,8 +12,9 @@ import managersUrl from "./assets/atlas-managers.png";
 import furnitureUrl from "./assets/atlas-furniture.png";
 import employeesUrl from "./assets/atlas-employees.png";
 import walkSitUrl from "./assets/atlas-walk-sit.png";
+import walkChibiUrl from "./assets/atlas-walk-chibi.png";
 
-export type AtlasId = "managers" | "furniture" | "employees" | "walkSit";
+export type AtlasId = "managers" | "furniture" | "employees" | "walkSit" | "walkChibi";
 export type ContactShadowShape = "ellipse" | "rect";
 
 export interface SpriteFrame {
@@ -68,15 +69,20 @@ export type SitPhaseKind =
   | "idle_sway"
   | "stand_up";
 
-// ---------- SPEC §20.1 / §20.2 / §20.3 精密参数常量 ----------
+// ---------- SPEC §20.1 / §20.2 / §20.3 & §22.1 / §22.2 精密参数常量 ----------
 export const WALK_FRAME_W = 32;
 export const WALK_FRAME_H = 48;
 export const WALK_ANCHOR_X = 16;
 export const WALK_ANCHOR_Y = 46;
 export const WALK_SPEED_PX = 64;
-export const STRIDE_HALF_PX = 8;
+export const STRIDE_HALF_PX = 6;
 export const STRIDE_CYCLE_PX = 32;
-export const WALK_FRAME_INTERVAL_MS = 133; // 7.5 FPS 标准参考间隔
+export const WALK_FRAME_INTERVAL_MS = 125; // 8 FPS / 125ms（SPEC §22.1；步幅 §23 调至 6px 后 64px/s ≈ 10.7 切帧/s）
+export const WALK_BOB_PASSING_Y = -2;
+export const WALK_SHADOW_BOB_SCALE = 0.85;
+export const WALK_SHADOW_BOB_ALPHA = 0.18;
+export const WALK_SHADOW_BASE_SCALE = 1.0;
+export const WALK_SHADOW_BASE_ALPHA = 0.28;
 
 export const CHAIR_FRAME_W = 32;
 export const CHAIR_FRAME_H = 36;
@@ -107,7 +113,7 @@ export interface WalkStrideStep {
   moving: boolean;
 }
 
-/** SPEC §20.2 防滑步位移强绑定公式：每移动 STRIDE_HALF_PX(8px) 切 1 帧，静止立即锁定待机帧 0 */
+/** SPEC §20.2 / §23.1 防滑步位移强绑定公式：每移动 STRIDE_HALF_PX(6px) 切 1 帧，静止立即锁定待机帧 0 */
 export function advanceWalkStride(
   prevPhase: number,
   dist: number,
@@ -116,7 +122,7 @@ export function advanceWalkStride(
   if (dist > 0.01 && speed > 0) {
     const raw = (prevPhase + dist / STRIDE_HALF_PX) % 4;
     let stridePhase = raw < 0 ? raw + 4 : raw;
-    // 消除 30 FPS (64/30)/8 连续累加的 IEEE-754 1e-15 舍入漂移，保证 64px 严格命中 8 次切帧
+    // 消除 30 FPS 连续累加的 IEEE-754 舍入漂移，保证位移与切帧严格绑定
     if (stridePhase >= 4 - 1e-7) stridePhase = 0;
     return { stridePhase, frameIndex: Math.floor(stridePhase + 1e-7) % 4, moving: true };
   }
@@ -498,10 +504,12 @@ export interface WalkBodyMotion {
   shadowAlpha: number;
 }
 
-/** 四向 4 帧行走切片索引（迈左脚→并拢→迈右脚→并拢） */
+/** 四向 4 帧行走切片索引（0:跨步A → 1:交汇 → 2:跨步B → 3:交汇） */
 export function walkFrameIndex(stridePhase: number): number {
-  const phase = stridePhase % 4;
-  return phase < 0 ? (phase + 4) % 4 : Math.floor(phase) % 4;
+  const raw = stridePhase % 4;
+  let phase = raw < 0 ? raw + 4 : raw;
+  if (phase >= 4 - 1e-7) phase = 0;
+  return Math.floor(phase + 1e-7) % 4;
 }
 
 /** 由四向与步幅索引解析 walkSit 真帧 ID（四向 4 帧：down / up / left / right） */
@@ -557,20 +565,25 @@ export function resolveEmployeeWalkSprite(
   };
 }
 
-/** 迈步重心起伏、微摆与接触阴影呼吸（像素对齐 Math.round） */
-export function computeWalkBodyMotion(stridePhase: number): WalkBodyMotion {
-  const strideFrac = stridePhase - Math.floor(stridePhase);
-  const phaseRad = strideFrac * Math.PI * 2;
-  const bobMag = Math.abs(Math.sin(phaseRad)) * 1.5;
-  const bobY = -Math.round(bobMag);
-  const swayX = Math.round(Math.sin(phaseRad * 2) * 1);
-  const landing = strideFrac < 0.12 || strideFrac > 0.88;
-  const scaleX = landing ? 1.03 : 1;
-  const scaleY = landing ? 0.97 : 1;
-  const bobNorm = clamp01(bobMag / 1.5);
-  const shadowScale = 1 - bobNorm * 0.13;
-  const shadowAlpha = 0.28 - bobNorm * 0.07;
-  return { bobY, swayX, scaleX, scaleY, shadowScale, shadowAlpha };
+/**
+ * SPEC §23.1 行走身体起伏与脚底接触阴影联动（仅 Math.round() 整数像素对齐，禁浮点发糊）：
+ * - 迈步交汇帧（frameIndex === 1 或 3）：bobY = -2px，阴影横宽微缩至 0.85×、alpha = 0.18
+ * - 着地跨步帧（frameIndex === 0 或 2）：bobY = 0px，阴影恢复 1.0×、alpha = 0.28
+ */
+export function computeWalkBodyMotion(stridePhase: number, _facing?: WalkFacing): WalkBodyMotion {
+  const frameIdx = walkFrameIndex(stridePhase);
+  const isPassing = frameIdx === 1 || frameIdx === 3;
+  const bobY = isPassing ? Math.round(WALK_BOB_PASSING_Y) : 0;
+  const shadowScale = isPassing ? WALK_SHADOW_BOB_SCALE : WALK_SHADOW_BASE_SCALE;
+  const shadowAlpha = isPassing ? WALK_SHADOW_BOB_ALPHA : WALK_SHADOW_BASE_ALPHA;
+  return {
+    bobY,
+    swayX: 0,
+    scaleX: 1,
+    scaleY: 1,
+    shadowScale,
+    shadowAlpha,
+  };
 }
 
 function clamp01(v: number): number {
@@ -698,11 +711,14 @@ export class OfficeSpriteAtlas {
     furniture: null,
     employees: null,
     walkSit: null,
+    walkChibi: null,
   };
   private readonly variantSheetCache = new Map<string, HTMLCanvasElement>();
+  private readonly walkChibiVariantSheetCache = new Map<string, HTMLCanvasElement>();
   private walkSitBaseData: ImageData | null = null;
+  private walkChibiBaseData: ImageData | null = null;
   private loadedCount = 0;
-  private readonly totalCount = 5;
+  private readonly totalCount = 6;
   private readonly listeners = new Set<() => void>();
   private readonly thumbCache = new Map<string, string>();
   private loadingStarted = false;
@@ -713,6 +729,10 @@ export class OfficeSpriteAtlas {
 
   get hasWalkSit(): boolean {
     return this.isSheetUsable(this.sheets.walkSit);
+  }
+
+  get hasWalkChibi(): boolean {
+    return this.isSheetUsable(this.sheets.walkChibi);
   }
 
   get hasBackground(): boolean {
@@ -772,6 +792,113 @@ export class OfficeSpriteAtlas {
       this.walkSitBaseData = this.extractWalkSitBaseImageData(img);
       this.variantSheetCache.clear();
     });
+    loadImg(walkChibiUrl, (img) => {
+      this.sheets.walkChibi = img;
+      this.walkChibiBaseData = this.extractWalkChibiBaseImageData(img);
+      this.walkChibiVariantSheetCache.clear();
+    });
+  }
+
+  private extractWalkChibiBaseImageData(img: HTMLImageElement): ImageData | null {
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (w <= 0 || h <= 0) return null;
+    try {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      if (!g) return null;
+      g.imageSmoothingEnabled = false;
+      g.drawImage(img, 0, 0, w, h, 0, 0, w, h);
+      return g.getImageData(0, 0, w, h);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 离屏色板替换缓存（SPEC §22.3：Q 版四向行走图集 21 人复用）：
+   * 基于 atlas-walk-chibi.png（128×192，大头短身 1:1.2 比例）的米色衬衫与暖棕背带裤素体，
+   * 首次使用时离屏生成 4–6 套衬衫 + 4 套发色 + 6 套裤装缓存，保留深暖棕描边、眼白、桃色肤色与深色鞋底。
+   */
+  private getOrBuildWalkChibiVariantSheet(variant: EmployeeVariant): HTMLCanvasElement | HTMLImageElement | null {
+    const cached = this.walkChibiVariantSheetCache.get(variant.cacheKey);
+    if (cached) return cached;
+    const baseData = this.walkChibiBaseData;
+    if (!baseData) return this.sheets.walkChibi;
+
+    const w = baseData.width;
+    const h = baseData.height;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return this.sheets.walkChibi;
+
+    const out = new ImageData(new Uint8ClampedArray(baseData.data), w, h);
+    const d = out.data;
+    const [sr, sg, sb] = variant.shirt.rgb;
+    const [hr, hg, hb] = variant.hair.rgb;
+    const [pr, pg, pb] = variant.pants.rgb;
+
+    for (let y = 0; y < h; y++) {
+      const cellRow = Math.floor(y / 48); // 0=down, 1=up, 2=left, 3=right
+      const ly = y - cellRow * 48;
+      // 侧面 Row 2/3 高度 42px（y=4..45），正面/背面 Row 0/1 高度 43px（y=3..45）
+      const yShift = cellRow >= 2 ? 1 : 0;
+      const headMaxY = 24 + yShift;
+      const shirtMinY = 24 + yShift;
+      const shirtMaxY = 35;
+      const pantsMaxY = 43;
+
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 4;
+        if (d[idx + 3] < 128) continue;
+
+        const r = d[idx];
+        const g = d[idx + 1];
+        const b = d[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+        // 1. 保留深暖棕描边、瞳孔与鞋底
+        if (lum < 64) continue;
+        // 2. 保留头部高光眼白
+        if (ly <= headMaxY && lum >= 220 && r - b <= 25) continue;
+        // 3. 保留面部/耳朵/双手暖桃色肤色与阴影（Q版底图肤色 R-G >= 38，与米色衬衫 R-G <= 36 干净分离）
+        if (r - g >= 38 && r >= 145 && g >= 85 && g - b >= 16) continue;
+
+        // 4. 米色衬衫（y=24..35）
+        if (ly >= shirtMinY && ly <= shirtMaxY && lum >= 140 && r - g < 38 && b >= 100) {
+          const shade = lum / 212;
+          d[idx] = Math.min(255, Math.max(0, Math.round(sr * shade)));
+          d[idx + 1] = Math.min(255, Math.max(0, Math.round(sg * shade)));
+          d[idx + 2] = Math.min(255, Math.max(0, Math.round(sb * shade)));
+          continue;
+        }
+
+        // 5. Q 版大头棕色头发（y <= headMaxY，纯发色亮度上限 <= 130）
+        if (ly <= headMaxY && lum <= 130 && r - b >= 12) {
+          const shade = lum / 96;
+          d[idx] = Math.min(255, Math.max(0, Math.round(hr * shade)));
+          d[idx + 1] = Math.min(255, Math.max(0, Math.round(hg * shade)));
+          d[idx + 2] = Math.min(255, Math.max(0, Math.round(hb * shade)));
+          continue;
+        }
+
+        // 6. 背带与暖棕长裤（保留 y>=43 深色鞋面）
+        if (ly >= shirtMinY && ly <= pantsMaxY && lum >= 64 && lum < 145 && r - b >= 14) {
+          const shade = lum / 96;
+          d[idx] = Math.min(255, Math.max(0, Math.round(pr * shade)));
+          d[idx + 1] = Math.min(255, Math.max(0, Math.round(pg * shade)));
+          d[idx + 2] = Math.min(255, Math.max(0, Math.round(pb * shade)));
+        }
+      }
+    }
+
+    ctx.putImageData(out, 0, 0);
+    this.walkChibiVariantSheetCache.set(variant.cacheKey, canvas);
+    return canvas;
   }
 
   private extractWalkSitBaseImageData(img: HTMLImageElement): ImageData | null {
@@ -889,7 +1016,8 @@ export class OfficeSpriteAtlas {
   }
 
   /**
-   * 员工配饰像素叠层（SPEC §20.5：眼镜 / 耳机 / 发卡 / 领结，跟随锚点与 bobY 像素对齐）。
+   * 员工配饰像素叠层（SPEC §20.5 & §22.3：眼镜 / 耳机 / 发卡 / 领结，跟随锚点与 bobY 严格 Math.round 像素对齐）。
+   * chibi=true 适配新版 Q 版 1:1.2 大头短身比例；chibi=false 保持原坐姿精灵坐标不变。
    */
   drawEmployeeAccessory(
     ctx: CanvasRenderingContext2D,
@@ -900,11 +1028,9 @@ export class OfficeSpriteAtlas {
     anchorY: number,
     scaleX = 1,
     scaleY = 1,
+    chibi = false,
   ): void {
     if (accessory === "none") return;
-    // 以标准 32×48 单元头顶基准换算到锚点相对坐标（严格 Math.round 像素对齐）
-    const headBaseY =
-      posture === "squat" ? -37 : posture === "seated" ? -39 : -43;
     const px = Math.round(anchorX);
     const py = Math.round(anchorY);
 
@@ -912,6 +1038,84 @@ export class OfficeSpriteAtlas {
     ctx.imageSmoothingEnabled = false;
     ctx.translate(px, py);
     if (scaleX !== 1 || scaleY !== 1) ctx.scale(scaleX, scaleY);
+
+    if (chibi) {
+      // Q 版大头短身（头顶 y=3..4，眼睛 y=17..19，领口 y=26，锚点 ay=46）
+      const hb = facing === "left" || facing === "right" ? -42 : -43;
+      const rect = (rx: number, ry: number, rw: number, rh: number, fill: string) => {
+        ctx.fillStyle = fill;
+        ctx.fillRect(Math.round(rx), Math.round(hb + ry), rw, rh);
+      };
+
+      if (accessory === "glasses_round" || accessory === "glasses_dark") {
+        const frame = accessory === "glasses_dark" ? "#2e221b" : "#5a3921";
+        const lens = accessory === "glasses_dark" ? "rgba(70, 92, 114, 0.72)" : "rgba(218, 240, 255, 0.52)";
+        if (facing === "down") {
+          rect(-6, 13, 5, 4, frame);
+          rect(1, 13, 5, 4, frame);
+          rect(-1, 14, 2, 1, frame);
+          rect(-5, 14, 3, 2, lens);
+          rect(2, 14, 3, 2, lens);
+        } else if (facing === "left") {
+          rect(-7, 13, 4, 4, frame);
+          rect(-6, 14, 2, 2, lens);
+          rect(-3, 14, 4, 1, frame);
+        } else if (facing === "right") {
+          rect(3, 13, 4, 4, frame);
+          rect(4, 14, 2, 2, lens);
+          rect(-1, 14, 4, 1, frame);
+        }
+      } else if (accessory === "headphones") {
+        const band = "#3d2920";
+        const cup = "#c86d51";
+        const pad = "#563b2b";
+        if (facing === "down" || facing === "up") {
+          rect(-6, 0, 12, 1, band);
+          rect(-8, 1, 2, 2, band);
+          rect(6, 1, 2, 2, band);
+          rect(-10, 3, 1, 9, band);
+          rect(9, 3, 1, 9, band);
+          rect(-11, 12, 2, 5, cup);
+          rect(9, 12, 2, 5, cup);
+          rect(-10, 13, 1, 3, pad);
+          rect(9, 13, 1, 3, pad);
+        } else {
+          rect(-2, -1, 4, 1, band);
+          rect(-1, 0, 2, 12, band);
+          rect(-2, 12, 4, 5, cup);
+          rect(-1, 13, 2, 3, pad);
+        }
+      } else if (accessory === "hairpin_gold" || accessory === "hairpin_berry") {
+        const pin = accessory === "hairpin_gold" ? "#f4cb66" : "#d96459";
+        const hi = "#fff4d2";
+        if (facing === "down") {
+          rect(4, 7, 3, 2, pin);
+          rect(5, 7, 1, 1, hi);
+        } else if (facing === "up") {
+          rect(-6, 7, 3, 2, pin);
+          rect(-5, 7, 1, 1, hi);
+        } else if (facing === "left") {
+          rect(-2, 6, 3, 2, pin);
+          rect(-1, 6, 1, 1, hi);
+        } else {
+          rect(-1, 6, 3, 2, pin);
+          rect(0, 6, 1, 1, hi);
+        }
+      } else if (accessory === "necktie") {
+        if (facing === "down") {
+          rect(-1, 23, 2, 2, "#8f3b2c");
+          rect(-1, 25, 2, 4, "#b84f3a");
+          rect(0, 29, 1, 1, "#8f3b2c");
+        }
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    // 以标准 32×48 单元头顶基准换算到锚点相对坐标（严格 Math.round 像素对齐）
+    const headBaseY =
+      posture === "squat" ? -37 : posture === "seated" ? -39 : -43;
 
     const rect = (rx: number, ry: number, rw: number, rh: number, fill: string) => {
       ctx.fillStyle = fill;
@@ -982,7 +1186,8 @@ export class OfficeSpriteAtlas {
   }
 
   /**
-   * 使用 walkSit 真帧与离屏换色表绘制员工，并自动叠加配饰（锚点精确对齐 (ax, ay)）。
+   * 使用 walkChibi（行走/站立真帧，SPEC §22）或 walkSit（坐下真帧，SPEC §20）与离屏换色表绘制员工，
+   * 并自动叠加配饰（锚点精确对齐 (ax, ay)）。
    */
   drawWalkSitCharacter(
     ctx: CanvasRenderingContext2D,
@@ -994,14 +1199,34 @@ export class OfficeSpriteAtlas {
     anchorY: number,
     opts?: DrawSpriteOptions & { clipBottomPx?: number; hideAccessory?: boolean },
   ): boolean {
-    const f = this.getFrame("walkSit", frameId);
+    const isWalkOrIdle = frameId.startsWith("walk_") || frameId.startsWith("idle_");
+    const useChibi = isWalkOrIdle && this.hasWalkChibi;
+    let resolvedFrameId = frameId;
+    let mirrorFallback = false;
+    let f = this.getFrame(useChibi ? "walkChibi" : "walkSit", resolvedFrameId);
+
+    // SPEC §22.2 镜像兜底规则：若左向切片缺失，允许水平翻转右向帧，严禁用正面帧伪造
+    if (!f && useChibi) {
+      if (resolvedFrameId.startsWith("walk_left_")) {
+        resolvedFrameId = `walk_right_${resolvedFrameId.slice("walk_left_".length)}`;
+        f = this.getFrame("walkChibi", resolvedFrameId);
+        mirrorFallback = Boolean(f);
+      } else if (resolvedFrameId === "idle_left") {
+        resolvedFrameId = "idle_right";
+        f = this.getFrame("walkChibi", resolvedFrameId);
+        mirrorFallback = Boolean(f);
+      }
+    }
     if (!f) return false;
-    const sheet = this.getOrBuildVariantSheet(variant);
+
+    const sheet = useChibi
+      ? this.getOrBuildWalkChibiVariantSheet(variant)
+      : this.getOrBuildVariantSheet(variant);
     if (!this.isSheetUsable(sheet)) return false;
 
     const sx = opts?.scaleX ?? 1;
     const sy = opts?.scaleY ?? 1;
-    const flipX = Boolean(opts?.flipX);
+    const flipX = Boolean(opts?.flipX) !== mirrorFallback;
     const alpha = opts?.alpha ?? 1;
     const cut = opts?.clipBottomPx ? Math.max(0, Math.min(f.h - 6, Math.round(opts.clipBottomPx))) : 0;
     const visH = f.h - cut;
@@ -1049,6 +1274,7 @@ export class OfficeSpriteAtlas {
         py + (cut > 0 ? Math.round(cut * sy) : 0),
         sx,
         sy,
+        useChibi,
       );
     }
     return true;
