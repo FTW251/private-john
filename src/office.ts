@@ -14,11 +14,7 @@ import {
   SCENE_H,
   SCENE_W,
   TILE_SIZE,
-  computeWalkBodyMotion,
-  idleEmployeeFrameId,
   officeAtlas,
-  resolveEmployeeWalkSprite,
-  walkFrameIndex,
 } from "./office-atlas";
 import {
   DIY_PALETTE_ITEMS,
@@ -98,10 +94,7 @@ type DeskIdleKind = "phone" | "desk-coffee" | "desk-stretch" | "daydream";
 type EggKind = "snack" | "spin" | "yawn" | "peek";
 
 const WALK_SPEED_PX = 64;
-/** 每帧步幅像素：与 64px/s 下约 6.4 FPS 四帧循环对齐，且与位移增量绑定防滑步 */
-const STRIDE_PX = 10;
-const FACING_DEBOUNCE_MS = 80;
-const FACING_DOM_RATIO = 0.15;
+const STRIDE_PX = 16;
 const SIT_TRANS_DUR = 0.34;
 const EGG_MAX_CONCURRENT = 3;
 const EGG_COOLDOWN_RANGE: [number, number] = [34000, 86000];
@@ -119,8 +112,6 @@ interface AgentState {
   speed: number;
   maxSpeed: number;
   stridePhase: number;
-  pendingFacing: FacingDir | null;
-  pendingFacingAt: number;
   mode: AgentMode;
   deskIdle: DeskIdleKind;
   awayAction: AwayAction;
@@ -1198,35 +1189,6 @@ class OfficeAtlasEngine {
     st.transToX = toX;
     st.transToY = toY;
     st.transToFacing = toFacing;
-    st.stridePhase = 0;
-    st.pendingFacing = null;
-  }
-
-  private updateWalkFacing(st: AgentState, dx: number, dy: number, dist: number, now: number): void {
-    if (dist < 0.001 || st.speed < 0.5) return;
-    const ux = dx / dist;
-    const uy = dy / dist;
-    const vx = ux * st.speed;
-    const vy = uy * st.speed;
-    const candidate: FacingDir =
-      Math.abs(vx) > Math.abs(vy) ? (vx >= 0 ? "right" : "left") : vy >= 0 ? "down" : "up";
-    if (candidate === st.facing) {
-      st.pendingFacing = null;
-      return;
-    }
-    const dom = (Math.abs(Math.abs(dx) - Math.abs(dy)) / dist) * st.speed;
-    if (dom > FACING_DOM_RATIO * st.speed) {
-      st.facing = candidate;
-      st.pendingFacing = null;
-      return;
-    }
-    if (st.pendingFacing !== candidate) {
-      st.pendingFacing = candidate;
-      st.pendingFacingAt = now;
-    } else if (now - st.pendingFacingAt >= FACING_DEBOUNCE_MS) {
-      st.facing = candidate;
-      st.pendingFacing = null;
-    }
   }
 
   private claimFreePoi(st: AgentState): DerivedPoi | null {
@@ -1416,10 +1378,6 @@ class OfficeAtlasEngine {
     const existing = agentStates.get(agent.key);
 
     if (existing) {
-      if (existing.pendingFacing === undefined) {
-        existing.pendingFacing = null;
-        existing.pendingFacingAt = 0;
-      }
       const prevPresence = existing.presence;
       existing.presence = agent.presence;
       existing.active = agent.active;
@@ -1449,8 +1407,6 @@ class OfficeAtlasEngine {
       speed: 0,
       maxSpeed: WALK_SPEED_PX * (0.9 + ((h % 100) / 100) * 0.22),
       stridePhase: 0,
-      pendingFacing: null,
-      pendingFacingAt: 0,
       mode: "work",
       deskIdle: "desk-coffee",
       awayAction: "coffee",
@@ -1555,11 +1511,10 @@ class OfficeAtlasEngine {
       const step = Math.min(dist, st.speed * dt);
       st.x += (dx / dist) * step;
       st.y += (dy / dist) * step;
-      if (step > 0.02 && st.speed > 0.5) {
-        st.stridePhase = (st.stridePhase + step / STRIDE_PX) % 4;
-        if (st.stridePhase < 0) st.stridePhase += 4;
-      }
-      this.updateWalkFacing(st, dx, dy, dist, now);
+      st.stridePhase += step / STRIDE_PX;
+
+      if (Math.abs(dx) > Math.abs(dy) * 1.1) st.facing = dx >= 0 ? "right" : "left";
+      else st.facing = dy >= 0 ? "down" : "up";
       return;
     }
 
@@ -1585,8 +1540,6 @@ class OfficeAtlasEngine {
 
   private onWalkArrival(st: AgentState, now: number): void {
     st.speed = 0;
-    st.stridePhase = 0;
-    st.pendingFacing = null;
     if (st.returningHome) {
       const seat = this.seats[st.seatIdx];
       if (seat) this.beginTransition(st, "sitdown", seat.seatX, seat.seatY, seat.facing);
@@ -1880,9 +1833,11 @@ class OfficeAtlasEngine {
       return;
     }
 
-    // 3. 起坐过渡：静态待机帧 + 贴地阴影（SIT_TRANS_DUR 保留业务过渡）
-    if (st.mode === "standup" || st.mode === "sitdown") {
-      const idle = idleEmployeeFrameId(arch, st.facing);
+    // 3. 移动/起坐：四向走路循环（含搬运打印文件 4 帧；脚底接触投影锚定地面不随迈步颠簸抖动）
+    if (st.mode === "walk" || st.mode === "standup" || st.mode === "sitdown") {
+      const stepIdx = Math.floor(st.stridePhase * 2) % 2;
+      const bob = stepIdx === 1 ? -1 : 0;
+
       officeAtlas.drawContactShadow(ctx, st.x, st.y, {
         shape: "ellipse",
         radiusX: 9.5,
@@ -1890,76 +1845,39 @@ class OfficeAtlasEngine {
         offsetX: 2,
         offsetY: 2.5,
         alpha: 0.28,
-        scale: 1,
       });
-      officeAtlas.drawFrame(ctx, "employees", idle.frameId, st.x, st.y, {
-        flipX: idle.flipX,
-        shadow: false,
-      });
-      return;
-    }
-
-    // 4. 行走：四向 4 帧循环（位移绑定 stridePhase）+ 起伏/微摆 + 阴影呼吸
-    if (st.mode === "walk") {
-      const moving = st.speed > 0.5 && st.path.length > 0;
-      const frameIdx = moving ? walkFrameIndex(st.stridePhase) : 0;
-      const motion = moving ? computeWalkBodyMotion(st.stridePhase) : {
-        bobY: 0,
-        swayX: 0,
-        scaleX: 1,
-        scaleY: 1,
-        shadowScale: 1,
-        shadowAlpha: 0.28,
-      };
-
-      officeAtlas.drawContactShadow(ctx, st.x, st.y, {
-        shape: "ellipse",
-        radiusX: 9.5,
-        radiusY: 3.8,
-        offsetX: 2,
-        offsetY: 2.5,
-        alpha: motion.shadowAlpha,
-        scale: motion.shadowScale,
-      });
-
-      const drawX = Math.round(st.x + motion.swayX);
-      const drawY = Math.round(st.y + motion.bobY);
 
       if (st.carryingPapers) {
-        const carryFrame = `carry_${frameIdx}`;
-        officeAtlas.drawFrame(ctx, "employees", carryFrame, drawX, drawY, {
+        const carryFrame = `carry_${arch}`;
+        officeAtlas.drawFrame(ctx, "employees", carryFrame, st.x, st.y + bob, {
           flipX: st.facing === "left",
-          scaleX: motion.scaleX,
-          scaleY: motion.scaleY,
           shadow: false,
         });
         return;
       }
 
-      const walkFacing =
-        st.facing === "left" || st.facing === "right" || st.facing === "up" || st.facing === "down"
-          ? st.facing
-          : "down";
-      const sprite = moving
-        ? resolveEmployeeWalkSprite(arch, walkFacing, frameIdx)
-        : { ...idleEmployeeFrameId(arch, walkFacing), legNudgeX: 0, legNudgeY: 0 };
-      officeAtlas.drawFrame(
-        ctx,
-        "employees",
-        sprite.frameId,
-        drawX + sprite.legNudgeX,
-        drawY + sprite.legNudgeY,
-        {
-        flipX: sprite.flipX,
-        scaleX: motion.scaleX,
-        scaleY: motion.scaleY,
+      let frameId = `emp${arch}_down`;
+      let flipX = false;
+      if (st.facing === "up") {
+        frameId = `emp${arch}_up`;
+      } else if (st.facing === "down") {
+        if ((arch === 2 || arch === 3) && stepIdx === 1) {
+          frameId = `emp${arch}_down1`;
+        } else {
+          frameId = `emp${arch}_down`;
+        }
+      } else {
+        frameId = `emp${arch}_side${stepIdx}`;
+        flipX = st.facing === "left";
+      }
+      officeAtlas.drawFrame(ctx, "employees", frameId, st.x, st.y + bob, {
+        flipX,
         shadow: false,
-        },
-      );
+      });
       return;
     }
 
-    // 5. 外出 POI 交互（咖啡角喝咖啡 / 休息区沙发小憩 / 打印机取件 / 过道伸懒腰）
+    // 4. 外出 POI 交互（咖啡角喝咖啡 / 休息区沙发小憩 / 打印机取件 / 过道伸懒腰）
     if (st.mode === "away") {
       if (st.awayAction === "coffee") {
         const cf = `coffee_${arch % 5}`;
