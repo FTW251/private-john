@@ -364,5 +364,29 @@
     "b64": "assets-base64/browser-extension__icons__64.png.b64",
     "bytes": 3534,
     "sha256": "742685411002cf820f393a5148a8d47c288c19e30f7040de59a6590c02e2cb0f"
+  },
+  {
+    "path": "src/assets/atlas-employees.png",
+    "b64": "assets-base64/src__assets__atlas-employees.png.b64",
+    "bytes": 33036,
+    "sha256": "8cd06e7697e4855016ea27b2667b9ebb213515fd1d48b077d1cb9c510bb4a47b"
+  },
+  {
+    "path": "src/assets/atlas-furniture.png",
+    "b64": "assets-base64/src__assets__atlas-furniture.png.b64",
+    "bytes": 58986,
+    "sha256": "e4361467fd86a838618828eee1503d3b65329c9b5eb6dc15849201f29e56f23b"
+  },
+  {
+    "path": "src/assets/atlas-managers.png",
+    "b64": "assets-base64/src__assets__atlas-managers.png.b64",
+    "bytes": 65617,
+    "sha256": "fd8f844b5331241ed8506eb1a9766374827d3db0cc3a179f3d132176370e2a6f"
+  },
+  {
+    "path": "src/assets/office-bg.jpg",
+    "b64": "assets-base64/src__assets__office-bg.jpg.b64",
+    "bytes": 190382,
+    "sha256": "c4716f6eeb126a034005775aadfc9d66a771592d19c739fe21497b21757bca6d"
   }
 ]
