@@ -13,8 +13,22 @@ import {
   GRID_ROWS,
   SCENE_H,
   SCENE_W,
+  SIT_TIMING_MS,
   TILE_SIZE,
+  WALK_SPEED_PX,
+  advanceWalkStride,
+  computeIdleChairSway,
+  computeSitDownPose,
+  computeStandUpPose,
+  computeWalkBodyMotion,
+  idleEmployeeFrameId,
   officeAtlas,
+  resolveEmployeeVariant,
+  resolveEmployeeWalkSprite,
+  walkFrameIndex,
+  walkSitFrameId,
+  type EmployeeVariant,
+  type SitPoseState,
 } from "./office-atlas";
 import {
   DIY_PALETTE_ITEMS,
@@ -93,9 +107,12 @@ type AgentMode = "work" | "desk-idle" | "standup" | "walk" | "sitdown" | "away";
 type DeskIdleKind = "phone" | "desk-coffee" | "desk-stretch" | "daydream";
 type EggKind = "snack" | "spin" | "yawn" | "peek";
 
-const WALK_SPEED_PX = 64;
-const STRIDE_PX = 16;
+/** SPEC §20.2：WALK_SPEED_PX=64 px/s，STRIDE_HALF_PX=8 px（完整 4 帧循环 32px，64px=8次切帧） */
+const FACING_DEBOUNCE_MS = 80;
+const FACING_DOM_RATIO = 0.15;
 const SIT_TRANS_DUR = 0.34;
+const DESK_SIT_DOWN_DUR = SIT_TIMING_MS.total / 1000; // 450ms (200拉椅 + 150半蹲 + 100回弹)
+const DESK_STAND_UP_DUR = SIT_TIMING_MS.standUp / 1000; // 220ms (逆序推椅起身)
 const EGG_MAX_CONCURRENT = 3;
 const EGG_COOLDOWN_RANGE: [number, number] = [34000, 86000];
 const EGG_RETRY_RANGE: [number, number] = [22000, 56000];
@@ -105,13 +122,17 @@ const EGG_GLOBAL_GAP_RANGE: [number, number] = [2500, 6200];
 interface AgentState {
   key: string;
   seatIdx: number;
-  archetype: number; // 0..3 映射 REF-04 员工图集角色
+  archetype: number; // 0..3 映射 REF-04 彩蛋图集角色
+  variant: EmployeeVariant; // SPEC §20.5 21员工换色复用与配饰配方
   x: number;
   y: number;
   facing: FacingDir;
   speed: number;
   maxSpeed: number;
   stridePhase: number;
+  frameIndex: number;
+  pendingFacing: FacingDir | null;
+  pendingFacingAt: number;
   mode: AgentMode;
   deskIdle: DeskIdleKind;
   awayAction: AwayAction;
@@ -121,6 +142,8 @@ interface AgentState {
   returningHome: boolean;
   path: Array<[number, number]>;
   transT: number;
+  transDur: number;
+  transAtDesk: boolean;
   transFromX: number;
   transFromY: number;
   transToX: number;
@@ -136,6 +159,9 @@ interface AgentState {
   eggEndAt: number;
   eggNextAt: number;
   eggDir: number;
+  chairSwayNextAt: number;
+  chairSwayStartAt: number;
+  chairSwayEndAt: number;
 }
 
 interface ManagerAnimState {
@@ -1142,10 +1168,16 @@ class OfficeAtlasEngine {
     st.y = seat.seatY;
     st.facing = seat.facing;
     st.speed = 0;
+    st.stridePhase = 0;
+    st.frameIndex = 0;
     st.path = [];
+    st.transAtDesk = false;
     st.carryingPapers = false;
     st.returningHome = false;
     st.mode = "work";
+    st.chairSwayStartAt = 0;
+    st.chairSwayEndAt = 0;
+    st.chairSwayNextAt = now + rand(SIT_TIMING_MS.swayIntervalMin, SIT_TIMING_MS.swayIntervalMax);
     if (st.presence === "offline") {
       this.setAgentBubble(st, Math.random() < 0.55 ? "Zzz" : "", now, rand(3600, 6200));
       st.until = now + rand(7000, 14000);
@@ -1180,15 +1212,52 @@ class OfficeAtlasEngine {
     toX: number,
     toY: number,
     toFacing: FacingDir,
+    atDesk = false,
   ): void {
     st.mode = mode;
     st.transT = 0;
+    st.transAtDesk = atDesk;
+    st.transDur = atDesk
+      ? (mode === "sitdown" ? DESK_SIT_DOWN_DUR : DESK_STAND_UP_DUR)
+      : SIT_TRANS_DUR;
     st.speed = 0;
     st.transFromX = st.x;
     st.transFromY = st.y;
     st.transToX = toX;
     st.transToY = toY;
     st.transToFacing = toFacing;
+    st.stridePhase = 0;
+    st.frameIndex = 0;
+    st.pendingFacing = null;
+    st.chairSwayStartAt = 0;
+    st.chairSwayEndAt = 0;
+  }
+
+  private updateWalkFacing(st: AgentState, dx: number, dy: number, dist: number, now: number): void {
+    if (dist < 0.001 || st.speed < 0.5) return;
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const vx = ux * st.speed;
+    const vy = uy * st.speed;
+    const candidate: FacingDir =
+      Math.abs(vx) > Math.abs(vy) ? (vx >= 0 ? "right" : "left") : vy >= 0 ? "down" : "up";
+    if (candidate === st.facing) {
+      st.pendingFacing = null;
+      return;
+    }
+    const dom = (Math.abs(Math.abs(dx) - Math.abs(dy)) / dist) * st.speed;
+    if (dom > FACING_DOM_RATIO * st.speed) {
+      st.facing = candidate;
+      st.pendingFacing = null;
+      return;
+    }
+    if (st.pendingFacing !== candidate) {
+      st.pendingFacing = candidate;
+      st.pendingFacingAt = now;
+    } else if (now - st.pendingFacingAt >= FACING_DEBOUNCE_MS) {
+      st.facing = candidate;
+      st.pendingFacing = null;
+    }
   }
 
   private claimFreePoi(st: AgentState): DerivedPoi | null {
@@ -1338,7 +1407,7 @@ class OfficeAtlasEngine {
         if (seat) {
           const outFacing: FacingDir = seat.side === "north" ? "up" : "down";
           this.setAgentBubble(st, "", now);
-          this.beginTransition(st, "standup", seat.standX, seat.standY, outFacing);
+          this.beginTransition(st, "standup", seat.standX, seat.standY, outFacing, true);
           return;
         }
       }
@@ -1378,6 +1447,25 @@ class OfficeAtlasEngine {
     const existing = agentStates.get(agent.key);
 
     if (existing) {
+      if (existing.pendingFacing === undefined) {
+        existing.pendingFacing = null;
+        existing.pendingFacingAt = 0;
+      }
+      if (!existing.variant) {
+        existing.variant = resolveEmployeeVariant(agent.key);
+      }
+      if (existing.frameIndex === undefined) {
+        existing.frameIndex = 0;
+      }
+      if (existing.transDur === undefined) {
+        existing.transDur = SIT_TRANS_DUR;
+        existing.transAtDesk = false;
+      }
+      if (existing.chairSwayNextAt === undefined) {
+        existing.chairSwayStartAt = 0;
+        existing.chairSwayEndAt = 0;
+        existing.chairSwayNextAt = now + rand(SIT_TIMING_MS.swayIntervalMin, SIT_TIMING_MS.swayIntervalMax);
+      }
       const prevPresence = existing.presence;
       existing.presence = agent.presence;
       existing.active = agent.active;
@@ -1401,12 +1489,16 @@ class OfficeAtlasEngine {
       key: agent.key,
       seatIdx,
       archetype: h % 4,
+      variant: resolveEmployeeVariant(agent.key),
       x: sx,
       y: sy,
       facing,
       speed: 0,
-      maxSpeed: WALK_SPEED_PX * (0.9 + ((h % 100) / 100) * 0.22),
+      maxSpeed: WALK_SPEED_PX,
       stridePhase: 0,
+      frameIndex: 0,
+      pendingFacing: null,
+      pendingFacingAt: 0,
       mode: "work",
       deskIdle: "desk-coffee",
       awayAction: "coffee",
@@ -1416,6 +1508,8 @@ class OfficeAtlasEngine {
       returningHome: false,
       path: [],
       transT: 0,
+      transDur: SIT_TRANS_DUR,
+      transAtDesk: false,
       transFromX: sx,
       transFromY: sy,
       transToX: sx,
@@ -1431,6 +1525,9 @@ class OfficeAtlasEngine {
       eggEndAt: 0,
       eggNextAt: now + rand(EGG_INITIAL_DELAY_RANGE[0], EGG_INITIAL_DELAY_RANGE[1]),
       eggDir: 1,
+      chairSwayNextAt: now + rand(SIT_TIMING_MS.swayIntervalMin, SIT_TIMING_MS.swayIntervalMax),
+      chairSwayStartAt: 0,
+      chairSwayEndAt: 0,
     };
 
     agentStates.set(agent.key, st);
@@ -1447,14 +1544,22 @@ class OfficeAtlasEngine {
     }
 
     if (st.mode === "standup") {
-      st.transT += dt / SIT_TRANS_DUR;
-      const u = smoothstep(st.transT);
-      st.x = st.transFromX + (st.transToX - st.transFromX) * u;
-      st.y = st.transFromY + (st.transToY - st.transFromY) * u;
+      st.transT += dt / Math.max(0.05, st.transDur);
+      if (st.transAtDesk) {
+        // 起身推椅 220ms：前半段在座椅内 seated→squat 起身，后半段站稳步出至 standX/standY
+        const stepU = smoothstep(clamp((st.transT - 0.55) / 0.45, 0, 1));
+        st.x = st.transFromX + (st.transToX - st.transFromX) * stepU;
+        st.y = st.transFromY + (st.transToY - st.transFromY) * stepU;
+      } else {
+        const u = smoothstep(st.transT);
+        st.x = st.transFromX + (st.transToX - st.transFromX) * u;
+        st.y = st.transFromY + (st.transToY - st.transFromY) * u;
+      }
       st.facing = st.transToFacing;
       if (st.transT >= 1) {
         st.x = st.transToX;
         st.y = st.transToY;
+        st.transAtDesk = false;
         if (st.returningHome) this.startWalkHome(st, now);
         else if (st.targetPoi) this.startWalkToPoi(st, st.targetPoi, now);
         else this.seatAgentDirectly(st, now);
@@ -1463,18 +1568,30 @@ class OfficeAtlasEngine {
     }
 
     if (st.mode === "sitdown") {
-      st.transT += dt / SIT_TRANS_DUR;
-      const u = smoothstep(st.transT);
-      st.x = st.transFromX + (st.transToX - st.transFromX) * u;
-      st.y = st.transFromY + (st.transToY - st.transFromY) * u;
+      st.transT += dt / Math.max(0.05, st.transDur);
+      if (st.transAtDesk) {
+        // 坐下 450ms：前 200ms(拉椅) 移入椅前位，200-450ms(半蹲→回弹) 稳定居中落座于 seatX/seatY
+        const approachFrac = SIT_TIMING_MS.pullOut / SIT_TIMING_MS.total;
+        const moveU = smoothstep(clamp(st.transT / approachFrac, 0, 1));
+        st.x = st.transFromX + (st.transToX - st.transFromX) * moveU;
+        st.y = st.transFromY + (st.transToY - st.transFromY) * moveU;
+      } else {
+        const u = smoothstep(st.transT);
+        st.x = st.transFromX + (st.transToX - st.transFromX) * u;
+        st.y = st.transFromY + (st.transToY - st.transFromY) * u;
+      }
       if (st.transT >= 1) {
         st.x = st.transToX;
         st.y = st.transToY;
         st.facing = st.transToFacing;
+        st.transAtDesk = false;
         if (st.returningHome) {
           st.returningHome = false;
           st.carryingPapers = false;
           st.mode = "work";
+          st.chairSwayStartAt = 0;
+          st.chairSwayEndAt = 0;
+          st.chairSwayNextAt = now + rand(SIT_TIMING_MS.swayIntervalMin, SIT_TIMING_MS.swayIntervalMax);
           st.until = now + rand(9000, 20000);
         } else if (st.targetPoi) {
           st.mode = "away";
@@ -1511,10 +1628,11 @@ class OfficeAtlasEngine {
       const step = Math.min(dist, st.speed * dt);
       st.x += (dx / dist) * step;
       st.y += (dy / dist) * step;
-      st.stridePhase += step / STRIDE_PX;
-
-      if (Math.abs(dx) > Math.abs(dy) * 1.1) st.facing = dx >= 0 ? "right" : "left";
-      else st.facing = dy >= 0 ? "down" : "up";
+      // SPEC §20.2 防滑步位移强绑定公式（STRIDE_HALF_PX = 8px）
+      const stride = advanceWalkStride(st.stridePhase, step, st.speed);
+      st.stridePhase = stride.stridePhase;
+      st.frameIndex = stride.frameIndex;
+      this.updateWalkFacing(st, dx, dy, dist, now);
       return;
     }
 
@@ -1522,12 +1640,27 @@ class OfficeAtlasEngine {
       if (now >= st.until) {
         if (st.targetPoi?.seated && st.targetPoi.approach) {
           st.returningHome = true;
-          this.beginTransition(st, "standup", st.targetPoi.approach[0], st.targetPoi.approach[1], "down");
+          this.beginTransition(st, "standup", st.targetPoi.approach[0], st.targetPoi.approach[1], "down", false);
         } else {
           this.startWalkHome(st, now);
         }
       }
       return;
+    }
+
+    // SPEC §20.3 阶段 4：坐稳偶发微晃（每 8–18s 触发一次，持续 1200ms）
+    if (st.egg === null && st.presence !== "offline") {
+      if (st.chairSwayStartAt > 0 && now >= st.chairSwayEndAt) {
+        st.chairSwayStartAt = 0;
+        st.chairSwayEndAt = 0;
+        st.chairSwayNextAt = now + rand(SIT_TIMING_MS.swayIntervalMin, SIT_TIMING_MS.swayIntervalMax);
+      } else if (st.chairSwayStartAt === 0 && now >= st.chairSwayNextAt) {
+        st.chairSwayStartAt = now;
+        st.chairSwayEndAt = now + SIT_TIMING_MS.swayDur;
+      }
+    } else if (st.chairSwayStartAt > 0) {
+      st.chairSwayStartAt = 0;
+      st.chairSwayEndAt = 0;
     }
 
     if (st.egg === null && now >= st.eggNextAt) {
@@ -1540,9 +1673,12 @@ class OfficeAtlasEngine {
 
   private onWalkArrival(st: AgentState, now: number): void {
     st.speed = 0;
+    st.stridePhase = 0;
+    st.frameIndex = 0;
+    st.pendingFacing = null;
     if (st.returningHome) {
       const seat = this.seats[st.seatIdx];
-      if (seat) this.beginTransition(st, "sitdown", seat.seatX, seat.seatY, seat.facing);
+      if (seat) this.beginTransition(st, "sitdown", seat.seatX, seat.seatY, seat.facing, true);
       return;
     }
     const poi = st.targetPoi;
@@ -1551,7 +1687,7 @@ class OfficeAtlasEngine {
       return;
     }
     if (poi.seated) {
-      this.beginTransition(st, "sitdown", poi.x, poi.y, poi.facing);
+      this.beginTransition(st, "sitdown", poi.x, poi.y, poi.facing, false);
     } else {
       st.mode = "away";
       st.facing = poi.facing;
@@ -1711,7 +1847,48 @@ class OfficeAtlasEngine {
     });
   }
 
-  // ---------- 员工图集精灵绘制（REF-04：走动 / 工位打字 / 喝咖啡 / 沙发 / 4 彩蛋 / 搬文件） ----------
+  // ---------- 员工图集精灵绘制（SPEC §20：walkSit 四向真帧 + 坐下三阶段 + 分层椅子 + 21人换色复用） ----------
+  private drawCarriedPapers(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    facing: FacingDir,
+  ): void {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    const ox = facing === "left" ? -9 : facing === "right" ? 2 : -4;
+    const oy = -23;
+    const px = Math.round(x + ox);
+    const py = Math.round(y + oy);
+    ctx.fillStyle = "#52321b";
+    ctx.fillRect(px - 1, py - 1, 9, 8);
+    ctx.fillStyle = "#faf4e6";
+    ctx.fillRect(px, py, 7, 6);
+    ctx.fillStyle = "#d9cdb8";
+    ctx.fillRect(px, py + 2, 7, 1);
+    ctx.fillRect(px, py + 4, 7, 1);
+    ctx.restore();
+  }
+
+  private drawCoffeeMugProp(ctx: CanvasRenderingContext2D, x: number, y: number, now: number): void {
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    const px = Math.round(x + 4);
+    const py = Math.round(y - 21);
+    ctx.fillStyle = "#4d2b14";
+    ctx.fillRect(px, py, 5, 5);
+    ctx.fillStyle = "#fbf2df";
+    ctx.fillRect(px + 1, py + 1, 3, 3);
+    ctx.fillStyle = "#7a4420";
+    ctx.fillRect(px + 1, py + 1, 3, 1);
+    if (!this.reducedMotion) {
+      const t = ((now * 0.0014) % 1);
+      ctx.fillStyle = `rgba(255, 250, 240, ${((1 - t) * 0.72).toFixed(2)})`;
+      ctx.fillRect(px + 2, Math.round(py - 2 - t * 6), 1, 2);
+    }
+    ctx.restore();
+  }
+
   private drawEmployeeSprite(
     ctx: CanvasRenderingContext2D,
     agent: OfficeAgentInput,
@@ -1721,15 +1898,17 @@ class OfficeAtlasEngine {
   ): void {
     const arch = st.archetype;
     const atDesk = st.mode === "work" || st.mode === "desk-idle";
-    const isNorthDesk = Boolean(atDesk && seat && seat.side === "north");
+    const deskTrans = (st.mode === "sitdown" || st.mode === "standup") && st.transAtDesk && Boolean(seat);
+    const isNorthDesk = Boolean((atDesk || deskTrans) && seat && seat.side === "north");
     const isHovered = this.hoveredKey === agent.key;
+    const useWalkSit = officeAtlas.hasWalkSit;
 
     // 选中/悬停脚底柔和光圈提示可点击切号
     if ((agent.active || isHovered) && !this.diyMode) {
       ctx.save();
       ctx.strokeStyle = agent.active ? "rgba(255, 224, 138, 0.92)" : "rgba(255, 245, 210, 0.75)";
       ctx.lineWidth = 1.5;
-      const ringY = atDesk && seat?.side === "south" ? st.y + 3 : st.y - 1;
+      const ringY = (atDesk || deskTrans) && seat?.side === "south" ? seat.seatY + 4 : st.y - 1;
       ctx.beginPath();
       ctx.ellipse(Math.round(st.x), Math.round(ringY), 14, 5, 0, 0, Math.PI * 2);
       ctx.stroke();
@@ -1833,11 +2012,40 @@ class OfficeAtlasEngine {
       return;
     }
 
-    // 3. 移动/起坐：四向走路循环（含搬运打印文件 4 帧；脚底接触投影锚定地面不随迈步颠簸抖动）
-    if (st.mode === "walk" || st.mode === "standup" || st.mode === "sitdown") {
-      const stepIdx = Math.floor(st.stridePhase * 2) % 2;
-      const bob = stepIdx === 1 ? -1 : 0;
+    // 3. 工位坐下 450ms（拉椅 200ms → 半蹲 150ms → 回弹 100ms）与起身推椅 220ms（SPEC §20.3 + §20.4）
+    if (deskTrans && seat && useWalkSit) {
+      const seatFacing: "down" | "up" = seat.side === "north" ? "down" : "up";
+      const pullSign: 1 | -1 = seat.side === "north" ? -1 : 1;
+      const seatGroundY = seat.side === "north" ? seat.seatY + 10 : seat.seatY + 4;
+      const elapsedMs =
+        st.mode === "sitdown"
+          ? st.transT * SIT_TIMING_MS.total
+          : st.transT * SIT_TIMING_MS.standUp;
+      const pose: SitPoseState =
+        st.mode === "sitdown"
+          ? computeSitDownPose(elapsedMs, seatFacing, pullSign)
+          : computeStandUpPose(elapsedMs, seatFacing, pullSign);
 
+      // 落座/起身时角色水平对齐座椅、垂直随 trans 平滑入座并衔接椅面基线
+      const charYOffset = seat.side === "north" ? 10 : 4;
+      officeAtlas.drawLayeredSeatedEmployee(
+        ctx,
+        st.variant,
+        seatFacing,
+        seat.seatX,
+        seatGroundY,
+        pose,
+        {
+          charX: st.x,
+          charY: st.y + charYOffset,
+          showShadow: !isNorthDesk,
+        },
+      );
+      return;
+    }
+
+    // 3b. 非工位（沙发等 POI）起坐过渡
+    if (st.mode === "standup" || st.mode === "sitdown") {
       officeAtlas.drawContactShadow(ctx, st.x, st.y, {
         shape: "ellipse",
         radiusX: 9.5,
@@ -1845,78 +2053,101 @@ class OfficeAtlasEngine {
         offsetX: 2,
         offsetY: 2.5,
         alpha: 0.28,
+        scale: 1,
+      });
+      if (useWalkSit) {
+        const posture = st.transT > 0.35 && st.transT < 0.75 ? "squat" : "stand";
+        const frameId = posture === "squat" ? "sit_down_squat" : `idle_${st.facing}`;
+        officeAtlas.drawWalkSitCharacter(ctx, st.variant, frameId, st.facing, posture, st.x, st.y, {
+          shadow: false,
+        });
+      } else {
+        const idle = idleEmployeeFrameId(arch, st.facing);
+        officeAtlas.drawFrame(ctx, "employees", idle.frameId, st.x, st.y, {
+          flipX: idle.flipX,
+          shadow: false,
+        });
+      }
+      return;
+    }
+
+    // 4. 行走：SPEC §20.1/§20.2 四向 4 帧真帧（锚点 16,46）+ 防滑步 stridePhase + 重心起伏 + 阴影呼吸
+    if (st.mode === "walk") {
+      const moving = st.speed > 0.5 && st.path.length > 0;
+      const frameIdx = moving ? walkFrameIndex(st.stridePhase) : 0;
+      const motion = moving
+        ? computeWalkBodyMotion(st.stridePhase)
+        : {
+            bobY: 0,
+            swayX: 0,
+            scaleX: 1,
+            scaleY: 1,
+            shadowScale: 1,
+            shadowAlpha: 0.28,
+          };
+
+      officeAtlas.drawContactShadow(ctx, st.x, st.y, {
+        shape: "ellipse",
+        radiusX: 9.5,
+        radiusY: 3.8,
+        offsetX: 2,
+        offsetY: 2.5,
+        alpha: motion.shadowAlpha,
+        scale: motion.shadowScale,
       });
 
+      const drawX = Math.round(st.x + motion.swayX);
+      const drawY = Math.round(st.y + motion.bobY);
+      const walkFacing =
+        st.facing === "left" || st.facing === "right" || st.facing === "up" || st.facing === "down"
+          ? st.facing
+          : "down";
+
+      if (useWalkSit) {
+        const frameId = walkSitFrameId(walkFacing, frameIdx, moving);
+        officeAtlas.drawWalkSitCharacter(ctx, st.variant, frameId, walkFacing, "stand", drawX, drawY, {
+          scaleX: motion.scaleX,
+          scaleY: motion.scaleY,
+          shadow: false,
+        });
+        if (st.carryingPapers) {
+          this.drawCarriedPapers(ctx, drawX, drawY, walkFacing);
+        }
+        return;
+      }
+
       if (st.carryingPapers) {
-        const carryFrame = `carry_${arch}`;
-        officeAtlas.drawFrame(ctx, "employees", carryFrame, st.x, st.y + bob, {
+        const carryFrame = `carry_${frameIdx}`;
+        officeAtlas.drawFrame(ctx, "employees", carryFrame, drawX, drawY, {
           flipX: st.facing === "left",
+          scaleX: motion.scaleX,
+          scaleY: motion.scaleY,
           shadow: false,
         });
         return;
       }
 
-      let frameId = `emp${arch}_down`;
-      let flipX = false;
-      if (st.facing === "up") {
-        frameId = `emp${arch}_up`;
-      } else if (st.facing === "down") {
-        if ((arch === 2 || arch === 3) && stepIdx === 1) {
-          frameId = `emp${arch}_down1`;
-        } else {
-          frameId = `emp${arch}_down`;
-        }
-      } else {
-        frameId = `emp${arch}_side${stepIdx}`;
-        flipX = st.facing === "left";
-      }
-      officeAtlas.drawFrame(ctx, "employees", frameId, st.x, st.y + bob, {
-        flipX,
-        shadow: false,
-      });
+      const sprite = moving
+        ? resolveEmployeeWalkSprite(arch, walkFacing, frameIdx)
+        : { ...idleEmployeeFrameId(arch, walkFacing), legNudgeX: 0, legNudgeY: 0 };
+      officeAtlas.drawFrame(
+        ctx,
+        "employees",
+        sprite.frameId,
+        drawX + sprite.legNudgeX,
+        drawY + sprite.legNudgeY,
+        {
+          flipX: sprite.flipX,
+          scaleX: motion.scaleX,
+          scaleY: motion.scaleY,
+          shadow: false,
+        },
+      );
       return;
     }
 
-    // 4. 外出 POI 交互（咖啡角喝咖啡 / 休息区沙发小憩 / 打印机取件 / 过道伸懒腰）
+    // 5. 外出 POI 交互（咖啡角喝咖啡 / 休息区沙发小憩 / 打印机取件 / 过道伸懒腰）
     if (st.mode === "away") {
-      if (st.awayAction === "coffee") {
-        const cf = `coffee_${arch % 5}`;
-        if (st.targetPoi?.seated) {
-          officeAtlas.drawFrameClippedBottom(ctx, "employees", cf, st.x, st.y - 2, 9, {
-            shadow: true,
-            shadowShape: "ellipse",
-            shadowRadiusX: 8.5,
-            shadowRadiusY: 3.2,
-            shadowOffsetX: 2,
-            shadowOffsetY: 2,
-            shadowAlpha: 0.24,
-          });
-        } else {
-          officeAtlas.drawFrame(ctx, "employees", cf, st.x, st.y, {
-            shadow: true,
-            shadowShape: "ellipse",
-            shadowRadiusX: 9.5,
-            shadowRadiusY: 3.8,
-            shadowOffsetX: 2,
-            shadowOffsetY: 2.5,
-          });
-        }
-        return;
-      }
-      if (st.awayAction === "sofa") {
-        // 坐于陶土/鼠尾草沙发与扶手椅软垫上（裁剪办公轮椅底座，仅保留上半坐姿与轻柔坐垫接触阴影）
-        const poseFrame = arch % 2 === 0 ? `coffee_${arch % 5}` : `snack_${(arch + Math.floor(now / 2400)) % 4}`;
-        officeAtlas.drawFrameClippedBottom(ctx, "employees", poseFrame, st.x, st.y - 3, 10, {
-          shadow: true,
-          shadowShape: "ellipse",
-          shadowRadiusX: 8.5,
-          shadowRadiusY: 3,
-          shadowOffsetX: 1.5,
-          shadowOffsetY: 2,
-          shadowAlpha: 0.22,
-        });
-        return;
-      }
       if (st.awayAction === "stretch") {
         const yf = Math.floor(now / 650) % 4;
         officeAtlas.drawFrame(ctx, "employees", `yawn_${yf}`, st.x, st.y, {
@@ -1929,7 +2160,63 @@ class OfficeAtlasEngine {
         });
         return;
       }
-      // 打印机/档案柜前站立操作
+      if (useWalkSit) {
+        if (st.awayAction === "sofa") {
+          officeAtlas.drawContactShadow(ctx, st.x, st.y - 1, {
+            shape: "ellipse",
+            radiusX: 8.5,
+            radiusY: 3,
+            offsetX: 1.5,
+            offsetY: 2,
+            alpha: 0.22,
+          });
+          officeAtlas.drawWalkSitCharacter(
+            ctx,
+            st.variant,
+            "sit_down_seated",
+            "down",
+            "seated",
+            st.x,
+            st.y - 2,
+            { clipBottomPx: 6, shadow: false },
+          );
+          return;
+        }
+        if (st.awayAction === "coffee") {
+          const isSeatedCoffee = Boolean(st.targetPoi?.seated);
+          officeAtlas.drawContactShadow(ctx, st.x, st.y, {
+            shape: "ellipse",
+            radiusX: isSeatedCoffee ? 8.5 : 9.5,
+            radiusY: isSeatedCoffee ? 3.2 : 3.8,
+            offsetX: 2,
+            offsetY: 2.5,
+            alpha: isSeatedCoffee ? 0.24 : 0.28,
+          });
+          const cfFrame = isSeatedCoffee ? "sit_down_seated" : `idle_${st.facing}`;
+          officeAtlas.drawWalkSitCharacter(
+            ctx,
+            st.variant,
+            cfFrame,
+            isSeatedCoffee ? "down" : st.facing,
+            isSeatedCoffee ? "seated" : "stand",
+            st.x,
+            st.y,
+            { clipBottomPx: isSeatedCoffee ? 5 : 0, shadow: false },
+          );
+          this.drawCoffeeMugProp(ctx, st.x, st.y, now);
+          return;
+        }
+        // 打印机/档案柜前站立操作（保持 21 人换色一致）
+        officeAtlas.drawWalkSitCharacter(ctx, st.variant, "idle_up", "up", "stand", st.x, st.y, {
+          shadow: true,
+          shadowShape: "ellipse",
+          shadowRadiusX: 9.5,
+          shadowRadiusY: 3.8,
+          shadowOffsetX: 2,
+          shadowOffsetY: 2.5,
+        });
+        return;
+      }
       const upFrame = `emp${arch}_up`;
       officeAtlas.drawFrame(ctx, "employees", upFrame, st.x, st.y, {
         shadow: true,
@@ -1942,7 +2229,7 @@ class OfficeAtlasEngine {
       return;
     }
 
-    // 5. 工位在座（北排露半身面朝玩家 / 南排坐转椅背向玩家看双屏）
+    // 6. 工位在座（严格 SPEC §20.4 五层遮挡 + §20.3 坐稳微晃）
     if (atDesk && seat) {
       const typingBob = this.reducedMotion ? 0 : (Math.floor(now / 260 + arch) % 2 === 0 ? 0 : -1);
 
@@ -1951,7 +2238,8 @@ class OfficeAtlasEngine {
         if (seat.side === "north") {
           officeAtlas.drawFrameClippedBottom(ctx, "employees", `yawn_${yf}`, st.x, st.y, 13);
         } else {
-          officeAtlas.drawContactShadow(ctx, st.x, st.y + 4, {
+          const seatGroundY = seat.seatY + 4;
+          officeAtlas.drawContactShadow(ctx, st.x, seatGroundY, {
             shape: "ellipse",
             radiusX: 10.5,
             radiusY: 4,
@@ -1959,12 +2247,17 @@ class OfficeAtlasEngine {
             offsetY: 2.5,
             alpha: 0.28,
           });
+          if (useWalkSit) officeAtlas.drawChairLayer(ctx, "chair_up_back", seat.seatX, seatGroundY);
           officeAtlas.drawFrame(ctx, "employees", `yawn_${yf}`, st.x, st.y, { shadow: false });
-          officeAtlas.drawFrame(ctx, "furniture", "chair_office", st.x, st.y + 4, {
-            scaleX: 0.92,
-            scaleY: 0.72,
-            shadow: false,
-          });
+          if (useWalkSit) {
+            officeAtlas.drawChairLayer(ctx, "chair_up_front", seat.seatX, seatGroundY);
+          } else {
+            officeAtlas.drawFrame(ctx, "furniture", "chair_office", st.x, seatGroundY, {
+              scaleX: 0.92,
+              scaleY: 0.72,
+              shadow: false,
+            });
+          }
         }
         return;
       }
@@ -1984,14 +2277,38 @@ class OfficeAtlasEngine {
         return;
       }
 
+      if (useWalkSit) {
+        const seatFacing: "down" | "up" = seat.side === "north" ? "down" : "up";
+        const seatGroundY = seat.side === "north" ? seat.seatY + 10 : seat.seatY + 4;
+        const swayActive = !this.reducedMotion && st.chairSwayStartAt > 0 && now < st.chairSwayEndAt;
+        const pose = swayActive
+          ? computeIdleChairSway(now - st.chairSwayStartAt, seatFacing)
+          : computeSitDownPose(SIT_TIMING_MS.total, seatFacing, seat.side === "north" ? -1 : 1);
+
+        officeAtlas.drawLayeredSeatedEmployee(
+          ctx,
+          st.variant,
+          seatFacing,
+          seat.seatX,
+          seatGroundY,
+          pose,
+          {
+            typingBobY: typingBob,
+            showShadow: seat.side === "south",
+          },
+        );
+        if (seat.side === "north" && st.mode === "desk-idle" && st.deskIdle === "desk-coffee") {
+          this.drawCoffeeMugProp(ctx, seat.seatX, seatGroundY + typingBob, now);
+        }
+        return;
+      }
+
       if (seat.side === "north") {
-        // 北排坐于桌后：裁剪下半腿部，露出清晰可爱的完整笑脸与肩部坐于办公桌后方
         const frameId = st.mode === "desk-idle" && st.deskIdle === "desk-coffee"
           ? `coffee_${arch % 5}`
           : `emp${arch}_down`;
         officeAtlas.drawFrameClippedBottom(ctx, "employees", frameId, st.x, st.y + typingBob, 14);
       } else {
-        // 南排坐于鼠尾草工位前转椅上背对镜头看双屏：地面静止深暖棕投影位于转椅轮底
         officeAtlas.drawContactShadow(ctx, st.x, st.y + 4, {
           shape: "ellipse",
           radiusX: 10.5,
@@ -2010,6 +2327,18 @@ class OfficeAtlasEngine {
           shadow: false,
         });
       }
+      return;
+    }
+
+    if (useWalkSit) {
+      officeAtlas.drawWalkSitCharacter(ctx, st.variant, "idle_down", "down", "stand", st.x, st.y, {
+        shadow: true,
+        shadowShape: "ellipse",
+        shadowRadiusX: 9.5,
+        shadowRadiusY: 3.8,
+        shadowOffsetX: 2,
+        shadowOffsetY: 2.5,
+      });
       return;
     }
 
@@ -2242,16 +2571,21 @@ class OfficeAtlasEngine {
       });
     });
 
-    // 3b. 统计当前工位占座（无人落座的南排工位摆放空办公转椅 REF-05 chair_office）
+    // 3b. 统计当前工位占座（含正在工位起坐过渡中的员工，避免与空椅重叠）
     const occupiedSeatIndices = new Set<number>();
     for (const agent of currentAgents) {
       const st = agentStates.get(agent.key);
-      if (st && (st.mode === "work" || st.mode === "desk-idle")) {
+      if (
+        st &&
+        (st.mode === "work" ||
+          st.mode === "desk-idle" ||
+          ((st.mode === "sitdown" || st.mode === "standup") && st.transAtDesk))
+      ) {
         occupiedSeatIndices.add(st.seatIdx);
       }
     }
 
-    // 3c. 地面层家具（全部使用 REF-05 PNG 图集切片 + 深暖棕柔和底部接触阴影）
+    // 3c. 地面层家具（全部使用 REF-05 PNG 图集切片 + 深暖棕柔和底部接触阴影 + 21 工位桌面小杂物差异化）
     for (const item of this.layoutItems) {
       if (item.id === excludeFurnitureId) continue;
       const spec = FURNITURE_CATALOG[item.itemId];
@@ -2270,6 +2604,10 @@ class OfficeAtlasEngine {
       const sceneTint =
         spec.warmSceneTint || item.id === "books-nook" || item.id === "aisle-board";
       const wallLean = Boolean(spec.wallLean);
+      const isWorkstationDesk = typeof item.seatIndex === "number";
+      const isNorthDeskItem = item.rotation === 0 || item.rotation === 90;
+      const deskClutterSeed = isWorkstationDesk ? hashKey(item.id, 37) : 0;
+
       queue.push({
         sortY: anchor.y,
         tie: 1,
@@ -2296,27 +2634,39 @@ class OfficeAtlasEngine {
             alpha: sceneTint ? 0.93 : 1,
             tintOverlay: sceneTint ? "rgba(255, 220, 160, 0.085)" : undefined,
           });
+          if (isWorkstationDesk) {
+            officeAtlas.drawDeskClutter(c, deskClutterSeed, anchor.x, anchor.y, isNorthDeskItem);
+          }
         },
       });
 
-      // 南排工位无人时在前方放一把空办公转椅（DIY 拖动时随工位移动）
-      if (typeof item.seatIndex === "number" && (item.rotation === 180 || item.rotation === 270)) {
+      // 无人落座的工位渲染分层空办公转椅（南排位于桌前、北排位于桌后，DIY 拖动时随工位移动）
+      if (isWorkstationDesk) {
         const seatOrderIdx = this.seats.findIndex((s) => s.furnitureId === item.id);
-        if (seatOrderIdx >= 0 && !occupiedSeatIndices.has(seatOrderIdx)) {
+        const seat = seatOrderIdx >= 0 ? this.seats[seatOrderIdx] : undefined;
+        if (seat && !occupiedSeatIndices.has(seatOrderIdx)) {
+          const isNorth = seat.side === "north";
+          const chairGroundY = isNorth ? seat.seatY + 10 : seat.seatY + 4;
           queue.push({
-            sortY: anchor.y + 12,
-            tie: 2,
-            sortX: anchor.x,
+            sortY: isNorth ? seat.deskBottomY - 10 : seat.deskBottomY + 14,
+            tie: isNorth ? 0 : 2,
+            sortX: seat.seatX,
             draw: (c) => {
-              officeAtlas.drawFrame(c, "furniture", "chair_office", anchor.x, anchor.y + 12, {
-                shadow: true,
-                shadowShape: "ellipse",
-                shadowRadiusX: 9.5,
-                shadowRadiusY: 3.6,
-                shadowOffsetX: 2,
-                shadowOffsetY: 2.5,
-                shadowAlpha: 0.28,
-              });
+              if (officeAtlas.hasWalkSit) {
+                officeAtlas.drawEmptyWorkstationChair(c, seat.facing as "down" | "up", seat.seatX, chairGroundY, {
+                  showShadow: !isNorth,
+                });
+              } else if (!isNorth) {
+                officeAtlas.drawFrame(c, "furniture", "chair_office", anchor.x, anchor.y + 12, {
+                  shadow: true,
+                  shadowShape: "ellipse",
+                  shadowRadiusX: 9.5,
+                  shadowRadiusY: 3.6,
+                  shadowOffsetX: 2,
+                  shadowOffsetY: 2.5,
+                  shadowAlpha: 0.28,
+                });
+              }
             },
           });
         }
@@ -2329,10 +2679,11 @@ class OfficeAtlasEngine {
       if (!st) continue;
       const seat = this.seats[st.seatIdx];
       const atDesk = st.mode === "work" || st.mode === "desk-idle";
+      const deskTrans = (st.mode === "sitdown" || st.mode === "standup") && st.transAtDesk;
       let sortY = st.y;
       let tie = 2;
 
-      if (atDesk && seat) {
+      if ((atDesk || deskTrans) && seat) {
         if (seat.side === "north") {
           sortY = seat.deskBottomY - 10;
           tie = 0;

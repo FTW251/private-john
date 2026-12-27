@@ -10,6 +10,7 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         "preview-ui": fileURLToPath(new URL("./preview-ui.html", import.meta.url)),
+        "preview-office-actions": fileURLToPath(new URL("./preview-office-actions.html", import.meta.url)),
       },
     },
   },

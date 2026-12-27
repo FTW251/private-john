@@ -388,5 +388,11 @@
     "b64": "assets-base64/src__assets__office-bg.jpg.b64",
     "bytes": 190382,
     "sha256": "c4716f6eeb126a034005775aadfc9d66a771592d19c739fe21497b21757bca6d"
+  },
+  {
+    "path": "src/assets/atlas-walk-sit.png",
+    "b64": "assets-base64/src__assets__atlas-walk-sit.png.b64",
+    "bytes": 38868,
+    "sha256": "f45ed2ea2139fe3a6880764e30d2296602e8e33fb80e5d7b69913bd0c2435836"
   }
 ]
