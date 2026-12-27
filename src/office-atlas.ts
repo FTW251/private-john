@@ -53,6 +53,106 @@ export interface ContactShadowOptions {
   offsetX?: number;
   offsetY?: number;
   alpha?: number;
+  /** 离地抬升时脚底阴影水平微缩（1 = 贴地标准宽） */
+  scale?: number;
+}
+
+export type WalkFacing = "up" | "down" | "left" | "right";
+
+export interface EmployeeWalkSprite {
+  frameId: string;
+  flipX: boolean;
+  /** 图集缺帧时的双脚/腿部微位移（像素，渲染层兜底） */
+  legNudgeX: number;
+  legNudgeY: number;
+}
+
+export interface WalkBodyMotion {
+  bobY: number;
+  swayX: number;
+  scaleX: number;
+  scaleY: number;
+  shadowScale: number;
+  shadowAlpha: number;
+}
+
+/** 四向 4 帧行走切片索引（迈左脚→并拢→迈右脚→并拢） */
+export function walkFrameIndex(stridePhase: number): number {
+  const phase = stridePhase % 4;
+  return phase < 0 ? (phase + 4) % 4 : Math.floor(phase) % 4;
+}
+
+/** 由步幅相位解析员工图集帧；缺独立行走帧时用腿部微位移兜底 */
+export function resolveEmployeeWalkSprite(
+  archetype: number,
+  facing: WalkFacing,
+  frameIdx: number,
+): EmployeeWalkSprite {
+  const arch = ((archetype % 4) + 4) % 4;
+  const f = ((frameIdx % 4) + 4) % 4;
+  const alt = f === 1 || f === 3;
+  const hasDownAlt = arch === 2 || arch === 3;
+
+  if (facing === "down") {
+    if (hasDownAlt) {
+      return {
+        frameId: alt ? `emp${arch}_down1` : `emp${arch}_down`,
+        flipX: false,
+        legNudgeX: 0,
+        legNudgeY: 0,
+      };
+    }
+    return {
+      frameId: `emp${arch}_down`,
+      flipX: false,
+      legNudgeX: alt ? 1 : -1,
+      legNudgeY: f === 2 ? 1 : 0,
+    };
+  }
+
+  if (facing === "up") {
+    return {
+      frameId: `emp${arch}_up`,
+      flipX: false,
+      legNudgeX: alt ? 1 : -1,
+      legNudgeY: f === 2 ? 1 : 0,
+    };
+  }
+
+  const sideIdx = f === 0 || f === 2 ? 0 : 1;
+  return {
+    frameId: `emp${arch}_side${sideIdx}`,
+    flipX: facing === "left",
+    legNudgeX: 0,
+    legNudgeY: 0,
+  };
+}
+
+/** 迈步重心起伏、微摆与接触阴影呼吸（像素对齐 Math.round） */
+export function computeWalkBodyMotion(stridePhase: number): WalkBodyMotion {
+  const strideFrac = stridePhase - Math.floor(stridePhase);
+  const phaseRad = strideFrac * Math.PI * 2;
+  const bobMag = Math.abs(Math.sin(phaseRad)) * 1.5;
+  const bobY = -Math.round(bobMag);
+  const swayX = Math.round(Math.sin(phaseRad * 2) * 1);
+  const landing = strideFrac < 0.12 || strideFrac > 0.88;
+  const scaleX = landing ? 1.03 : 1;
+  const scaleY = landing ? 0.97 : 1;
+  const bobNorm = clamp01(bobMag / 1.5);
+  const shadowScale = 1 - bobNorm * 0.13;
+  const shadowAlpha = 0.28 - bobNorm * 0.07;
+  return { bobY, swayX, scaleX, scaleY, shadowScale, shadowAlpha };
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+export function idleEmployeeFrameId(archetype: number, facing: WalkFacing): { frameId: string; flipX: boolean } {
+  const arch = ((archetype % 4) + 4) % 4;
+  if (facing === "up") return { frameId: `emp${arch}_up`, flipX: false };
+  if (facing === "down") return { frameId: `emp${arch}_down`, flipX: false };
+  return { frameId: `emp${arch}_side0`, flipX: facing === "left" };
 }
 
 export interface DrawSpriteOptions {
@@ -517,8 +617,11 @@ export class OfficeSpriteAtlas {
     const ry = Math.max(2.5, opts?.radiusY ?? 4);
     const ox = opts?.offsetX ?? 2;
     const oy = opts?.offsetY ?? 3;
+    const shadowScale = opts?.scale ?? 1;
     const coreAlpha = opts?.alpha ?? 0.28;
     const outerAlpha = +(coreAlpha * 0.44).toFixed(3);
+    const rxS = rx * shadowScale;
+    const ryS = ry * shadowScale;
 
     const px = Math.round(anchorX);
     const py = Math.round(anchorY);
@@ -526,9 +629,9 @@ export class OfficeSpriteAtlas {
     ctx.save();
     if (shape === "rect") {
       // 圆角矩形底部投影：顶边贴在物件底沿内侧，底边向下偏移 oy (2–4px)，水平向右偏移 ox (2–3px)
-      const w = rx * 2;
-      const h = ry * 2;
-      const x = px - rx + ox;
+      const w = rxS * 2;
+      const h = ryS * 2;
+      const x = px - rxS + ox;
       const y = py - h + oy;
       const r = Math.min(ry, 5);
 
@@ -544,12 +647,12 @@ export class OfficeSpriteAtlas {
 
       ctx.fillStyle = `rgba(55, 32, 16, ${outerAlpha})`;
       ctx.beginPath();
-      ctx.ellipse(cx, cy + 0.5, rx + 1.8, ry + 1.1, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy + 0.5, rxS + 1.8, ryS + 1.1, 0, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = `rgba(55, 32, 16, ${coreAlpha})`;
       ctx.beginPath();
-      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy, rxS, ryS, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
