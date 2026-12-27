@@ -1,3 +1,5 @@
+@import "./tokens.css";
+
 :root {
   --rail-bg: #F7F3EC;
   --rail-hover: #F0E9DE;
@@ -19822,3 +19824,3045 @@ html[data-platform="android"] .inline-proxy-sponsor-cta,
 html[data-platform="ios"] .inline-proxy-sponsor-cta {
   margin-left: auto;
 }
+
+/* ==========================================================================
+   Stardew Valley UI — Phase 1: Main Shell, Sidebar & Account List (SPEC §15)
+   Scope: Shell frame, topbar (carved wood plaque + tactile wood buttons),
+   left wood rail, middle sidebar + mini office status strip, and cream
+   account list cards (circular avatar, bottom-left 8px pixel status dot,
+   rounded quota trough, terracotta unread badge).
+   Untouched sub-views inherit global variables from src/tokens.css.
+   ========================================================================== */
+
+html,
+body,
+#app {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+/* 1. Main Desktop Shell & Cozy Paper Backdrop */
+.desktop-shell.wx-desktop {
+  --wx-rail-bg: var(--bg-wood-sidebar);
+  --wx-rail-icon: var(--text-secondary);
+  --wx-rail-hover: var(--bg-wood-deep);
+  --wx-rail-hover-text: var(--text-primary);
+  --wx-rail-active: var(--accent-sage-hover);
+  --wx-rail-divider: var(--border-soft);
+  --wx-list-bg: var(--bg-app);
+  --wx-list-hover: var(--bg-row-hover);
+  --wx-list-active: var(--accent-sage-soft);
+  --wx-stage-bg: var(--bg-app);
+  --wx-header-bg: var(--bg-wood-sidebar);
+  --wx-drawer-bg: var(--bg-surface);
+  --wx-composer-bg: var(--bg-app);
+  --wx-card-bg: var(--bg-surface);
+  --wx-input-bg: var(--bg-surface);
+  --wx-border: var(--border-soft);
+  --wx-bubble-user: var(--accent-sage-soft);
+  --wx-bubble-user-text: var(--text-primary);
+  --wx-bubble-ai: var(--bg-surface);
+  --wx-accent: var(--accent-sage);
+  --wx-accent-hover: var(--accent-sage-hover);
+  --wx-accent-text: var(--accent-sage-hover);
+  --wx-text: var(--text-primary);
+  --wx-text-sub: var(--text-secondary);
+  --wx-text-muted: var(--text-muted);
+
+  background-color: var(--bg-app);
+  background-image: radial-gradient(var(--paper-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  padding: 12px;
+  gap: 12px;
+}
+
+html:root[data-theme="dark"] .desktop-shell.wx-desktop {
+  --wx-rail-active: var(--accent-sage);
+  --wx-accent-text: var(--accent-sage);
+  --wx-bubble-user: rgba(127, 166, 132, 0.22);
+  --wx-bubble-user-text: var(--text-primary);
+  --wx-bubble-ai: var(--bg-surface);
+  background-color: var(--bg-app);
+  background-image: radial-gradient(var(--paper-dot) 1px, transparent 1px);
+}
+
+/* Remove cold sci-fi animated glass blobs (cozy wood craft + zero GPU burn) */
+.desktop-shell.wx-desktop .lg-blobs {
+  display: none;
+}
+
+.wx-workspace-body {
+  gap: 12px;
+}
+
+/* Shared Stardew panel material (14px radius, 2px wood frame, tactile shadow) */
+.wx-desktop .glass-topbar,
+.wx-desktop .wx-rail,
+.wx-desktop .wx-rail.lg-dock-rail,
+.wx-desktop .wx-middle-col,
+.wx-desktop .wx-split-social-list-col,
+.wx-desktop .wx-stage,
+.wx-desktop .wx-split-social-pane {
+  border-radius: var(--radius-panel);
+  border: 2px solid var(--border-wood);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 2. Top Navigation Bar & Carved Wood Nameplate */
+.wx-desktop .glass-topbar {
+  height: 54px;
+  flex: 0 0 54px;
+  padding: 0 14px 0 var(--wx-topbar-pl, 14px);
+  background: var(--bg-wood-sidebar);
+  box-shadow:
+    inset 0 1px 0 var(--wood-highlight),
+    0 3px 0 var(--shadow-card-ledge),
+    0 6px 16px var(--shadow-warm);
+}
+
+.glass-topbar-brand-img {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1.5px solid var(--border-wood);
+  box-shadow: 0 2px 0 var(--shadow-hard);
+  background: var(--bg-surface);
+}
+
+.glass-topbar-title,
+.sd-wood-plaque {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 15px;
+  border-radius: var(--radius-pill);
+  background: var(--wood-plaque-bg);
+  border: 2px solid var(--border-wood);
+  box-shadow: var(--shadow-plaque);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.glass-topbar-title::before,
+.glass-topbar-title::after,
+.sd-wood-plaque::before,
+.sd-wood-plaque::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--wood-plaque-pin);
+  box-shadow: 0 1px 0 var(--wood-highlight);
+  flex-shrink: 0;
+}
+
+.lg-topbar-nav-chips {
+  gap: 6px;
+  margin-left: 6px;
+}
+
+/* Topbar wooden capsule buttons (cream default, sage active, 2px wood frame — SPEC §16.1) */
+.lg-topbar-chip,
+.glass-cmd-pill,
+.glass-account-pill,
+.glass-icon-pill {
+  height: 30px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.lg-topbar-chip {
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.glass-icon-pill {
+  width: 30px;
+  padding: 0;
+}
+
+.lg-topbar-chip:hover,
+.glass-cmd-pill:hover,
+.glass-account-pill:hover,
+.glass-icon-pill:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.lg-topbar-chip:active,
+.glass-cmd-pill:active,
+.glass-account-pill:active,
+.glass-icon-pill:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+/* Disable legacy liquid-glass goo lens so crisp Stardew wood active states shine */
+[data-lg-goo="true"] > .lg-lens-layer,
+.lg-lens-layer {
+  display: none !important;
+  filter: none !important;
+}
+
+.glass-seg-pill[data-lg-lens-axis] > .glass-seg-btn.active,
+html:root[data-theme="dark"] .glass-seg-pill[data-lg-lens-axis] > .glass-seg-btn.active {
+  background: var(--bg-surface) !important;
+  color: var(--text-primary) !important;
+  border: 1.5px solid var(--border-wood) !important;
+  box-shadow: 0 1.5px 0 var(--shadow-hard) !important;
+}
+
+.wx-rail-nav[data-lg-lens-axis] > .wx-rail-btn.active,
+html:root[data-theme="dark"] .wx-rail-nav[data-lg-lens-axis] > .wx-rail-btn.active {
+  background: var(--accent-sage) !important;
+  border: 2px solid var(--border-wood) !important;
+  color: #FFFDF7 !important;
+  box-shadow: var(--shadow-button) !important;
+}
+
+html:root[data-theme="dark"] .wx-rail-nav[data-lg-lens-axis] > .wx-rail-btn.active {
+  color: var(--accent-sage) !important;
+}
+
+.wx-win-btn {
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-win-btn:hover {
+  background: var(--bg-wood-deep);
+  color: var(--text-primary);
+}
+
+.wx-win-btn.close:hover {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+}
+
+.lg-topbar-chip.active,
+.lg-topbar-chip.sd-sage-btn,
+.glass-icon-pill.active {
+  background: var(--accent-sage);
+  border: 2px solid var(--border-wood);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button);
+}
+
+.lg-topbar-chip.active:hover,
+.lg-topbar-chip.sd-sage-btn:hover,
+.glass-icon-pill.active:hover {
+  background: var(--accent-sage-hover);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+}
+
+.lg-topbar-chip.sd-terracotta-btn {
+  background: var(--accent-terracotta);
+  border: 2px solid var(--border-wood);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button);
+}
+
+.lg-topbar-chip.sd-terracotta-btn:hover {
+  background: var(--accent-terracotta-hover);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+}
+
+.lg-topbar-chip.sd-wood-btn {
+  background: var(--bg-wood-deep);
+  border: 1.5px solid var(--border-wood);
+  color: var(--text-primary);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+}
+
+.lg-topbar-chip.sd-wood-btn:hover {
+  background: var(--accent-gold-soft);
+  border-color: var(--border-wood);
+}
+
+.glass-cmd-kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-wood-sidebar);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+}
+
+.glass-seg-pill {
+  padding: 2.5px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  box-shadow: inset 0 1px 2px var(--shadow-card-ledge);
+}
+
+.glass-seg-btn {
+  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.glass-seg-btn.active,
+html:root[data-theme="dark"] .glass-seg-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-wood);
+  box-shadow: 0 1.5px 0 var(--shadow-hard);
+}
+
+.glass-account-avatar {
+  background: var(--accent-sage);
+  color: #FFFDF7;
+  border: 1px solid var(--border-wood);
+}
+
+.account-pro-badge {
+  background: var(--accent-gold);
+  color: #3C2314;
+  border: 1px solid var(--border-wood);
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.glass-topbar .dispatch-topbar-count {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3. Left Wooden Sidebar / Dock Rail */
+.wx-desktop .wx-rail,
+.wx-desktop .wx-rail.lg-dock-rail,
+.service-rail,
+html:root[data-theme="dark"] .wx-desktop .wx-rail,
+html:root[data-theme="dark"] .wx-desktop .wx-rail.lg-dock-rail,
+html:root[data-theme="dark"] .service-rail {
+  background: var(--bg-wood-sidebar);
+  border-color: var(--border-wood);
+  border-right: 2px solid var(--border-wood);
+  box-shadow:
+    inset 0 1px 0 var(--wood-highlight),
+    var(--shadow-card);
+}
+
+.wx-desktop .wx-rail .wx-rail-btn,
+.wx-desktop .wx-rail .wx-rail-util-btn,
+.service-rail .rail-btn {
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-desktop .wx-rail .wx-rail-btn:hover,
+.wx-desktop .wx-rail .wx-rail-util-btn:hover,
+.service-rail .rail-btn:hover {
+  background: var(--accent-gold-soft);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.wx-desktop .wx-rail .wx-rail-btn:active,
+.wx-desktop .wx-rail .wx-rail-util-btn:active,
+.service-rail .rail-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.wx-desktop .wx-rail .wx-rail-btn.active,
+.wx-desktop .wx-rail .wx-rail-btn[aria-current="page"],
+.wx-desktop .wx-rail .wx-rail-btn[aria-selected="true"],
+.wx-desktop .wx-rail .wx-rail-util-btn.active,
+.service-rail .rail-btn.active {
+  background: var(--accent-sage);
+  border: 2px solid var(--border-wood);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button);
+}
+
+html:root[data-theme="dark"] .wx-desktop .wx-rail .wx-rail-btn.active,
+html:root[data-theme="dark"] .wx-desktop .wx-rail .wx-rail-btn[aria-current="page"],
+html:root[data-theme="dark"] .wx-desktop .wx-rail .wx-rail-btn[aria-selected="true"],
+html:root[data-theme="dark"] .wx-desktop .wx-rail .wx-rail-util-btn.active,
+html:root[data-theme="dark"] .service-rail .rail-btn.active {
+  background: var(--accent-sage);
+  border: 2px solid var(--border-wood);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button);
+}
+
+.wx-desktop .wx-rail .wx-rail-btn.active::before,
+.service-rail .rail-btn.active::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 22px;
+  border-radius: 0 2px 2px 0;
+  background: var(--border-wood);
+  box-shadow: 0 1px 0 var(--wood-highlight);
+}
+
+.lg-dock-app-tile.ai-prov,
+html:root[data-theme="dark"] .lg-dock-app-tile.ai-prov {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  border-radius: 9px;
+  color: var(--text-primary);
+  box-shadow: 0 1.5px 0 var(--shadow-card-ledge);
+}
+
+.wx-rail-footer {
+  border-top: 1.5px solid var(--border-soft);
+}
+
+.wx-badge-dot,
+.lg-dock-dot.unread {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+  border: 1.5px solid var(--bg-wood-sidebar);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-badge-dot {
+  box-shadow: 0 1.5px 0 var(--shadow-hard);
+}
+
+.lg-dock-dot.alert {
+  background: var(--accent-terracotta);
+}
+
+.lg-dock-dot.running,
+.brain-rail-dot {
+  background: var(--accent-sage);
+}
+
+/* 4. Middle Sidebar Column (Wood-Framed Cream Parchment) */
+.wx-desktop .wx-middle-col,
+.middle-column {
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.wx-desktop .wx-middle-col .wx-search-bar {
+  height: 54px;
+  flex: 0 0 54px;
+  background: var(--bg-wood-sidebar);
+  border-bottom: 1.5px solid var(--border-wood);
+  border-radius: 0;
+  padding: 10px 10px;
+}
+
+.wx-search-box {
+  height: 34px;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 1px 2px rgba(60, 35, 20, 0.05);
+  transition:
+    border-color var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy),
+    background-color var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-search-box:focus-within {
+  border-color: var(--accent-sage);
+  background: var(--bg-surface);
+  box-shadow: var(--focus-sage-ring);
+}
+
+.wx-search-input {
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+.wx-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.wx-plus-btn,
+.wx-sort-toggle-btn {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-plus-btn:hover,
+.wx-sort-toggle-btn:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+
+.wx-plus-btn:active,
+.wx-sort-toggle-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.wx-plus-btn.active,
+.wx-sort-toggle-btn.active {
+  background: var(--accent-sage);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+}
+
+html:root[data-theme="dark"] .wx-plus-btn.active,
+html:root[data-theme="dark"] .wx-sort-toggle-btn.active {
+  background: var(--accent-sage);
+  color: #FFFDF7;
+}
+
+.wx-desktop .wx-middle-col .wx-list-scroll {
+  border-radius: 0;
+  padding: 9px 0 10px;
+}
+
+.wx-seam-toggle-btn,
+html:root[data-theme="dark"] .wx-seam-toggle-btn {
+  background: var(--bg-wood-deep);
+  border: 2px solid var(--border-wood);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-button);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.wx-seam-toggle-btn:hover,
+html:root[data-theme="dark"] .wx-seam-toggle-btn:hover {
+  background: var(--bg-wood-deep);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+}
+
+/* Mini Live Office Status Strip (Sidebar Bottom — §15.5) */
+.sd-office-status-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--bg-wood-sidebar);
+  border-top: 2px solid var(--border-wood);
+  box-shadow: inset 0 1px 0 var(--wood-highlight);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-cozy);
+}
+
+.sd-office-status-bar:hover {
+  background: var(--bg-wood-deep);
+}
+
+.sd-office-status-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sd-pixel-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--border-wood);
+  background: var(--accent-sage);
+  box-shadow: 0 0 0 2px var(--accent-sage-soft);
+}
+
+.sd-pixel-dot.busy {
+  background: var(--accent-gold);
+}
+
+.sd-office-status-text {
+  font-weight: 650;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sd-office-status-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 5. Account List — Cream Cards, Circular Avatars, Pixel Dots, Quota Trough, Terracotta Unread */
+.wx-chat-list,
+.wx-contact-items {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0 9px;
+}
+
+.wx-chat-row,
+.wx-contact-row,
+.account-row,
+html:root[data-theme="dark"] .wx-chat-row,
+html:root[data-theme="dark"] .wx-contact-row,
+html:root[data-theme="dark"] .account-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 11px 10px 13px;
+  border-radius: var(--radius-account-card);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  box-shadow: var(--shadow-account-card);
+  transition:
+    transform var(--dur-fast) var(--ease-cozy),
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+html:root[data-theme="dark"] .account-row.logged-out {
+  background: var(--bg-wood-sidebar);
+  border-color: var(--border-soft);
+}
+
+/* Clear legacy full-inset pseudo-backdrop so ::before cleanly draws the 3px sage bar */
+.wx-chat-row::before,
+.wx-contact-row::before,
+.wx-chat-row.pinned::before,
+.wx-chat-row:hover::before,
+.wx-contact-row:hover::before,
+.wx-chat-row:active::before,
+.wx-contact-row:active::before,
+.wx-chat-row[aria-selected="true"]::before,
+.wx-contact-row[aria-selected="true"]::before,
+.wx-chat-row[aria-current="true"]::before,
+.wx-contact-row[aria-current="true"]::before,
+.wx-desktop .wx-chat-row.active::before,
+.wx-desktop .wx-contact-row.active::before,
+.wx-chat-row.active::before,
+.wx-contact-row.active::before {
+  content: none;
+  inset: auto;
+  background: transparent;
+  box-shadow: none;
+}
+
+.wx-chat-row.pinned {
+  background: var(--bg-surface);
+  border-color: var(--accent-gold);
+}
+
+.wx-chat-row:hover,
+.wx-contact-row:hover,
+.account-row:hover,
+html:root[data-theme="dark"] .wx-chat-row:hover,
+html:root[data-theme="dark"] .wx-contact-row:hover,
+html:root[data-theme="dark"] .account-row:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-card-ledge), 0 6px 14px var(--shadow-warm);
+}
+
+.wx-desktop .wx-chat-row.active,
+.wx-desktop .wx-contact-row.active,
+.wx-chat-row.active,
+.wx-contact-row.active,
+.account-row.active,
+html:root[data-theme="dark"] .wx-chat-row.active,
+html:root[data-theme="dark"] .wx-contact-row.active,
+html:root[data-theme="dark"] .account-row.active {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+  box-shadow: 0 2px 0 rgba(107, 142, 112, 0.24), 0 4px 12px var(--shadow-warm);
+  transform: none;
+}
+
+/* Selected Account Left 3px Sage Indicator Bar (§15.5 & §16.2) */
+.wx-desktop .wx-chat-row.active::before,
+.wx-desktop .wx-contact-row.active::before,
+.wx-chat-row.active::before,
+.wx-contact-row.active::before,
+.account-row.active::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent-sage);
+  box-shadow: none;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.wx-chat-row.is-limited,
+.wx-contact-row.is-limited {
+  background: var(--accent-terracotta-soft);
+  border-color: rgba(200, 109, 81, 0.45);
+}
+
+.wx-chat-row.is-limited.active,
+.wx-contact-row.is-limited.active {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+}
+
+/* Circular Avatar + Bottom-Left 8px Pixel Status LED (§15.5) */
+.wx-chat-avatar,
+.wx-contact-avatar {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+  background: linear-gradient(135deg, var(--accent-sage) 0%, #527359 100%);
+  color: #FFFDF7;
+  font-weight: 750;
+}
+
+.wx-avatar-img {
+  border-radius: var(--radius-pill);
+}
+
+.wx-group-avatar-wrap,
+html:root[data-theme="dark"] .desktop-shell.wx-desktop .wx-group-avatar-wrap {
+  background: var(--bg-wood-deep);
+  border: 1.5px solid var(--border-wood);
+  padding: 3px;
+}
+
+.wx-group-grid {
+  border-radius: var(--radius-pill);
+}
+
+.wx-micro-badge,
+html:root[data-theme="dark"] .wx-micro-badge {
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  box-shadow: 0 1px 3px var(--shadow-warm);
+}
+
+.wx-presence-dot {
+  position: absolute;
+  left: -1px;
+  bottom: -1px;
+  top: auto;
+  right: auto;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  border: 1.5px solid var(--bg-surface);
+  box-shadow: 0 1px 0 var(--shadow-hard);
+  z-index: 3;
+}
+
+.wx-chat-row.active .wx-presence-dot,
+.wx-contact-row.active .wx-presence-dot {
+  border-color: var(--accent-sage-soft);
+}
+
+.wx-presence-dot.online,
+.wx-online-pip {
+  background: var(--accent-sage);
+}
+
+.wx-presence-dot.low {
+  background: var(--accent-gold);
+}
+
+.wx-presence-dot.limited {
+  width: 14px;
+  height: 14px;
+  left: -2px;
+  bottom: -2px;
+  border-radius: 3px;
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+  font-size: 8px;
+}
+
+.wx-presence-dot.offline,
+.wx-presence-dot.unknown {
+  width: 11px;
+  height: 11px;
+  left: -1px;
+  bottom: -1px;
+  border-radius: 2px;
+  background: var(--text-muted);
+  color: #FFFDF7;
+  font-size: 7px;
+}
+
+/* Terracotta Unread Badge (§15.5 #C86D51) */
+.wx-unread-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+  font-size: 10.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  line-height: 15px;
+  text-align: center;
+  border: 1.5px solid var(--bg-surface);
+  box-shadow: 0 1.5px 0 var(--shadow-hard);
+  z-index: 4;
+}
+
+.wx-chat-name,
+.wx-contact-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.wx-chat-time {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.wx-chat-preview,
+.wx-contact-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.wx-chat-preview.limited,
+.wx-chat-preview.warn,
+.wx-contact-sub.limited,
+.wx-contact-sub.warn {
+  color: var(--accent-terracotta);
+  font-weight: 600;
+}
+
+/* Account Brand / Role Pills */
+.wx-brand-tag {
+  border-radius: var(--radius-pill);
+  padding: 1.5px 7px;
+  font-size: 10px;
+  font-weight: 650;
+  background: var(--bg-wood-sidebar);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-soft);
+}
+
+.wx-brand-tag.proto,
+.wx-brand-tag.group {
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-hover);
+  border-color: rgba(107, 142, 112, 0.34);
+}
+
+html:root[data-theme="dark"] .wx-brand-tag.proto,
+html:root[data-theme="dark"] .wx-brand-tag.group {
+  color: var(--accent-sage);
+}
+
+.wx-brand-tag.web,
+html:root[data-theme="dark"] .desktop-shell.wx-desktop .wx-brand-tag.web {
+  background: var(--bg-wood-sidebar);
+  color: var(--text-secondary);
+  border-color: var(--border-soft);
+}
+
+.wx-brand-tag.sd-vip {
+  background: var(--accent-gold-soft);
+  color: var(--border-wood);
+  border-color: var(--accent-gold);
+}
+
+html:root[data-theme="dark"] .wx-brand-tag.sd-vip {
+  color: var(--accent-gold);
+}
+
+/* Rounded Quota Progress Bar (§15.5: #EFE4D0 trough, Sage fill, Terracotta low/limited) */
+.wx-quota-strip {
+  margin-top: 4px;
+  gap: 7px;
+}
+
+.wx-quota-bar,
+.quota-bar-track,
+.mini-quota-track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-quota-track);
+  box-shadow: inset 0 1px 1.5px rgba(60, 35, 20, 0.14);
+  overflow: hidden;
+}
+
+.wx-quota-bar {
+  width: 58px;
+}
+
+.wx-quota-bar > i,
+.quota-bar-fill,
+.mini-quota-fill {
+  border-radius: var(--radius-pill);
+  background: var(--accent-sage);
+  transition: width var(--dur-cozy) var(--ease-cozy);
+}
+
+.wx-quota-bar.extra > i,
+.quota-bar-fill.extra {
+  background: var(--accent-gold);
+}
+
+.wx-quota-bar.low > i,
+.wx-quota-bar.limited > i,
+.quota-bar-fill.low,
+.quota-bar-fill.critical,
+.mini-quota-fill.low,
+.mini-quota-fill.empty {
+  background: var(--accent-terracotta);
+}
+
+.wx-quota-text,
+.wx-quota-reset {
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-quota-strip.extra .wx-quota-text {
+  color: var(--border-wood);
+  font-weight: 600;
+}
+
+html:root[data-theme="dark"] .wx-quota-strip.extra .wx-quota-text {
+  color: var(--accent-gold);
+}
+
+.wx-quota-strip.low .wx-quota-text,
+.wx-quota-strip.limited .wx-quota-text,
+.wx-quota-strip.limited .wx-quota-reset,
+html:root[data-theme="dark"] .wx-quota-strip.low .wx-quota-text,
+html:root[data-theme="dark"] .wx-quota-strip.limited .wx-quota-text,
+html:root[data-theme="dark"] .wx-quota-strip.limited .wx-quota-reset {
+  color: var(--accent-terracotta);
+  font-weight: 650;
+}
+
+/* Contacts Group Header (Wood Strip) */
+.wx-group-head {
+  margin: 6px 9px 4px;
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-wood-deep);
+  border: 1.5px solid var(--border-soft);
+  color: var(--text-primary);
+}
+
+.wx-group-count {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  padding: 0 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shared Tactile Wood Primary Buttons (§15.3) */
+.btn.primary,
+.icon-btn.primary,
+.wx-pill-btn.primary,
+html:root[data-theme="dark"] .btn.primary,
+html:root[data-theme="dark"] .icon-btn.primary,
+html:root[data-theme="dark"] .wx-pill-btn.primary {
+  border-radius: var(--radius-control);
+  background: var(--accent-sage);
+  border: 2px solid var(--border-wood);
+  color: #FFFDF7;
+  font-weight: 650;
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.btn.primary:hover:not(:disabled),
+.icon-btn.primary:hover:not(:disabled),
+.wx-pill-btn.primary:hover:not(:disabled) {
+  background: var(--accent-sage-hover);
+  border-color: var(--border-wood);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.btn.primary:active:not(:disabled),
+.icon-btn.primary:active:not(:disabled),
+.wx-pill-btn.primary:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+/* Outer Right Stage Container Harmonization */
+.wx-desktop .wx-stage {
+  background: var(--bg-app);
+}
+
+/* ==========================================================================
+   Stardew Valley UI — Full Rollout (SPEC §16.1–16.4 & §16.6 Modals/Toasts)
+   Brand: Rainbow + Rainbow Arc (preserved from #23)
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   §16.1 & §16.2 Supplemental Polish: Platform Filter Bar, Quota Popover,
+   Desktop Detail Drawer, IP Risk / Conflict Banners, Mobile Shell Harmonize
+   -------------------------------------------------------------------------- */
+.wx-chat-filter-bar {
+  background: var(--bg-wood-sidebar);
+  border-bottom: 1.5px solid var(--border-soft);
+  padding: 6px 9px;
+  gap: 5px;
+}
+
+.wx-chat-filter-pill,
+.wx-chat-filter-bar.is-mobile .wx-chat-filter-pill {
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-chat-filter-pill:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+}
+
+.wx-chat-filter-pill.active,
+.wx-chat-filter-pill[aria-pressed="true"],
+.wx-chat-filter-bar.is-mobile .wx-chat-filter-pill.active,
+.wx-chat-filter-bar.is-mobile[data-lg-lens-axis] > .wx-chat-filter-pill.active {
+  background: var(--accent-sage) !important;
+  border-color: var(--border-wood) !important;
+  color: #FFFDF7 !important;
+  box-shadow: var(--shadow-button) !important;
+}
+
+.wx-chat-filter-config-btn {
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-chat-filter-pill:active,
+.wx-chat-filter-config-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.wx-chat-filter-config-btn:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+}
+
+.wx-presence-dot {
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border-radius: 2px;
+  image-rendering: pixelated;
+}
+
+.wx-quota-popover,
+html:root[data-theme="dark"] .wx-quota-popover {
+  border-radius: var(--radius-panel);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-floating);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-quota-popover-head,
+html:root[data-theme="dark"] .wx-quota-popover-head {
+  border-bottom: 1.5px solid var(--border-soft);
+}
+
+.wx-quota-popover-badge,
+html:root[data-theme="dark"] .wx-quota-popover-badge {
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-hover);
+  border: 1px solid rgba(107, 142, 112, 0.32);
+}
+
+html:root[data-theme="dark"] .wx-quota-popover-badge {
+  color: var(--accent-sage);
+}
+
+.wx-quota-popover-badge > i {
+  border-radius: 2px;
+  background: var(--accent-sage);
+}
+
+.wx-quota-popover-badge.low,
+html:root[data-theme="dark"] .wx-quota-popover-badge.low {
+  background: var(--accent-gold-soft);
+  color: var(--border-wood);
+  border-color: var(--accent-gold);
+}
+
+html:root[data-theme="dark"] .wx-quota-popover-badge.low {
+  color: var(--accent-gold);
+}
+
+.wx-quota-popover-badge.low > i {
+  background: var(--accent-gold);
+}
+
+.wx-quota-popover-badge.extra,
+html:root[data-theme="dark"] .wx-quota-popover-badge.extra {
+  background: var(--accent-gold-soft);
+  color: var(--border-wood);
+  border-color: var(--accent-gold);
+}
+
+html:root[data-theme="dark"] .wx-quota-popover-badge.extra {
+  color: var(--accent-gold);
+}
+
+.wx-quota-popover-badge.extra > i {
+  background: var(--accent-gold);
+}
+
+.wx-quota-popover-badge.limited,
+html:root[data-theme="dark"] .wx-quota-popover-badge.limited {
+  background: var(--accent-terracotta-soft);
+  color: var(--accent-terracotta);
+  border-color: rgba(200, 109, 81, 0.42);
+}
+
+.wx-quota-popover-badge.limited > i {
+  background: var(--accent-terracotta);
+}
+
+.ip-risk-banner,
+.conflict-box {
+  border-radius: var(--radius-account-card);
+  border: 1.5px solid rgba(200, 109, 81, 0.45);
+  background: var(--accent-terracotta-soft);
+  color: var(--text-primary);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+}
+
+.wx-drawer,
+.wx-drawer-body {
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+.wx-drawer-header {
+  background: var(--bg-wood-sidebar);
+  border-bottom: 1.5px solid var(--border-wood);
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.wx-drawer-card,
+.wx-drawer-context-box,
+.wx-task-card {
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  box-shadow: var(--shadow-card);
+}
+
+.wx-drawer-grid-avatar {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  background: linear-gradient(135deg, var(--accent-sage) 0%, var(--accent-mist-blue) 100%);
+}
+
+.wx-stage-header,
+.wx-desktop .wx-stage-header {
+  background: var(--bg-wood-sidebar);
+  border-bottom: 2px solid var(--border-wood);
+  box-shadow: inset 0 1px 0 var(--wood-highlight);
+  color: var(--text-primary);
+}
+
+.wx-stage-mode-pill.proto,
+.wx-stage-mode-pill.webview {
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-hover);
+  border: 1px solid rgba(107, 142, 112, 0.35);
+}
+
+html:root[data-theme="dark"] .wx-stage-mode-pill.proto,
+html:root[data-theme="dark"] .wx-stage-mode-pill.webview {
+  color: var(--accent-sage);
+}
+
+.wx-stage-quota-pill {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.wx-stage-quota-pill.critical {
+  background: var(--accent-terracotta-soft);
+  border-color: rgba(200, 109, 81, 0.45);
+  color: var(--accent-terracotta);
+}
+
+.right-placeholder,
+.wx-desktop .right-placeholder,
+.wx-desktop .cue-stage-card {
+  background-color: var(--bg-app);
+  background-image: radial-gradient(var(--paper-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.stage-card {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+
+/* Mobile Shell Cozy Wood Harmonization */
+.wx-mobile {
+  --wx-mob-bg: var(--bg-app);
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+.wx-mobile .wx-mob-header,
+.wx-mobile .wx-mob-chat-header,
+.wx-mobile .wx-mob-group-header,
+.wx-mobile .mobile-bottom-nav {
+  background: var(--bg-wood-sidebar);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.wx-mobile .wx-mob-chat-list {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wx-mobile .wx-mob-chat-row {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-account-card);
+  box-shadow: var(--shadow-card);
+}
+
+.wx-mobile .wx-mob-chat-row.active {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+  box-shadow: inset 3px 0 0 var(--accent-sage), var(--shadow-card);
+}
+
+.wx-mobile .wx-mob-chat-row + .wx-mob-chat-row::after {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   §16.3 Chat Window — Cozy Sunlit Paper Backdrop, Sage/Cream Bubbles,
+   Warm Dark-Brown Code Blocks & Desktop Stationery Floating Composer
+   -------------------------------------------------------------------------- */
+@keyframes sd-msg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.group-chat-stage,
+.cue-direct-stage,
+.wx-desktop .group-chat-stage,
+.wx-desktop .cue-direct-stage,
+html:root[data-theme="dark"] .group-chat-stage,
+html:root[data-theme="dark"] .cue-direct-stage {
+  background-color: var(--bg-app);
+  background-image: radial-gradient(var(--paper-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  color: var(--text-primary);
+}
+
+/* Chat Top Account Bar */
+.group-chat-header,
+.cue-direct-header,
+.wx-desktop .group-chat-header,
+.wx-desktop .cue-direct-header,
+html:root[data-theme="dark"] .group-chat-header,
+html:root[data-theme="dark"] .cue-direct-header {
+  background: var(--bg-wood-sidebar);
+  border-bottom: 2px solid var(--border-wood);
+  box-shadow: inset 0 1px 0 var(--wood-highlight);
+  color: var(--text-primary);
+}
+
+.group-chat-title,
+.cue-direct-name {
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-weight: 700;
+}
+
+.group-header-actions .btn:not(.primary):not(.danger):not(.danger-outline),
+.cue-direct-actions .btn:not(.primary):not(.danger):not(.danger-outline) {
+  border-radius: var(--radius-control);
+  border: 1.5px solid var(--border-wood);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.group-header-actions .btn:not(.primary):not(.danger):not(.danger-outline):hover:not(:disabled),
+.cue-direct-actions .btn:not(.primary):not(.danger):not(.danger-outline):hover:not(:disabled) {
+  background: var(--bg-row-hover);
+  transform: translateY(-1px);
+}
+
+.group-header-actions .btn:active:not(:disabled),
+.cue-direct-actions .btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.cue-proto-pill {
+  border-radius: var(--radius-pill);
+  font-weight: 650;
+  border: 1px solid var(--border-soft);
+}
+
+.cue-proto-pill.ok,
+html:root[data-theme="dark"] .cue-proto-pill.ok {
+  background: var(--accent-sage-soft);
+  border-color: rgba(107, 142, 112, 0.42);
+  color: var(--accent-sage-hover);
+}
+
+html:root[data-theme="dark"] .cue-proto-pill.ok {
+  color: var(--accent-sage);
+}
+
+.cue-proto-pill.warn,
+html:root[data-theme="dark"] .cue-proto-pill.warn {
+  background: var(--accent-gold-soft);
+  border-color: var(--accent-gold);
+  color: var(--border-wood);
+}
+
+html:root[data-theme="dark"] .cue-proto-pill.warn {
+  color: var(--accent-gold);
+}
+
+.cue-proto-pill.offline,
+html:root[data-theme="dark"] .cue-proto-pill.offline {
+  background: var(--accent-terracotta-soft);
+  border-color: rgba(200, 109, 81, 0.42);
+  color: var(--accent-terracotta);
+}
+
+/* Terracotta Limit Banner */
+.wx-limit-banner,
+html:root[data-theme="dark"] .wx-limit-banner {
+  background: var(--accent-terracotta-soft);
+  border-bottom: 1.5px solid rgba(200, 109, 81, 0.38);
+  color: var(--text-primary);
+}
+
+.wx-limit-switch-btn {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+  border: 1.5px solid var(--border-wood);
+  box-shadow: 0 2px 0 var(--shadow-hard);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-limit-switch-btn:hover {
+  background: var(--accent-terracotta-hover);
+  transform: translateY(-1px);
+}
+
+.wx-limit-switch-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+/* Chat Search Bar */
+.chat-search-bar {
+  background: var(--bg-wood-sidebar);
+  border-bottom: 1.5px solid var(--border-soft);
+}
+
+.chat-search-input {
+  border-radius: var(--radius-control);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.chat-search-input:focus {
+  border-color: var(--accent-sage);
+  box-shadow: var(--focus-sage-ring);
+}
+
+.chat-search-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+/* Scrollable Messages Stream */
+.group-messages,
+.wx-desktop .group-messages {
+  background: transparent;
+}
+
+.group-msg {
+  animation: sd-msg-enter 190ms var(--ease-cozy) both;
+}
+
+.group-empty-chat {
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  border: 1.5px dashed var(--border-wood);
+  box-shadow: var(--shadow-card);
+}
+
+.chat-time-divider span,
+html:root[data-theme="dark"] .chat-time-divider span {
+  padding: 3px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-wood-sidebar);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-user-avatar,
+.wx-desktop .chat-user-avatar {
+  background: var(--accent-sage);
+  color: #FFFDF7;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+}
+
+.group-msg-avatar,
+.cue-direct-stage .group-msg-avatar,
+.cue-direct-modal .group-msg-avatar {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+}
+
+.group-msg-name {
+  color: var(--text-secondary);
+  font-weight: 650;
+}
+
+.group-msg-time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.group-status-pill {
+  border-radius: var(--radius-pill);
+  font-weight: 650;
+}
+
+.group-status-pill.sending,
+.group-status-pill.streaming {
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-hover);
+}
+
+html:root[data-theme="dark"] .group-status-pill.sending,
+html:root[data-theme="dark"] .group-status-pill.streaming {
+  color: var(--accent-sage);
+}
+
+.group-status-pill.warn {
+  background: var(--accent-gold-soft);
+  color: var(--border-wood);
+}
+
+html:root[data-theme="dark"] .group-status-pill.warn {
+  color: var(--accent-gold);
+}
+
+.group-status-pill.err {
+  background: var(--accent-terracotta-soft);
+  color: var(--accent-terracotta);
+}
+
+/* Chat Bubbles — 14px radius, 4px bottom-right (user) / bottom-left (AI) */
+.group-bubble,
+.wx-desktop .group-bubble,
+.wx-mobile .group-msg.user .group-bubble,
+.wx-mobile .group-msg.assistant .group-bubble,
+html:root[data-theme="dark"] .group-bubble {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.62;
+  padding: 11px 15px;
+  color: var(--text-primary);
+}
+
+.group-bubble.user,
+.wx-desktop .group-bubble.user,
+.wx-mobile .group-msg.user .group-bubble {
+  background: var(--accent-sage-soft);
+  color: var(--text-primary);
+  border: 1.5px solid rgba(107, 142, 112, 0.48);
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble-tail) var(--radius-bubble);
+  box-shadow: 0 2px 0 rgba(107, 142, 112, 0.16), 0 4px 12px var(--shadow-warm);
+}
+
+html:root[data-theme="dark"] .group-bubble.user,
+html:root[data-theme="dark"] .wx-desktop .group-bubble.user,
+html:root[data-theme="dark"] .wx-mobile .group-msg.user .group-bubble {
+  background: rgba(127, 166, 132, 0.24);
+  color: var(--text-primary);
+  border: 1.5px solid rgba(127, 166, 132, 0.45);
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble-tail) var(--radius-bubble);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge), 0 4px 12px var(--shadow-warm);
+}
+
+.group-bubble.user .md-link,
+.wx-desktop .group-bubble.user .md-link {
+  color: var(--accent-sage-hover);
+}
+
+html:root[data-theme="dark"] .group-bubble.user .md-link {
+  color: var(--accent-sage);
+}
+
+.group-bubble.user .md-inline-code,
+.wx-desktop .group-bubble.user .md-inline-code {
+  background: rgba(60, 35, 20, 0.08);
+  color: var(--text-primary);
+  border: 1px solid rgba(107, 142, 112, 0.28);
+}
+
+html:root[data-theme="dark"] .group-bubble.user .md-inline-code {
+  background: rgba(245, 233, 214, 0.12);
+  color: var(--text-primary);
+}
+
+.group-bubble.user .group-msg-quote-ref,
+html:root[data-theme="dark"] .group-bubble.user .group-msg-quote-ref {
+  border-left: 3px solid var(--accent-sage);
+  background: rgba(107, 142, 112, 0.14);
+  color: var(--text-secondary);
+}
+
+.group-bubble.user .group-msg-targets,
+.wx-desktop .group-bubble.user .group-msg-targets {
+  color: var(--text-secondary);
+}
+
+.group-bubble.user .group-media-thumb-wrap .mini-link-btn {
+  color: var(--accent-sage-hover);
+}
+
+.group-bubble.user .group-media-doc-card,
+html:root[data-theme="dark"] .group-bubble.user .group-media-doc-card {
+  background: var(--bg-surface);
+  border-color: var(--border-soft);
+  color: var(--text-primary);
+}
+
+.group-bubble.user .group-media-doc-name,
+html:root[data-theme="dark"] .group-bubble.user .group-media-doc-name {
+  color: var(--text-primary);
+}
+
+.group-bubble.user .group-media-doc-size,
+.group-bubble.user .group-media-doc-snippet,
+html:root[data-theme="dark"] .group-bubble.user .group-media-doc-size,
+html:root[data-theme="dark"] .group-bubble.user .group-media-doc-snippet {
+  color: var(--text-secondary);
+}
+
+.group-bubble.assistant,
+.wx-desktop .group-bubble.assistant,
+.wx-mobile .group-msg.assistant .group-bubble {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-bubble-tail);
+  box-shadow: var(--shadow-account-card);
+}
+
+html:root[data-theme="dark"] .group-bubble.assistant,
+html:root[data-theme="dark"] .wx-desktop .group-bubble.assistant,
+html:root[data-theme="dark"] .wx-mobile .group-msg.assistant .group-bubble {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1.5px solid var(--border-wood);
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-bubble-tail);
+  box-shadow: var(--shadow-account-card);
+}
+
+.group-bubble.assistant.needs-auth {
+  border-color: var(--accent-gold);
+}
+
+.group-bubble.assistant.has-error {
+  border-color: var(--accent-terracotta);
+}
+
+/* Warm Dark-Brown Eye-Friendly Markdown Code Block (#2E2219 + #F5E9D6) */
+.md-code-block {
+  margin: 10px 0;
+  border-radius: 12px;
+  border: 1.5px solid var(--border-wood);
+  background: #2E2219;
+  color: #F5E9D6;
+  box-shadow: 0 3px 0 var(--shadow-card-ledge);
+  overflow: hidden;
+}
+
+html:root[data-theme="dark"] .md-code-block {
+  background: #1B130E;
+  border-color: var(--border-wood);
+}
+
+.md-code-head {
+  padding: 6px 12px;
+  background: rgba(245, 233, 214, 0.06);
+  border-bottom: 1px solid rgba(245, 233, 214, 0.14);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #C9B296;
+}
+
+.md-copy-code-btn {
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(232, 190, 122, 0.42);
+  background: rgba(232, 190, 122, 0.16);
+  color: #F5E9D6;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background-color var(--dur-fast) var(--ease-cozy), transform var(--dur-fast) var(--ease-cozy);
+}
+
+.md-copy-code-btn:hover {
+  background: rgba(232, 190, 122, 0.30);
+}
+
+.md-pre {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: #F5E9D6;
+}
+
+.md-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  background: var(--bg-wood-sidebar);
+  border: 1px solid var(--border-soft);
+  color: var(--text-primary);
+}
+
+.md-quote {
+  border-left: 3px solid var(--accent-sage);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  border-radius: 0 8px 8px 0;
+}
+
+.md-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-soft);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-table th {
+  background: var(--bg-wood-deep);
+  color: var(--text-primary);
+  font-weight: 700;
+  border-color: var(--border-soft);
+}
+
+.md-table td {
+  border-color: var(--border-ledger);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.md-table tbody tr:hover td {
+  background: var(--bg-row-hover);
+}
+
+.group-error-box {
+  background: var(--accent-terracotta-soft);
+  border: 1.5px solid rgba(200, 109, 81, 0.45);
+  border-radius: var(--radius-account-card);
+  color: var(--text-primary);
+}
+
+/* Desktop Stationery Floating Composer (§16.3) */
+.group-composer,
+.wx-desktop .group-composer,
+.wx-desktop .wx-group-composer,
+.wx-desktop .cue-direct-composer {
+  padding: 10px 20px 16px;
+  background: transparent;
+  border-top: none;
+}
+
+.wx-desktop .group-input-row {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  padding: 8px 10px;
+  gap: 8px;
+  align-items: flex-end;
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-desktop .group-input-row:hover {
+  border-color: var(--border-wood);
+}
+
+.wx-desktop .group-input-row:focus-within,
+html:root[data-theme="dark"] .wx-desktop .group-input-row:focus-within {
+  border-color: var(--accent-sage);
+  box-shadow: var(--focus-sage-ring), var(--shadow-card);
+}
+
+.wx-desktop .group-input-row .composer-input-box,
+.wx-desktop .group-input-row .composer-input-box:hover,
+.wx-desktop .group-input-row .composer-input-box:focus-within,
+html:root[data-theme="dark"] .wx-desktop .group-input-row .composer-input-box:focus-within {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Standalone composer box (mobile / modal) */
+.composer-input-box {
+  border-radius: var(--radius-card);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+  transition:
+    border-color var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.composer-input-box:hover {
+  border-color: var(--border-wood);
+}
+
+.composer-input-box:focus-within,
+html:root[data-theme="dark"] .composer-input-box:focus-within {
+  border-color: var(--accent-sage);
+  background: var(--bg-surface);
+  box-shadow: var(--focus-sage-ring), var(--shadow-card);
+}
+
+.group-chat-input,
+.composer-input-box .group-chat-input {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.group-chat-input::placeholder {
+  color: var(--text-muted);
+}
+
+.direct-attach-btn {
+  border-radius: var(--radius-control);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.direct-attach-btn:hover:not(:disabled) {
+  background: var(--bg-wood-sidebar);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+
+.direct-attach-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+/* Tactile Sage Wood Send Button (§16.3) */
+.group-send-btn,
+.wx-desktop .group-send-btn,
+.wx-mobile .group-send-btn.primary,
+html:root[data-theme="dark"] .wx-desktop .group-send-btn,
+html:root[data-theme="dark"] .wx-mobile .group-send-btn.primary {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--accent-sage);
+  color: #FFFDF7;
+  font-weight: 700;
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.group-send-btn:hover:not(:disabled),
+.wx-desktop .group-send-btn:hover:not(:disabled) {
+  background: var(--accent-sage-hover);
+  border-color: var(--border-wood);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.group-send-btn:active:not(:disabled),
+.wx-desktop .group-send-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.group-send-btn.danger-outline,
+.wx-desktop .group-send-btn.danger-outline {
+  background: var(--accent-terracotta);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+}
+
+.group-send-btn.danger-outline:hover:not(:disabled),
+.wx-desktop .group-send-btn.danger-outline:hover:not(:disabled) {
+  background: var(--accent-terracotta-hover);
+}
+
+.wx-desktop .group-workflow-btn.active,
+.wx-desktop .group-target-chip.active,
+.group-target-chip.active,
+.wx-toolbar-chip.active {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+  color: var(--accent-sage-hover);
+}
+
+html:root[data-theme="dark"] .wx-desktop .group-workflow-btn.active,
+html:root[data-theme="dark"] .wx-desktop .group-target-chip.active,
+html:root[data-theme="dark"] .group-target-chip.active,
+html:root[data-theme="dark"] .wx-toolbar-chip.active {
+  color: var(--accent-sage);
+}
+
+.wx-toolbar-chip {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.wx-toolbar-chip:hover {
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  background: var(--bg-row-hover);
+}
+
+.composer-attach-del {
+  background: var(--accent-terracotta);
+  border-color: var(--bg-surface);
+}
+
+.composer-attach-del:hover {
+  background: var(--accent-terracotta-hover);
+}
+
+/* --------------------------------------------------------------------------
+   §16.4 Settings Page — Wooden Bookmark Tabs, Cream Module Cards,
+   Sage Pill Toggle Switches, Proxy Pool RTT Three-Tier Badges, MCP & Sync
+   -------------------------------------------------------------------------- */
+
+/* Two-Column Desktop Settings Wooden Bookmark Sidebar */
+.settings-nav-col {
+  background: var(--bg-wood-sidebar);
+  border-right: 2px solid var(--border-wood);
+  box-shadow: inset 0 1px 0 var(--wood-highlight);
+  padding: 16px 10px 14px;
+  gap: 5px;
+}
+
+.settings-nav-title {
+  color: var(--text-primary);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.settings-nav-item,
+.settings-nav-col[data-lg-lens-axis] > .settings-nav-item {
+  border-radius: 10px;
+  border: 1.5px solid transparent;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 8px 11px;
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy);
+}
+
+.settings-nav-item:hover:not(:disabled) {
+  background: rgba(215, 186, 144, 0.55);
+  color: var(--text-primary);
+}
+
+html:root[data-theme="dark"] .settings-nav-item:hover:not(:disabled) {
+  background: rgba(59, 43, 30, 0.65);
+}
+
+.settings-nav-item.active,
+.settings-nav-col[data-lg-lens-axis] > .settings-nav-item.active,
+html:root[data-theme="dark"] .settings-nav-item.active,
+html:root[data-theme="dark"] .settings-nav-col[data-lg-lens-axis] > .settings-nav-item.active {
+  background: var(--bg-wood-deep) !important;
+  color: var(--text-primary) !important;
+  border: 1.5px solid var(--border-soft) !important;
+  border-bottom: 2px solid var(--border-wood) !important;
+  box-shadow: 0 2px 0 var(--shadow-card-ledge) !important;
+}
+
+.settings-nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: transparent;
+}
+
+.settings-nav-item.active .settings-nav-dot {
+  background: var(--accent-sage);
+  box-shadow: 0 0 0 1px var(--border-wood);
+}
+
+.settings-nav-footer {
+  border-top: 1.5px solid var(--border-soft);
+}
+
+.settings-nav-link {
+  color: var(--text-secondary);
+  border-radius: var(--radius-control);
+}
+
+.settings-nav-link:hover {
+  background: var(--bg-wood-deep);
+  color: var(--text-primary);
+}
+
+.settings-nav-badge {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-content-col {
+  background: var(--bg-app);
+}
+
+.settings-content-head {
+  color: var(--text-primary);
+  padding-bottom: 10px;
+  border-bottom: 1.5px solid var(--border-soft);
+}
+
+.settings-content-footer {
+  border-top: 1.5px solid var(--border-soft);
+}
+
+/* Horizontal Wooden Bookmark Tab Strips (Settings Mobile / Brain / Sync / Pools) */
+.settings-tabs,
+.sync-tabs,
+.pool-tabs-row {
+  background: var(--bg-wood-sidebar);
+  border: 1.5px solid var(--border-soft);
+  border-radius: 12px;
+  padding: 4px;
+  gap: 5px;
+}
+
+.settings-tab-btn,
+.sync-tab-btn,
+.pool-tab-btn {
+  border-radius: 9px;
+  border: 1.5px solid transparent;
+  border-bottom: 2px solid transparent;
+  background: var(--bg-wood-sidebar);
+  color: var(--text-secondary);
+  font-weight: 650;
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy);
+}
+
+.settings-tab-btn:hover:not(:disabled),
+.sync-tab-btn:hover:not(:disabled),
+.pool-tab-btn:hover:not(:disabled) {
+  background: rgba(215, 186, 144, 0.55);
+  color: var(--text-primary);
+}
+
+html:root[data-theme="dark"] .settings-tab-btn:hover:not(:disabled),
+html:root[data-theme="dark"] .sync-tab-btn:hover:not(:disabled),
+html:root[data-theme="dark"] .pool-tab-btn:hover:not(:disabled) {
+  background: rgba(59, 43, 30, 0.65);
+}
+
+.settings-tab-btn.active,
+.sync-tab-btn.active,
+.pool-tab-btn.active,
+html:root[data-theme="dark"] .settings-tab-btn.active,
+html:root[data-theme="dark"] .sync-tab-btn.active,
+html:root[data-theme="dark"] .pool-tab-btn.active {
+  background: var(--bg-wood-deep);
+  color: var(--text-primary);
+  border-color: var(--border-soft);
+  border-bottom: 2px solid var(--border-wood);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+}
+
+/* Settings Cream Module Cards (14px radius, #FFFDF7, 1.5px #D8C5A8) */
+.setting-field,
+.appearance-section,
+.bridge-settings-card,
+.mcp-section-box,
+.sync-section,
+.relay-proxy-card,
+.notify-sound-panel,
+.wx-pools-head-card,
+.wx-pool-card,
+.im-channel-item,
+.im-channel-editor,
+.diag-result-box,
+.diag-preview-box {
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  box-shadow: var(--shadow-account-card);
+  padding: 12px 14px;
+}
+
+.wx-pool-card:hover {
+  border-color: var(--border-wood);
+  background: var(--bg-row-hover);
+  transform: translateY(-1px);
+}
+
+.setting-row {
+  border-radius: var(--radius-control);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  padding: 9px 12px;
+  transition: border-color var(--dur-fast) var(--ease-cozy), background-color var(--dur-fast) var(--ease-cozy);
+}
+
+.setting-row:hover {
+  border-color: var(--border-wood);
+  background: var(--bg-row-hover);
+}
+
+.appearance-section .setting-row,
+.setting-field .setting-row {
+  background: var(--bg-app);
+}
+
+.appearance-seg {
+  border-radius: var(--radius-control);
+  background: var(--bg-wood-sidebar);
+  border: 1.5px solid var(--border-soft);
+  padding: 3px;
+}
+
+.appearance-seg-btn {
+  border-radius: 7px;
+  color: var(--text-secondary);
+  transition: background-color var(--dur-fast) var(--ease-cozy), color var(--dur-fast) var(--ease-cozy);
+}
+
+.appearance-seg-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1.5px solid var(--border-wood);
+  box-shadow: 0 1.5px 0 var(--shadow-card-ledge);
+}
+
+.preset-chip,
+.notify-preset-btn {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy);
+}
+
+.preset-chip:hover:not(:disabled),
+.notify-preset-btn:hover:not(:disabled) {
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  background: var(--bg-wood-sidebar);
+}
+
+.notify-preset-btn.active {
+  background: var(--accent-sage);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+}
+
+/* Pure-CSS Stardew Pill Toggle Switches (#6B8E70 on / #D8C5A8 off / #FFFDF7 thumb) */
+input[type="checkbox"].setting-checkbox,
+.sync-relay-toggle input[type="checkbox"],
+.relay-proxy-title-row input[type="checkbox"],
+.pool-bypass-tun-row input[type="checkbox"],
+.skill-toggle-label input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex: 0 0 38px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  background: #D8C5A8;
+  border: 1.5px solid var(--border-wood);
+  cursor: pointer;
+  vertical-align: middle;
+  transition:
+    background-color 180ms var(--ease-cozy),
+    border-color 180ms var(--ease-cozy),
+    box-shadow 180ms var(--ease-cozy);
+}
+
+html:root[data-theme="dark"] input[type="checkbox"].setting-checkbox,
+html:root[data-theme="dark"] .sync-relay-toggle input[type="checkbox"],
+html:root[data-theme="dark"] .relay-proxy-title-row input[type="checkbox"],
+html:root[data-theme="dark"] .pool-bypass-tun-row input[type="checkbox"],
+html:root[data-theme="dark"] .skill-toggle-label input[type="checkbox"] {
+  background: #4A3728;
+}
+
+input[type="checkbox"].setting-checkbox::after,
+.sync-relay-toggle input[type="checkbox"]::after,
+.relay-proxy-title-row input[type="checkbox"]::after,
+.pool-bypass-tun-row input[type="checkbox"]::after,
+.skill-toggle-label input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: var(--radius-pill);
+  background: #FFFDF7;
+  box-shadow: 0 1px 3px rgba(60, 35, 20, 0.28);
+  transition: transform 180ms var(--ease-cozy);
+}
+
+input[type="checkbox"].setting-checkbox:checked,
+.sync-relay-toggle input[type="checkbox"]:checked,
+.relay-proxy-title-row input[type="checkbox"]:checked,
+.pool-bypass-tun-row input[type="checkbox"]:checked,
+.skill-toggle-label input[type="checkbox"]:checked {
+  background: var(--accent-sage);
+  border-color: var(--border-wood);
+}
+
+input[type="checkbox"].setting-checkbox:checked::after,
+.sync-relay-toggle input[type="checkbox"]:checked::after,
+.relay-proxy-title-row input[type="checkbox"]:checked::after,
+.pool-bypass-tun-row input[type="checkbox"]:checked::after,
+.skill-toggle-label input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+}
+
+input[type="checkbox"].setting-checkbox:focus-visible,
+.sync-relay-toggle input[type="checkbox"]:focus-visible,
+.relay-proxy-title-row input[type="checkbox"]:focus-visible,
+.pool-bypass-tun-row input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-sage-ring);
+}
+
+input[type="checkbox"].setting-checkbox:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Inputs & Selects across Settings / Modals (10px radius, #FFFDF7, Sage Focus Halo) */
+.modal-input,
+input.modal-input,
+select.modal-input,
+textarea.modal-input,
+.setting-select,
+.note-content-textarea,
+input[type="text"]:not(.wx-search-input):not(.matrix-search-input):not(.dispatch-search-input):not(.dispatch-input),
+input[type="number"],
+input[type="search"]:not(.wx-search-input) {
+  border-radius: var(--radius-control);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  transition:
+    border-color var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy),
+    background-color var(--dur-fast) var(--ease-cozy);
+}
+
+input[type="number"],
+.notify-volume-pct,
+.sync-meta-val,
+.wx-pool-meta,
+.pool-test-item,
+.mcp-test-ok,
+.mcp-test-err {
+  font-variant-numeric: tabular-nums;
+}
+
+.modal-input:focus,
+input.modal-input:focus,
+select.modal-input:focus,
+textarea.modal-input:focus,
+.setting-select:focus,
+.note-content-textarea:focus,
+input[type="text"]:not(.wx-search-input):not(.matrix-search-input):not(.dispatch-search-input):not(.dispatch-input):focus,
+input[type="number"]:focus,
+input[type="search"]:not(.wx-search-input):focus {
+  border-color: var(--accent-sage);
+  background: var(--bg-surface);
+  box-shadow: var(--focus-sage-ring);
+  outline: none;
+}
+
+html:root[data-theme="dark"] .modal-input,
+html:root[data-theme="dark"] .setting-select,
+html:root[data-theme="dark"] .note-content-textarea {
+  background: var(--bg-app);
+  border-color: var(--border-soft);
+  color: var(--text-primary);
+}
+
+html:root[data-theme="dark"] .modal-input:focus,
+html:root[data-theme="dark"] .setting-select:focus {
+  border-color: var(--accent-sage);
+  background: var(--bg-surface);
+}
+
+/* Proxy Pool RTT Three-Tier Color Badges (§16.4: #6B8E70 / #E8BE7A (#3C2314) / #C86D51) */
+.pool-sub-list {
+  border-radius: var(--radius-control);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+}
+
+.pool-sub-item:hover,
+.pool-sub-item.checked {
+  background: var(--bg-row-hover);
+}
+
+.pool-proto-tag {
+  background: var(--accent-mist-blue-soft);
+  color: #44657C;
+  border: 1px solid rgba(123, 157, 181, 0.35);
+}
+
+html:root[data-theme="dark"] .pool-proto-tag {
+  color: var(--accent-mist-blue);
+}
+
+.pool-sub-latency {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(122, 78, 45, 0.25);
+}
+
+.pool-sub-latency.fast,
+html:root[data-theme="dark"] .pool-sub-latency.fast {
+  background: #6B8E70;
+  color: #FFFDF7;
+  border-color: var(--border-wood);
+}
+
+.pool-sub-latency.medium,
+html:root[data-theme="dark"] .pool-sub-latency.medium {
+  background: #E8BE7A;
+  color: #3C2314;
+  border-color: var(--border-wood);
+}
+
+.pool-sub-latency.slow,
+.pool-sub-latency.err,
+html:root[data-theme="dark"] .pool-sub-latency.slow,
+html:root[data-theme="dark"] .pool-sub-latency.err {
+  background: #C86D51;
+  color: #FFFDF7;
+  border-color: var(--border-wood);
+}
+
+.pool-sub-latency.pending {
+  background: var(--bg-wood-sidebar);
+  color: var(--text-secondary);
+}
+
+.proxy-test-box.ok,
+.sync-summary-box,
+.cu-perm-pill.ok,
+html:root[data-theme="dark"] .proxy-test-box.ok,
+html:root[data-theme="dark"] .sync-summary-box {
+  background: var(--accent-sage-soft);
+  border: 1.5px solid rgba(107, 142, 112, 0.45);
+  color: var(--accent-sage-hover);
+  border-radius: var(--radius-control);
+}
+
+html:root[data-theme="dark"] .proxy-test-box.ok,
+html:root[data-theme="dark"] .sync-summary-box,
+html:root[data-theme="dark"] .cu-perm-pill.ok {
+  color: var(--accent-sage);
+}
+
+.proxy-test-box.err,
+.update-error-box,
+html:root[data-theme="dark"] .proxy-test-box.err,
+html:root[data-theme="dark"] .update-error-box {
+  background: var(--accent-terracotta-soft);
+  border: 1.5px solid rgba(200, 109, 81, 0.45);
+  color: var(--accent-terracotta);
+  border-radius: var(--radius-control);
+}
+
+.sync-privacy-note,
+html:root[data-theme="dark"] .sync-privacy-note {
+  background: var(--accent-mist-blue-soft);
+  border: 1.5px solid rgba(123, 157, 181, 0.40);
+  color: var(--text-primary);
+  border-radius: var(--radius-control);
+}
+
+.sync-account-pick-tag,
+html:root[data-theme="dark"] .sync-account-pick-tag {
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+  border: 1px solid var(--border-soft);
+}
+
+.sync-account-pick-auth.ok,
+.mcp-test-ok,
+html:root[data-theme="dark"] .sync-account-pick-auth.ok {
+  color: var(--accent-sage-hover);
+}
+
+html:root[data-theme="dark"] .sync-account-pick-auth.ok,
+html:root[data-theme="dark"] .mcp-test-ok {
+  color: var(--accent-sage);
+}
+
+.cu-perm-pill.warn {
+  background: var(--accent-gold-soft);
+  border-color: var(--accent-gold);
+  color: var(--border-wood);
+}
+
+html:root[data-theme="dark"] .cu-perm-pill.warn {
+  color: var(--accent-gold);
+}
+
+.ext-cap-badge {
+  background: var(--accent-mist-blue-soft);
+  color: #44657C;
+}
+
+.ext-cap-badge.cu {
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-hover);
+}
+
+/* --------------------------------------------------------------------------
+   §16.6 Modals, Popovers, Menus, Approval Cards & Wooden-Slip Toasts
+   -------------------------------------------------------------------------- */
+@keyframes sd-modal-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sd-toast-slide {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* Warm Brown Scrim Overlay (rgba(60, 35, 20, 0.35), replaces cold black/slate) */
+.inline-modal,
+.wx-desktop > .inline-modal,
+html:root[data-theme="dark"] .inline-modal,
+html:root[data-theme="dark"] .wx-desktop > .inline-modal {
+  background: var(--bg-overlay);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+/* Wooden-Framed Cream Modals, Menus & Popovers (14px radius, 2px #7A4E2D) */
+html .modal-card,
+html .wx-desktop > .inline-modal .modal-card,
+html .wx-plus-menu,
+html .wx-desktop .wx-plus-menu,
+html .cmd-palette,
+html .wx-target-popover,
+html .direct-topics-popover,
+html .group-mention-menu,
+html .slash-menu,
+html:root[data-theme="dark"] .modal-card,
+html:root[data-theme="dark"] .wx-desktop > .inline-modal .modal-card,
+html:root[data-theme="dark"] .wx-plus-menu,
+html:root[data-theme="dark"] .wx-target-popover,
+html:root[data-theme="dark"] .direct-topics-popover,
+html:root[data-theme="dark"] .group-mention-menu,
+html:root[data-theme="dark"] .slash-menu {
+  border-radius: var(--radius-panel) !important;
+  border: 2px solid var(--border-wood) !important;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-floating) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.inline-modal .modal-card {
+  animation: sd-modal-pop 200ms var(--ease-cozy) both;
+}
+
+.wx-plus-item,
+.cmd-palette-item,
+.direct-topic-item {
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  transition: background-color var(--dur-fast) var(--ease-cozy), border-color var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-plus-item:hover,
+.cmd-palette-item:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-soft);
+}
+
+.cmd-palette-tag {
+  background: var(--bg-wood-sidebar);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-soft);
+}
+
+.modal-close-x {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+  transition: background-color var(--dur-fast) var(--ease-cozy), color var(--dur-fast) var(--ease-cozy);
+}
+
+.modal-close-x:hover {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+}
+
+/* Tactile Modal Buttons (Confirm Sage #6B8E70 / Danger Terracotta #C86D51 / Cancel Wood #E8D4B4) */
+.modal-card .btn:not(.primary):not(.danger):not(.danger-outline),
+.modal-footer .btn:not(.primary):not(.danger):not(.danger-outline),
+.settings-content-footer .btn:not(.primary):not(.danger):not(.danger-outline) {
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+  font-weight: 650;
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.modal-card .btn:not(.primary):not(.danger):not(.danger-outline):hover:not(:disabled),
+.modal-footer .btn:not(.primary):not(.danger):not(.danger-outline):hover:not(:disabled),
+.settings-content-footer .btn:not(.primary):not(.danger):not(.danger-outline):hover:not(:disabled) {
+  background: var(--bg-wood-deep);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.modal-card .btn:active:not(:disabled),
+.modal-footer .btn:active:not(:disabled),
+.settings-content-footer .btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.btn.danger,
+.btn.danger-outline,
+html:root[data-theme="dark"] .btn.danger,
+html:root[data-theme="dark"] .btn.danger-outline {
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+  font-weight: 650;
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.btn.danger:hover:not(:disabled),
+.btn.danger-outline:hover:not(:disabled) {
+  background: var(--accent-terracotta-hover);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.btn.danger:active:not(:disabled),
+.btn.danger-outline:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+/* Approval Card & Desktop Control Floating Emergency Stop Bar */
+.direct-approval-card,
+html:root[data-theme="dark"] .direct-approval-card {
+  border-radius: var(--radius-panel);
+  background: var(--accent-gold-soft);
+  border: 2px solid var(--border-wood);
+  box-shadow: var(--shadow-card);
+  color: var(--text-primary);
+}
+
+.direct-approval-title {
+  color: var(--text-primary);
+  font-weight: 750;
+}
+
+.desktop-control-bar {
+  border-radius: var(--radius-panel);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  border-left: 4px solid var(--accent-terracotta);
+  box-shadow: var(--shadow-floating);
+  color: var(--text-primary);
+}
+
+.desktop-control-dot {
+  border-radius: 2px;
+  background: var(--accent-terracotta);
+}
+
+.desktop-control-stop-btn {
+  background: var(--accent-terracotta);
+  border: 2px solid var(--border-wood);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button);
+}
+
+.desktop-control-stop-btn:hover {
+  background: var(--accent-terracotta-hover);
+}
+
+.desktop-control-stop-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+/* Wooden-Slip Toasts (Top-Right Stacked, 10px radius, 4px left status stripe — §16.6) */
+.wx-desktop > .wx-top-toast,
+.wx-mobile > .wx-top-toast,
+html:root[data-theme="dark"] .desktop-shell.wx-desktop > .wx-top-toast,
+html:root[data-theme="dark"] .wx-mobile > .wx-top-toast {
+  position: fixed;
+  top: 68px;
+  right: 20px;
+  left: auto;
+  transform: none;
+  height: auto;
+  min-height: 36px;
+  max-width: min(380px, calc(100vw - 40px));
+  padding: 8px 12px 8px 14px;
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  border-left: 4px solid var(--accent-sage);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  animation: sd-toast-slide 180ms var(--ease-cozy) both;
+}
+
+.wx-desktop > .wx-top-toast.is-info,
+.wx-mobile > .wx-top-toast.is-info,
+html:root[data-theme="dark"] .desktop-shell.wx-desktop > .wx-top-toast.is-info {
+  border-left-color: var(--accent-gold);
+}
+
+.wx-desktop > .wx-top-toast.is-success,
+.wx-mobile > .wx-top-toast.is-success {
+  border-left-color: var(--accent-sage);
+}
+
+.wx-desktop > .wx-top-toast.is-error,
+.wx-mobile > .wx-top-toast.is-error,
+html:root[data-theme="dark"] .desktop-shell.wx-desktop > .wx-top-toast.is-error {
+  border-color: var(--border-wood);
+  border-left-color: var(--accent-terracotta);
+}
+
+.wx-top-toast-dot {
+  border-radius: 2px;
+  background: var(--accent-gold);
+}
+
+.wx-top-toast.is-success .wx-top-toast-dot {
+  background: var(--accent-sage);
+}
+
+.wx-top-toast.is-error .wx-top-toast-dot {
+  background: var(--accent-terracotta);
+}
+
+.wx-top-toast-close {
+  color: var(--text-secondary);
+}
+
+.wx-top-toast-close:hover {
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+}
+
+.download-toast,
+.wx-desktop > .download-toast,
+html:root[data-theme="dark"] .download-toast,
+html:root[data-theme="dark"] .wx-desktop > .download-toast {
+  position: fixed;
+  top: 116px;
+  right: 20px;
+  left: auto;
+  bottom: auto;
+  width: min(340px, calc(100vw - 40px));
+  max-width: min(340px, calc(100vw - 40px));
+  margin: 0;
+  padding: 9px 12px 9px 14px;
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  border-left: 4px solid var(--accent-gold);
+  box-shadow: var(--shadow-floating);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  animation: sd-toast-slide 180ms var(--ease-cozy) both;
+}
+
+.download-toast.success,
+html:root[data-theme="dark"] .download-toast.success {
+  background: var(--bg-surface);
+  border-color: var(--border-wood);
+  border-left: 4px solid var(--accent-sage);
+  color: var(--text-primary);
+}
+
+.download-toast.error,
+html:root[data-theme="dark"] .download-toast.error {
+  background: var(--bg-surface);
+  border-color: var(--border-wood);
+  border-left: 4px solid var(--accent-terracotta);
+  color: var(--text-primary);
+}
+
+.download-toast-action,
+html:root[data-theme="dark"] .download-toast-action {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+}
+
+.download-toast-action:hover {
+  background: var(--bg-wood-deep);
+}
+
+/* ==========================================================================
+   Dispatch #25 — Sidebar / Rail Button Cozy Wood Tactile Kit (BRIEF25)
+   Left dock nav, footer util trio+, domain switch, pager & middle-column chips
+   ========================================================================== */
+
+.wx-desktop .lg-dock-rail .lg-dock-domain-switch {
+  width: 46px;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  box-shadow: var(--shadow-button);
+}
+
+.wx-desktop .lg-dock-rail .lg-dock-domain-btn {
+  height: 22px;
+  border-radius: 6px;
+  border: 1.5px solid transparent;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-desktop .lg-dock-rail .lg-dock-domain-btn:hover {
+  background: var(--accent-gold-soft);
+  color: var(--text-primary);
+}
+
+.wx-desktop .lg-dock-rail .lg-dock-domain-btn.active,
+html:root[data-theme="dark"] .wx-desktop .lg-dock-rail .lg-dock-domain-btn.active {
+  background: var(--accent-sage);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+  box-shadow: 0 1px 0 var(--shadow-hard);
+}
+
+.wx-desktop .lg-dock-rail .wx-rail-dock-toggle {
+  width: 46px;
+  height: 24px;
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-desktop .lg-dock-rail .wx-rail-dock-toggle:hover {
+  background: var(--accent-gold-soft);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.wx-desktop .lg-dock-rail .wx-rail-dock-toggle:active,
+.wx-desktop .lg-dock-rail .lg-dock-domain-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.wx-desktop .lg-dock-rail .lg-dock-pager-btn {
+  border-radius: var(--radius-control);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-deep);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color var(--dur-fast) var(--ease-cozy),
+    border-color var(--dur-fast) var(--ease-cozy),
+    color var(--dur-fast) var(--ease-cozy),
+    transform var(--dur-fast) var(--ease-cozy),
+    box-shadow var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-desktop .lg-dock-rail .lg-dock-pager-btn:hover {
+  background: var(--accent-gold-soft);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.wx-desktop .lg-dock-rail .lg-dock-pager-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+[data-lg-lens-axis] > .wx-rail-btn,
+[data-lg-lens-axis] > .wx-rail-util-btn {
+  background: var(--bg-wood-deep) !important;
+  border: 2px solid var(--border-wood) !important;
+  box-shadow: var(--shadow-button) !important;
+}
+
+[data-lg-lens-axis] > .wx-rail-btn.active,
+[data-lg-lens-axis] > .wx-rail-util-btn.active,
+html:root[data-theme="dark"] [data-lg-lens-axis] > .wx-rail-btn.active,
+html:root[data-theme="dark"] [data-lg-lens-axis] > .wx-rail-util-btn.active {
+  background: var(--accent-sage) !important;
+  border: 2px solid var(--border-wood) !important;
+  color: #FFFDF7 !important;
+  box-shadow: var(--shadow-button) !important;
+}
+
+.wx-desktop .wx-rail .wx-rail-icon svg,
+.wx-desktop .wx-rail .wx-rail-util-btn > svg,
+.service-rail .rail-btn svg {
+  flex-shrink: 0;
+  color: inherit;
+  shape-rendering: geometricPrecision;
+  filter:
+    drop-shadow(0.4px 0 0 var(--border-wood))
+    drop-shadow(-0.4px 0 0 var(--border-wood))
+    drop-shadow(0 0.4px 0 var(--border-wood))
+    drop-shadow(0 -0.4px 0 var(--border-wood));
+  transition: color var(--dur-fast) var(--ease-cozy), filter var(--dur-fast) var(--ease-cozy);
+}
+
+.wx-desktop .wx-rail .wx-rail-btn.active .wx-rail-icon svg,
+.wx-desktop .wx-rail .wx-rail-util-btn.active .wx-rail-icon svg,
+.wx-desktop .wx-rail .wx-rail-util-btn.active > svg,
+html:root[data-theme="dark"] .wx-desktop .wx-rail .wx-rail-btn.active .wx-rail-icon svg,
+html:root[data-theme="dark"] .wx-desktop .wx-rail .wx-rail-util-btn.active > svg {
+  color: #FFFDF7;
+  filter:
+    drop-shadow(0.4px 0 0 rgba(60, 35, 20, 0.55))
+    drop-shadow(-0.4px 0 0 rgba(60, 35, 20, 0.55))
+    drop-shadow(0 0.4px 0 rgba(60, 35, 20, 0.55))
+    drop-shadow(0 -0.4px 0 rgba(60, 35, 20, 0.55));
+}
+
+.wx-desktop .wx-rail .lg-dock-provider-logo,
+.wx-desktop .wx-rail .rail-logo-img,
+.service-rail .rail-logo-img {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.wx-desktop .wx-rail .wx-rail-btn .lg-dock-app-tile.ext-api,
+.wx-desktop .wx-rail .wx-rail-btn .lg-dock-app-tile.ai-prov {
+  border: 1.5px solid var(--border-wood);
+  box-shadow: inset 0 1px 0 var(--wood-highlight);
+}
+
+.wx-desktop .wx-rail .wx-rail-btn.active .lg-dock-app-tile.ext-api,
+.wx-desktop .wx-rail .wx-rail-btn.active .lg-dock-app-tile.ai-prov {
+  border-color: rgba(255, 253, 247, 0.72);
+  background: rgba(255, 253, 247, 0.14);
+  color: #FFFDF7;
+}
+
+.wx-desktop .wx-rail .wx-rail-btn.active .lg-dock-app-tile strong {
+  color: #FFFDF7 !important;
+}
+
+.wx-desktop .wx-middle-col .wx-plus-btn svg,
+.wx-desktop .wx-middle-col .wx-sort-toggle-btn svg,
+.wx-chat-filter-config-btn svg {
+  color: inherit;
+  filter:
+    drop-shadow(0.35px 0 0 var(--border-wood))
+    drop-shadow(-0.35px 0 0 var(--border-wood))
+    drop-shadow(0 0.35px 0 var(--border-wood))
+    drop-shadow(0 -0.35px 0 var(--border-wood));
+}
+
+.wx-chat-filter-pill:hover,
+.wx-chat-filter-config-btn:hover {
+  background: var(--accent-gold-soft);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.wx-desktop .wx-middle-col .wx-plus-btn.active svg,
+.wx-desktop .wx-middle-col .wx-sort-toggle-btn.active svg,
+.wx-chat-filter-pill.active svg,
+.wx-chat-filter-pill[aria-pressed="true"] svg {
+  color: #FFFDF7;
+}
+
+.wx-seam-toggle-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .group-msg,
+  .inline-modal .modal-card,
+  .wx-desktop > .wx-top-toast,
+  .wx-mobile > .wx-top-toast,
+  .download-toast,
+  .wx-desktop > .download-toast {
+    animation: none !important;
+  }
+
+  .lg-topbar-chip,
+  .glass-cmd-pill,
+  .glass-account-pill,
+  .glass-icon-pill,
+  .group-send-btn,
+  .direct-attach-btn,
+  .modal-card .btn,
+  .wx-desktop .wx-rail .wx-rail-btn,
+  .wx-desktop .wx-rail .wx-rail-util-btn,
+  .wx-chat-filter-pill,
+  .wx-chat-filter-config-btn,
+  .wx-plus-btn,
+  .wx-sort-toggle-btn,
+  input[type="checkbox"].setting-checkbox,
+  input[type="checkbox"].setting-checkbox::after {
+    transition: none !important;
+  }
+}
+

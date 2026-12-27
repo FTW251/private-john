@@ -2134,3 +2134,538 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ==========================================================================
+   Stardew Valley UI — §16.7 Dispatch Ledger (Warm Wood Hand-Journal Table)
+   ========================================================================== */
+html .dispatch-wrap {
+  --dp-glass-bg: var(--bg-surface, #FFFDF7);
+  --dp-glass-soft: var(--bg-surface, #FFFDF7);
+  --dp-card-bg: var(--bg-surface, #FFFDF7);
+  --dp-input-bg: var(--bg-surface, #FFFDF7);
+  --dp-shadow-panel: var(--shadow-card, 0 3px 0 rgba(60, 35, 20, 0.08), 0 6px 16px rgba(60, 35, 20, 0.14));
+  --dp-shadow-card: 0 2px 0 var(--shadow-card-ledge, rgba(60, 35, 20, 0.08));
+  --dp-shadow-card-hover: var(--shadow-card, 0 3px 0 rgba(60, 35, 20, 0.08), 0 6px 16px rgba(60, 35, 20, 0.14));
+  --dp-ok-bg: var(--accent-sage-soft, #E3EDE4);
+  --dp-ok-border: rgba(107, 142, 112, 0.42);
+  --dp-ok-text: var(--accent-sage-hover, #56775B);
+  --dp-warn-bg: var(--accent-gold-soft, #F9EED7);
+  --dp-warn-border: rgba(232, 190, 122, 0.65);
+  --dp-warn-text: var(--border-wood, #7A4E2D);
+  --dp-blocked-bg: var(--accent-terracotta-soft, #F8E5DF);
+  --dp-blocked-border: rgba(200, 109, 81, 0.45);
+  --dp-blocked-text: var(--accent-terracotta, #C86D51);
+  --dp-info-bg: var(--accent-mist-blue-soft, #E7EFF4);
+  --dp-info-border: rgba(123, 157, 181, 0.42);
+  --dp-info-text: #44657C;
+
+  background-color: var(--bg-app, #F6EFE2);
+  background-image: radial-gradient(var(--paper-dot, rgba(122, 78, 45, 0.032)) 1px, transparent 1px);
+  background-size: 16px 16px;
+  color: var(--text-primary, #3C2314);
+  font-family: var(--font-sans);
+}
+
+html:root[data-theme="dark"] .dispatch-wrap {
+  --dp-glass-bg: var(--bg-surface, #2E2219);
+  --dp-glass-soft: var(--bg-surface, #2E2219);
+  --dp-card-bg: var(--bg-surface, #2E2219);
+  --dp-input-bg: var(--bg-app, #221912);
+  --dp-ok-text: var(--accent-sage, #7FA684);
+  --dp-warn-text: var(--accent-gold, #E8BE7A);
+  --dp-blocked-text: var(--accent-terracotta, #D98265);
+  --dp-info-text: var(--accent-mist-blue, #8FB2C9);
+
+  background-color: var(--bg-app, #221912);
+  background-image: radial-gradient(var(--paper-dot, rgba(245, 233, 214, 0.025)) 1px, transparent 1px);
+}
+
+/* Hand-Ledger Outer Containers (14px radius, #FFFDF7, 1.5px #D8C5A8, warm shadow) */
+.dispatch-wrap .dispatch-header,
+.dispatch-wrap .dispatch-filter-bar,
+.dispatch-wrap .dispatch-rules-panel,
+.dispatch-wrap .dispatch-lane,
+.dispatch-wrap .dispatch-form-card,
+.dispatch-wrap .dispatch-empty-board {
+  border-radius: var(--radius-panel, 14px);
+  background: var(--bg-surface, #FFFDF7);
+  border: 1.5px solid var(--border-soft, #D8C5A8);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.dispatch-wrap .dispatch-page-title {
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+.dispatch-wrap .dispatch-version-pill {
+  background: var(--bg-wood-sidebar);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dispatch-wrap .dispatch-stat-pill {
+  border-radius: var(--radius-control, 10px);
+  background: var(--bg-wood-sidebar);
+  border: 1.5px solid var(--border-wood);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+}
+
+.dispatch-wrap .dispatch-stat-num,
+.dispatch-wrap .dispatch-limit-val,
+.dispatch-wrap .dispatch-lane-count,
+.dispatch-wrap .dispatch-card-time,
+.dispatch-wrap .dispatch-card-meta,
+.dispatch-wrap .dispatch-history-time,
+.dispatch-wrap .dispatch-load-pill,
+.dispatch-wrap .dispatch-mini-stat,
+.dispatch-topbar-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.dispatch-wrap .dispatch-stat-pill.is-active .dispatch-stat-num {
+  color: var(--border-wood);
+}
+
+html:root[data-theme="dark"] .dispatch-wrap .dispatch-stat-pill.is-active .dispatch-stat-num {
+  color: var(--accent-gold);
+}
+
+.dispatch-wrap .dispatch-stat-pill.is-done .dispatch-stat-num {
+  color: var(--accent-sage-hover);
+}
+
+html:root[data-theme="dark"] .dispatch-wrap .dispatch-stat-pill.is-done .dispatch-stat-num {
+  color: var(--accent-sage);
+}
+
+.dispatch-wrap .dispatch-stat-pill.is-blocked .dispatch-stat-num {
+  color: var(--accent-terracotta);
+}
+
+.dispatch-wrap .dispatch-limit-stepper {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-app);
+}
+
+.dispatch-wrap .dispatch-step-btn {
+  border: 1.5px solid var(--border-wood);
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+  transition: background-color 140ms var(--ease-cozy), transform 140ms var(--ease-cozy);
+}
+
+.dispatch-wrap .dispatch-step-btn:hover:not(:disabled) {
+  background: var(--bg-wood-deep);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+}
+
+.dispatch-wrap .dispatch-step-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+/* Warm Wood Table / Column / Form Headers (#D7BA90 light / #1B130E dark — §16.7) */
+.dispatch-wrap .dispatch-lane-head,
+.dispatch-wrap .dispatch-form-head {
+  background: var(--bg-wood-deep, #D7BA90);
+  color: var(--text-primary, #3C2314);
+  border-bottom: 1.5px solid var(--border-wood, #7A4E2D);
+}
+
+html:root[data-theme="dark"] .dispatch-wrap .dispatch-lane-head,
+html:root[data-theme="dark"] .dispatch-wrap .dispatch-form-head {
+  background: #1B130E;
+  color: #F5E9D6;
+  border-bottom-color: var(--border-wood, #8C6239);
+}
+
+.dispatch-wrap .dispatch-lane-title,
+.dispatch-wrap .dispatch-form-title {
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+.dispatch-wrap .dispatch-lane-count {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-wood);
+  color: var(--text-primary);
+}
+
+.dispatch-wrap .dispatch-lane-dot {
+  border-radius: 2px;
+  border: 1px solid var(--border-wood);
+}
+
+.dispatch-wrap .dispatch-lane-dot.is-todo { background: var(--text-muted); }
+.dispatch-wrap .dispatch-lane-dot.is-active { background: var(--accent-gold); }
+.dispatch-wrap .dispatch-lane-dot.is-blocked { background: var(--accent-terracotta); }
+.dispatch-wrap .dispatch-lane-dot.is-done { background: var(--accent-sage); }
+
+/* Hand-Ledger Rows & Soft Horizontal Dividers (#E6D7BF, Hover #FBF5E9 / 140ms) */
+.dispatch-wrap .dispatch-col-cards {
+  padding: 6px 10px 10px;
+  gap: 0;
+}
+
+.dispatch-wrap .dispatch-card {
+  border-radius: 10px;
+  border: 1px solid transparent;
+  border-bottom: 1px solid var(--border-ledger, #E6D7BF);
+  background: var(--bg-surface);
+  box-shadow: none;
+  padding: 12px 11px;
+  transition:
+    background-color 140ms var(--ease-cozy),
+    border-color 140ms var(--ease-cozy),
+    box-shadow 140ms var(--ease-cozy);
+}
+
+.dispatch-wrap .dispatch-card:last-child {
+  border-bottom-color: transparent;
+}
+
+.dispatch-wrap .dispatch-card:hover {
+  background: var(--bg-row-hover, #FBF5E9);
+  border-color: var(--border-soft);
+  box-shadow: 0 2px 8px var(--shadow-warm);
+}
+
+.dispatch-wrap .dispatch-card.status-failed {
+  border-left: 3px solid var(--accent-terracotta);
+}
+
+.dispatch-wrap .dispatch-lane.is-drop-over {
+  border-color: var(--accent-sage);
+  background: var(--accent-sage-soft);
+  box-shadow: inset 0 0 0 2px var(--accent-sage);
+}
+
+.dispatch-wrap .dispatch-lane-empty {
+  border-radius: var(--radius-control, 10px);
+  border: 1.5px dashed var(--border-soft);
+  background: var(--bg-app);
+  color: var(--text-muted);
+}
+
+/* Status Capsule Tags (§16.7 Exact Palette & High Contrast) */
+.dispatch-wrap .dispatch-status-badge {
+  border-radius: var(--radius-pill, 999px);
+  padding: 2px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.dispatch-wrap .dispatch-status-badge.is-todo {
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+  border: 1px solid var(--border-soft);
+}
+
+.dispatch-wrap .dispatch-status-badge.is-doing,
+.dispatch-wrap .dispatch-status-badge.is-sent {
+  background: #E8BE7A;
+  color: #3C2314;
+  border: 1px solid rgba(122, 78, 45, 0.36);
+}
+
+.dispatch-wrap .dispatch-status-badge.is-done {
+  background: #6B8E70;
+  color: #FFFDF7;
+  border: 1px solid var(--border-wood);
+}
+
+.dispatch-wrap .dispatch-status-badge.is-blocked,
+.dispatch-wrap .dispatch-status-badge.is-failed {
+  background: #C86D51;
+  color: #FFFDF7;
+  border: 1px solid var(--border-wood);
+}
+
+/* Priority & Presence Dots (Stardew Palette) */
+.dispatch-wrap .dispatch-priority-dot {
+  border-radius: 2px;
+}
+
+.dispatch-wrap .dispatch-priority-dot.is-high {
+  background: var(--accent-terracotta);
+  box-shadow: 0 0 0 2px var(--accent-terracotta-soft);
+}
+
+.dispatch-wrap .dispatch-priority-dot.is-normal {
+  background: var(--accent-sage);
+}
+
+.dispatch-wrap .dispatch-priority-dot.is-low {
+  background: var(--text-muted);
+}
+
+.dispatch-wrap .dispatch-presence-dot {
+  border-radius: 2px;
+  border-color: var(--bg-surface);
+}
+
+.dispatch-wrap .dispatch-presence-dot.is-online { background: var(--accent-sage); }
+.dispatch-wrap .dispatch-presence-dot.is-low { background: var(--accent-gold); }
+.dispatch-wrap .dispatch-presence-dot.is-limited,
+.dispatch-wrap .dispatch-presence-dot.is-offline { background: var(--accent-terracotta); }
+.dispatch-wrap .dispatch-presence-dot.is-unknown { background: var(--text-muted); }
+.dispatch-wrap .dispatch-presence-dot.is-external { background: #8E7A9E; }
+
+.dispatch-wrap .dispatch-avatar {
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-wood);
+}
+
+.dispatch-wrap .dispatch-avatar.is-account {
+  background: linear-gradient(135deg, var(--accent-sage), var(--accent-mist-blue));
+}
+
+.dispatch-wrap .dispatch-avatar.is-ext {
+  background: linear-gradient(135deg, #8E7A9E, var(--accent-terracotta));
+}
+
+.dispatch-wrap .dispatch-card-assignee,
+.dispatch-wrap .dispatch-card-note,
+.dispatch-wrap .dispatch-history-box {
+  border-radius: var(--radius-control, 10px);
+  background: var(--bg-app);
+  border: 1px solid var(--border-ledger);
+}
+
+.dispatch-wrap .dispatch-history-item {
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--border-ledger);
+}
+
+.dispatch-wrap .dispatch-history-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.dispatch-wrap .dispatch-fp-pill {
+  font-family: var(--font-mono);
+  background: var(--bg-wood-sidebar);
+  color: var(--text-secondary);
+}
+
+/* Overflow Card Menu (Wooden Frame — §16.6/16.7 Consistency) */
+.dispatch-wrap .dispatch-card-menu {
+  border-radius: 12px;
+  border: 2px solid var(--border-wood);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.dispatch-wrap .dispatch-card-menu-item {
+  color: var(--text-primary);
+  transition: background-color 140ms var(--ease-cozy);
+}
+
+.dispatch-wrap .dispatch-card-menu-item:hover:not(:disabled) {
+  background: var(--bg-row-hover);
+}
+
+.dispatch-wrap .dispatch-card-menu-item.is-danger {
+  color: var(--accent-terracotta);
+}
+
+/* Search, Select, Inputs & Textareas */
+.dispatch-wrap input[type="text"].dispatch-search-input,
+.dispatch-wrap .dispatch-select,
+.dispatch-wrap input[type="text"].dispatch-input,
+.dispatch-wrap textarea.dispatch-textarea {
+  border-radius: var(--radius-control, 10px);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+html:root[data-theme="dark"] .dispatch-wrap input[type="text"].dispatch-search-input,
+html:root[data-theme="dark"] .dispatch-wrap .dispatch-select,
+html:root[data-theme="dark"] .dispatch-wrap input[type="text"].dispatch-input,
+html:root[data-theme="dark"] .dispatch-wrap textarea.dispatch-textarea {
+  background: var(--bg-app);
+}
+
+.dispatch-wrap input[type="text"].dispatch-search-input:focus,
+.dispatch-wrap .dispatch-select:focus,
+.dispatch-wrap input[type="text"].dispatch-input:focus,
+.dispatch-wrap textarea.dispatch-textarea:focus {
+  border-color: var(--accent-sage);
+  box-shadow: var(--focus-sage-ring);
+  outline: none;
+}
+
+/* Filter Chips & Tactile Wooden Buttons (Press down 2px — §16.7) */
+.dispatch-wrap .dispatch-filter-chip {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-weight: 650;
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+  transition:
+    background-color 140ms var(--ease-cozy),
+    border-color 140ms var(--ease-cozy),
+    color 140ms var(--ease-cozy),
+    transform 140ms var(--ease-cozy),
+    box-shadow 140ms var(--ease-cozy);
+}
+
+.dispatch-wrap .dispatch-filter-chip:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+}
+
+.dispatch-wrap .dispatch-filter-chip:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.dispatch-wrap .dispatch-filter-chip.active {
+  background: var(--bg-wood-deep);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  box-shadow: 0 2px 0 var(--shadow-hard);
+}
+
+.dispatch-wrap .dispatch-pill-btn {
+  border-radius: var(--radius-control, 10px);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 650;
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color 140ms var(--ease-cozy),
+    transform 140ms var(--ease-cozy),
+    box-shadow 140ms var(--ease-cozy);
+}
+
+.dispatch-wrap .dispatch-pill-btn:hover:not(:disabled) {
+  background: var(--bg-row-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard);
+}
+
+.dispatch-wrap .dispatch-pill-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-primary {
+  background: var(--accent-sage);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button);
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent-sage-hover);
+  border-color: var(--border-wood);
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-subtle {
+  background: var(--bg-wood-sidebar);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-subtle:hover:not(:disabled) {
+  background: var(--bg-wood-deep);
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-ghost {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-secondary);
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-ghost:hover:not(:disabled),
+.dispatch-wrap .dispatch-pill-btn.is-ghost.active {
+  background: var(--bg-wood-sidebar);
+  border-color: var(--border-soft);
+  color: var(--text-primary);
+  transform: none;
+  box-shadow: none;
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-warn {
+  background: #E8BE7A;
+  border-color: var(--border-wood);
+  color: #3C2314;
+}
+
+.dispatch-wrap .dispatch-pill-btn.is-danger-soft {
+  background: var(--accent-terracotta);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+}
+
+.dispatch-wrap .dispatch-mode-seg,
+.dispatch-wrap .dispatch-priority-seg {
+  background: var(--bg-wood-sidebar);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-control, 10px);
+}
+
+.dispatch-wrap .dispatch-mode-btn.active,
+.dispatch-wrap .dispatch-prio-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-wood);
+  box-shadow: 0 1px 0 var(--shadow-card-ledge);
+}
+
+.dispatch-wrap .dispatch-assignee-list {
+  border-radius: var(--radius-control, 10px);
+  background: var(--bg-app);
+  border: 1.5px solid var(--border-soft);
+}
+
+.dispatch-wrap .dispatch-assignee-opt {
+  border-radius: 8px;
+  border-bottom: 1px solid var(--border-ledger);
+  transition: background-color 140ms var(--ease-cozy), border-color 140ms var(--ease-cozy);
+}
+
+.dispatch-wrap .dispatch-assignee-opt:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-soft);
+}
+
+.dispatch-wrap .dispatch-assignee-opt.active {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+}
+
+.dispatch-wrap .dispatch-check-box.checked {
+  background: var(--accent-sage);
+  border-color: var(--border-wood);
+}
+
+.dispatch-wrap .dispatch-form-footer {
+  background: var(--bg-wood-sidebar);
+  border-top: 1.5px solid var(--border-wood);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dispatch-wrap .dispatch-card,
+  .dispatch-wrap .dispatch-filter-chip,
+  .dispatch-wrap .dispatch-pill-btn,
+  .dispatch-wrap .dispatch-assignee-opt {
+    transition: none !important;
+    transform: none !important;
+  }
+}

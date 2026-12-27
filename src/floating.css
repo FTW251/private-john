@@ -1316,3 +1316,397 @@
   animation: none !important;
   transition: none !important;
 }
+
+/* ==========================================================================
+   Stardew Valley UI — §16.6 Floating Companion Windows, Menus, Dock & Toasts
+   ========================================================================== */
+@keyframes fl-sd-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes fl-sd-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+html .fl-layer,
+html .fl-standalone-shell {
+  --fl-surface: var(--bg-surface, #FFFDF7);
+  --fl-surface-solid: var(--bg-surface, #FFFDF7);
+  --fl-header-bg: var(--bg-wood-sidebar, #E8D4B4);
+  --fl-card-bg: var(--bg-surface, #FFFDF7);
+  --fl-card-hover: var(--bg-row-hover, #FBF5E9);
+  --fl-card-active: var(--accent-sage-soft, #E3EDE4);
+  --fl-card-active-border: var(--accent-sage, #6B8E70);
+  --fl-border: var(--border-soft, #D8C5A8);
+  --fl-border-strong: var(--border-wood, #7A4E2D);
+  --fl-text: var(--text-primary, #3C2314);
+  --fl-text-sub: var(--text-secondary, #6E4F37);
+  --fl-text-muted: var(--text-muted, #9A7E64);
+  --fl-accent: var(--accent-sage, #6B8E70);
+  --fl-accent-soft: var(--accent-sage-soft, #E3EDE4);
+  --fl-shadow: var(--shadow-floating, 0 8px 24px rgba(60, 35, 20, 0.22));
+  --fl-shadow-focused: 0 10px 28px rgba(60, 35, 20, 0.28);
+  --fl-dock-bg: var(--bg-wood-sidebar, #E8D4B4);
+  --fl-dock-shadow: var(--shadow-floating, 0 8px 24px rgba(60, 35, 20, 0.22));
+  --fl-menu-bg: var(--bg-surface, #FFFDF7);
+  --fl-pill-bg: var(--bg-app, #F6EFE2);
+  --fl-pill-hover: var(--bg-wood-deep, #D7BA90);
+  --fl-input-bg: var(--bg-surface, #FFFDF7);
+  --fl-online: var(--accent-sage, #6B8E70);
+  --fl-online-bg: var(--accent-sage-soft, #E3EDE4);
+  --fl-warn: #9C6F23;
+  --fl-warn-bg: var(--accent-gold-soft, #F9EED7);
+  --fl-danger: var(--accent-terracotta, #C86D51);
+  --fl-danger-bg: var(--accent-terracotta-soft, #F8E5DF);
+  --fl-ease: var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+html:root[data-theme="dark"] .fl-layer,
+html:root[data-theme="dark"] .fl-standalone-shell {
+  --fl-warn: var(--accent-gold, #E8BE7A);
+  --fl-shadow-focused: 0 12px 32px rgba(8, 4, 2, 0.65);
+}
+
+.fl-topbar-badge {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+}
+
+.fl-topbar-badge.is-minimized {
+  background: var(--bg-wood-deep);
+  color: var(--text-primary);
+  border-color: var(--border-wood);
+}
+
+/* Companion Floating Windows (14px radius, 2px #7A4E2D frame, #FFFDF7 surface) */
+.fl-window {
+  border-radius: var(--radius-panel, 14px);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--text-primary);
+}
+
+.fl-window.is-focused {
+  border-color: var(--border-wood);
+  box-shadow: 0 0 0 2px var(--accent-sage-soft), var(--fl-shadow-focused);
+}
+
+.fl-window.is-maximized {
+  border-radius: var(--radius-panel, 14px);
+}
+
+.fl-win-header {
+  background: var(--bg-wood-sidebar);
+  border-bottom: 1.5px solid var(--border-wood);
+  box-shadow: inset 0 1px 0 var(--wood-highlight);
+}
+
+.fl-win-icon {
+  border-radius: 8px;
+  background: var(--accent-sage-soft);
+  color: var(--accent-sage-hover);
+  border: 1px solid rgba(107, 142, 112, 0.38);
+}
+
+html:root[data-theme="dark"] .fl-win-icon {
+  color: var(--accent-sage);
+}
+
+.fl-win-btn {
+  color: var(--text-secondary);
+}
+
+.fl-win-btn:hover:not(:disabled) {
+  background: var(--bg-wood-deep);
+  color: var(--text-primary);
+}
+
+.fl-win-btn.is-close:hover:not(:disabled) {
+  background: var(--accent-terracotta);
+  color: #FFFDF7;
+}
+
+.fl-win-body {
+  background: var(--bg-app);
+}
+
+/* Quick Floating Dropdown Menu Popover */
+.fl-menu-popover {
+  border-radius: var(--radius-panel, 14px);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: fl-sd-pop 190ms var(--ease-cozy) both;
+}
+
+.fl-menu-item {
+  border-radius: var(--radius-control, 10px);
+  border: 1.5px solid transparent;
+}
+
+.fl-menu-item:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-soft);
+}
+
+.fl-menu-item.is-open {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+}
+
+.fl-menu-action-btn {
+  border-radius: var(--radius-control, 10px);
+  border: 2px solid var(--border-wood);
+  background: var(--bg-wood-sidebar);
+  color: var(--text-primary);
+  font-weight: 650;
+  box-shadow: var(--shadow-button);
+  transition:
+    background-color 160ms var(--ease-cozy),
+    transform 160ms var(--ease-cozy),
+    box-shadow 160ms var(--ease-cozy);
+}
+
+.fl-menu-action-btn:hover:not(:disabled) {
+  background: var(--bg-wood-deep);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+
+.fl-menu-action-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.fl-menu-action-btn.is-danger:hover:not(:disabled) {
+  background: var(--accent-terracotta);
+  border-color: var(--border-wood);
+  color: #FFFDF7;
+}
+
+/* Snap Preview Guide (Warm Sage) */
+.fl-snap-preview,
+html:root[data-theme="dark"] .fl-snap-preview {
+  border-radius: var(--radius-panel, 14px);
+  background: rgba(107, 142, 112, 0.16);
+  border: 2px dashed var(--accent-sage);
+  box-shadow: inset 0 0 0 1px var(--wood-highlight);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.fl-snap-preview-pill {
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-button);
+}
+
+/* Bottom-Right Floating Wooden Dock */
+.fl-dock {
+  border-radius: var(--radius-pill);
+  background: var(--bg-wood-sidebar);
+  border: 2px solid var(--border-wood);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.fl-dock-pill {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 2px 0 var(--shadow-card-ledge);
+  transition:
+    background-color 160ms var(--ease-cozy),
+    transform 160ms var(--ease-cozy),
+    box-shadow 160ms var(--ease-cozy);
+}
+
+.fl-dock-pill:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+
+.fl-dock-pill:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.fl-dock-pill.is-minimized {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+  color: var(--accent-sage-hover);
+}
+
+html:root[data-theme="dark"] .fl-dock-pill.is-minimized {
+  color: var(--accent-sage);
+}
+
+.fl-dock-dot {
+  border-radius: 2px;
+  background: var(--accent-sage);
+}
+
+/* Built-In Floating Panels (Status & Notes) */
+.fl-pill-group {
+  border-radius: var(--radius-control, 10px);
+  background: var(--bg-wood-sidebar);
+  border: 1.5px solid var(--border-soft);
+}
+
+.fl-filter-pill {
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+
+.fl-filter-pill.is-active {
+  background: var(--bg-wood-deep);
+  color: var(--text-primary);
+  border-bottom: 2px solid var(--border-wood);
+  box-shadow: 0 1px 0 var(--shadow-card-ledge);
+}
+
+.fl-stat-card,
+.fl-account-card,
+.fl-note-card {
+  border-radius: var(--radius-account-card, 12px);
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-soft);
+  box-shadow: var(--shadow-account-card);
+  transition:
+    transform 160ms var(--ease-cozy),
+    background-color 160ms var(--ease-cozy),
+    border-color 160ms var(--ease-cozy),
+    box-shadow 160ms var(--ease-cozy);
+}
+
+.fl-account-card:hover,
+.fl-note-card:hover {
+  background: var(--bg-row-hover);
+  border-color: var(--border-wood);
+  transform: translateY(-1px);
+}
+
+.fl-account-card.is-active,
+.fl-note-card.is-expanded {
+  background: var(--accent-sage-soft);
+  border-color: var(--accent-sage);
+  box-shadow: inset 3px 0 0 var(--accent-sage), var(--shadow-account-card);
+}
+
+.fl-avatar {
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-wood);
+  background: linear-gradient(135deg, var(--accent-sage), var(--accent-mist-blue));
+}
+
+.fl-status-dot {
+  border-radius: 2px;
+}
+
+.fl-current-pill {
+  background: var(--accent-sage);
+  color: #FFFDF7;
+}
+
+.fl-quota-bar {
+  background: var(--bg-quota-track, #EFE4D0);
+}
+
+.fl-quota-bar-fill {
+  background: var(--accent-sage);
+}
+
+.fl-quota-bar-fill.is-low {
+  background: var(--accent-gold);
+}
+
+.fl-quota-bar-fill.is-danger {
+  background: var(--accent-terracotta);
+}
+
+.fl-notes-search {
+  border-radius: var(--radius-control, 10px);
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.fl-notes-search:focus {
+  border-color: var(--accent-sage);
+  box-shadow: var(--focus-sage-ring);
+}
+
+/* Detached Standalone Companion Window */
+.fl-standalone-shell,
+html:root[data-theme="dark"] .fl-standalone-shell {
+  background-color: var(--bg-app);
+  background-image: radial-gradient(var(--paper-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.fl-standalone-header {
+  background: var(--bg-wood-sidebar);
+  border-bottom: 2px solid var(--border-wood);
+  box-shadow: inset 0 1px 0 var(--wood-highlight);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.fl-standalone-live-dot {
+  border-radius: 2px;
+  background: var(--accent-sage);
+}
+
+/* Detached Window Wooden-Slip Toast (Top-Right, 10px radius, 4px left status bar) */
+.fl-standalone-toast {
+  top: 58px;
+  right: 16px;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  border-radius: var(--radius-control, 10px);
+  background: var(--bg-surface);
+  border: 2px solid var(--border-wood);
+  border-left: 4px solid var(--accent-sage);
+  box-shadow: var(--shadow-floating);
+  color: var(--text-primary);
+  animation: fl-sd-toast-in 180ms var(--ease-cozy) both;
+}
+
+.fl-standalone-toast.is-error {
+  border-color: var(--border-wood);
+  border-left: 4px solid var(--accent-terracotta);
+  color: var(--text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fl-menu-popover,
+  .fl-standalone-toast {
+    animation: none !important;
+  }
+}

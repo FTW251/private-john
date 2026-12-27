@@ -2059,7 +2059,7 @@ export async function mountStandaloneFloatingPanel(rawPanelId: string): Promise<
 
   const def = DETACH_WHITELIST.has(panelId) ? panelRegistry.get(panelId) : undefined;
   if (!def) {
-    document.title = t("叠号 · 浮窗");
+    document.title = t("Rainbow · 浮窗");
     root.innerHTML = `
       <div class="fl-standalone-shell">
         <div class="fl-empty-state">
@@ -2073,7 +2073,7 @@ export async function mountStandaloneFloatingPanel(rawPanelId: string): Promise<
     return;
   }
 
-  document.title = `${t("叠号")} · ${t(def.title)}`;
+  document.title = `${t("Rainbow")} · ${t(def.title)}`;
 
   let currentSnapshot: ManagerSnapshot | null = null;
   let toastText = "";
@@ -2200,7 +2200,7 @@ export async function mountStandaloneFloatingPanel(rawPanelId: string): Promise<
       applyStandaloneThemeFromStorage();
     } else if (ev.key === LANGUAGE_STORAGE_KEY && (ev.newValue === "zh-CN" || ev.newValue === "en")) {
       setLanguage(ev.newValue);
-      document.title = `${t("叠号")} · ${t(def.title)}`;
+      document.title = `${t("Rainbow")} · ${t(def.title)}`;
       renderStandalone();
     }
   });

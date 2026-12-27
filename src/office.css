@@ -48,44 +48,69 @@
 }
 
 .office-diy-toggle {
-  border: 1px solid rgba(226, 178, 108, 0.48);
-  background: linear-gradient(180deg, #5a381d 0%, #412611 100%);
-  color: #fcebd0;
+  border: 2px solid var(--border-wood, #7A4E2D);
+  background: var(--bg-wood-deep, #D7BA90);
+  color: var(--text-primary, #3C2314);
+  border-radius: 999px;
+  padding: 4px 13px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--shadow-button, 0 2px 0 rgba(60, 35, 20, 0.22));
+  transition:
+    background-color var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.office-diy-toggle:hover {
+  background: var(--accent-gold, #E8BE7A);
+  color: #3C2314;
+  transform: translateY(-1px);
+}
+
+.office-diy-toggle:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.office-diy-toggle.is-active {
+  border-color: var(--border-wood, #7A4E2D);
+  background: var(--accent-sage, #6B8E70);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button, 0 2px 0 rgba(60, 35, 20, 0.22));
+}
+
+.office-diy-toggle.is-active:hover {
+  background: var(--accent-sage-hover, #56775B);
+  color: #FFFDF7;
+}
+
+.office-page-btn {
+  border: 2px solid var(--border-wood, #7A4E2D);
+  background: var(--bg-surface, #FFFDF7);
+  color: var(--text-primary, #3C2314);
   border-radius: 999px;
   padding: 4px 12px;
   font-size: 12px;
   font-weight: 650;
   cursor: pointer;
-  box-shadow: 0 1px 4px rgba(16, 8, 2, 0.36);
-  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
-}
-
-.office-diy-toggle:hover {
-  border-color: #f4c675;
-  background: linear-gradient(180deg, #6e4524 0%, #4e2f16 100%);
-}
-
-.office-diy-toggle.is-active {
-  border-color: #7ee39b;
-  background: linear-gradient(180deg, #2b6f47 0%, #1d5133 100%);
-  color: #f0fff4;
-  box-shadow: 0 0 0 2px rgba(74, 222, 128, 0.22);
-}
-
-.office-page-btn {
-  border: 1px solid var(--border-strong, rgba(214, 168, 108, 0.35));
-  background: var(--surface, rgba(48, 33, 20, 0.88));
-  color: inherit;
-  border-radius: 999px;
-  padding: 4px 11px;
-  font-size: 12px;
-  cursor: pointer;
-  transition: background 0.16s ease, border-color 0.16s ease;
+  box-shadow: var(--shadow-button, 0 2px 0 rgba(60, 35, 20, 0.22));
+  transition:
+    background-color var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .office-page-btn:hover:not(:disabled) {
-  background: var(--card-hover, #3e2a19);
-  border-color: var(--primary, #d9824c);
+  background: var(--bg-row-hover, #FBF5E9);
+  transform: translateY(-1px);
+}
+
+.office-page-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: none;
 }
 
 .office-page-btn:disabled {
