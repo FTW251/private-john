@@ -6373,6 +6373,55 @@ fn describe_proxy_probe_error(
   }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyHealthStatus {
+  Ok,
+  Degraded,
+  Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxyHealthProbeResult {
+  pub status: ProxyHealthStatus,
+  pub latency_ms: Option<u64>,
+  pub message: String,
+  pub hard_proxy_error: bool,
+}
+
+fn is_hard_proxy_probe_error(
+  err: &reqwest::Error,
+  used_proxy: bool,
+  effective_proxy: Option<&url::Url>,
+  elapsed_ms: u64,
+) -> bool {
+  if !used_proxy {
+    return false;
+  }
+  if err.status().map(|s| s.as_u16()) == Some(407) {
+    return true;
+  }
+  let chain = collect_error_chain_text(err).to_ascii_lowercase();
+  if has_http_status_token(&chain, "407") || chain.contains("proxy authentication") {
+    return true;
+  }
+  if chain.contains("connection refused")
+    || chain.contains("os error 61")
+    || chain.contains("os error 111")
+    || chain.contains("os error 10061")
+  {
+    return true;
+  }
+  if err.is_connect() && elapsed_ms < 50 && effective_proxy.is_some_and(is_local_loopback_proxy) {
+    return true;
+  }
+  false
+}
+
+fn is_domestic_probe_host(host: &str) -> bool {
+  let low = host.trim().to_ascii_lowercase();
+  low == "doubao.com" || low.ends_with(".doubao.com") || low.ends_with(".cn")
+}
+
 pub async fn test_account_proxy(target_url: &str, raw_proxy: &str) -> Result<ProxyTestResult, String> {
   let proxy_opt = parse_account_proxy(raw_proxy)?;
   let parsed_target = url::Url::parse(target_url.trim())
@@ -6383,11 +6432,14 @@ pub async fn test_account_proxy(target_url: &str, raw_proxy: &str) -> Result<Pro
     .ok_or_else(|| "目标服务缺少主机名".to_string())?
     .to_string();
   let used_proxy = proxy_opt.is_some();
+  let is_https_target = parsed_target.scheme().eq_ignore_ascii_case("https");
+  let prefer_domestic = is_domestic_probe_host(&target_host);
 
-  let mut builder = new_reqwest_client_builder()
-    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
-    .connect_timeout(std::time::Duration::from_secs(12))
-    .timeout(std::time::Duration::from_secs(15))
+  let mut builder = new_reqwest_client_builder_with_alpn(true)
+    .http1_only()
+    .user_agent(crate::protocol_client::CHROME_UA)
+    .connect_timeout(std::time::Duration::from_secs(10))
+    .timeout(std::time::Duration::from_secs(12))
     .pool_max_idle_per_host(1)
     .redirect(reqwest::redirect::Policy::none());
 
@@ -6420,35 +6472,118 @@ pub async fn test_account_proxy(target_url: &str, raw_proxy: &str) -> Result<Pro
   let mut res = send_probe(false).await;
   if let Ok(ref resp) = res {
     let st = resp.status();
-    if st == reqwest::StatusCode::METHOD_NOT_ALLOWED || st == reqwest::StatusCode::NOT_IMPLEMENTED {
+    if st == reqwest::StatusCode::METHOD_NOT_ALLOWED
+      || st == reqwest::StatusCode::NOT_IMPLEMENTED
+      || st == reqwest::StatusCode::FORBIDDEN
+      || st == reqwest::StatusCode::BAD_REQUEST
+    {
       use_get = true;
       let retry_start = std::time::Instant::now();
       let retry_res = send_probe(true).await;
       let cold_ms = retry_start.elapsed().as_millis() as u64;
       res = retry_res;
-      return finish_two_phase_probe(
+      let primary = finish_two_phase_probe(
         res,
         cold_ms,
         use_get,
         &send_probe,
-        target_host,
+        target_host.clone(),
         used_proxy,
         effective_proxy_url.as_ref(),
+      )
+      .await?;
+      return maybe_fallback_test_account_proxy(
+        primary,
+        raw_proxy,
+        &target_host,
+        is_https_target,
+        prefer_domestic,
+        used_proxy,
       )
       .await;
     }
   }
   let cold_ms = start.elapsed().as_millis() as u64;
-  finish_two_phase_probe(
+  let primary = finish_two_phase_probe(
     res,
     cold_ms,
     use_get,
     &send_probe,
-    target_host,
+    target_host.clone(),
     used_proxy,
     effective_proxy_url.as_ref(),
   )
+  .await?;
+  maybe_fallback_test_account_proxy(
+    primary,
+    raw_proxy,
+    &target_host,
+    is_https_target,
+    prefer_domestic,
+    used_proxy,
+  )
   .await
+}
+
+async fn maybe_fallback_test_account_proxy(
+  primary: ProxyTestResult,
+  raw_proxy: &str,
+  target_host: &str,
+  is_https_target: bool,
+  prefer_domestic: bool,
+  used_proxy: bool,
+) -> Result<ProxyTestResult, String> {
+  if primary.ok || !used_proxy {
+    return Ok(primary);
+  }
+  if primary.status_code == Some(407) {
+    return Ok(primary);
+  }
+  if primary.message.contains("Connection Refused")
+    || primary.message.contains("代理认证失败")
+    || primary.message.contains("407")
+  {
+    return Ok(primary);
+  }
+  if is_https_target {
+    if let Some(code) = primary.status_code {
+      if code != 407 {
+        let latency_ms = primary.latency_ms.max(1);
+        return Ok(ProxyTestResult {
+          ok: true,
+          latency_ms,
+          status_code: Some(code),
+          target_host: target_host.to_string(),
+          used_proxy,
+          message: format!(
+            "代理连通 · {target_host} 探测返回 HTTP {code}（TLS 已打通，延迟 {latency_ms}ms）"
+          ),
+          exit_ip: None,
+          exit_location: None,
+          route_label: None,
+        });
+      }
+    }
+  }
+  if let Ok(conn) = probe_proxy_connectivity(raw_proxy, prefer_domestic).await {
+    if conn.status == ProxyHealthStatus::Ok {
+      let ms = conn.latency_ms.unwrap_or(primary.latency_ms).max(1);
+      return Ok(ProxyTestResult {
+        ok: true,
+        latency_ms: ms,
+        status_code: primary.status_code,
+        target_host: target_host.to_string(),
+        used_proxy,
+        message: format!(
+          "代理连通 · 延迟 {ms}ms（目标站 {target_host} 探测不可达/受限，不影响代理通道）"
+        ),
+        exit_ip: None,
+        exit_location: None,
+        route_label: None,
+      });
+    }
+  }
+  Ok(primary)
 }
 
 async fn finish_two_phase_probe<F, Fut>(
@@ -6556,11 +6691,305 @@ where
   })
 }
 
-const PROXY_LATENCY_PROBE_URLS: [&str; 3] = [
-  "http://www.gstatic.com/generate_204",
+const PROXY_LATENCY_PROBE_URLS: [&str; 5] = [
   "http://cp.cloudflare.com/generate_204",
+  "http://www.gstatic.com/generate_204",
+  "https://cp.cloudflare.com/generate_204",
   "http://connectivitycheck.gstatic.com/generate_204",
+  "http://captive.apple.com/hotspot-detect.html",
 ];
+
+const PROXY_DOMESTIC_PROBE_URLS: [&str; 4] = [
+  "http://connect.rom.miui.com/generate_204",
+  "http://captive.apple.com/hotspot-detect.html",
+  "http://cp.cloudflare.com/generate_204",
+  "https://cp.cloudflare.com/generate_204",
+];
+
+pub async fn probe_proxy_connectivity(
+  raw_proxy: &str,
+  prefer_domestic: bool,
+) -> Result<ProxyHealthProbeResult, String> {
+  let proxy_opt = parse_account_proxy(raw_proxy)?;
+  let used_proxy = proxy_opt.is_some();
+
+  let mut builder = new_reqwest_client_builder_with_alpn(true)
+    .http1_only()
+    .user_agent(crate::protocol_client::CHROME_UA)
+    .connect_timeout(std::time::Duration::from_secs(5))
+    .timeout(std::time::Duration::from_secs(6))
+    .pool_max_idle_per_host(1)
+    .redirect(reqwest::redirect::Policy::none());
+
+  let mut effective_proxy_url: Option<url::Url> = None;
+  if let Some(ref proxy_url) = proxy_opt {
+    let effective = crate::proxy_bridge::resolve_local_http_proxy(proxy_url)?;
+    let proxy = reqwest::Proxy::all(effective.as_str())
+      .map_err(|e| format!("构造代理客户端失败: {e}"))?;
+    effective_proxy_url = Some(effective);
+    builder = builder.proxy(proxy);
+  }
+
+  let client = builder
+    .build()
+    .map_err(|e| format!("初始化连通性探测客户端失败: {e}"))?;
+
+  let urls: &[&str] = if prefer_domestic {
+    &PROXY_DOMESTIC_PROBE_URLS
+  } else {
+    &PROXY_LATENCY_PROBE_URLS
+  };
+
+  let mut last_err = "连接超时".to_string();
+  let mut any_hard_err = false;
+  for url in urls {
+    let start = std::time::Instant::now();
+    match client.get(*url).send().await {
+      Ok(resp) => {
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        let code = resp.status().as_u16();
+        let _ = resp.bytes().await;
+        if code == 407 {
+          return Ok(ProxyHealthProbeResult {
+            status: ProxyHealthStatus::Error,
+            latency_ms: None,
+            message: "代理鉴权失败 (HTTP 407)".to_string(),
+            hard_proxy_error: true,
+          });
+        }
+        if code < 400 {
+          let ms = elapsed_ms.max(1);
+          return Ok(ProxyHealthProbeResult {
+            status: ProxyHealthStatus::Ok,
+            latency_ms: Some(ms),
+            message: format!("代理连通 · 延迟 {ms}ms (HTTP {code})"),
+            hard_proxy_error: false,
+          });
+        }
+        last_err = format!("探测返回 HTTP {code}");
+      }
+      Err(err) => {
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        let hard = is_hard_proxy_probe_error(
+          &err,
+          used_proxy,
+          effective_proxy_url.as_ref(),
+          elapsed_ms,
+        );
+        let reason = describe_proxy_probe_error(
+          &err,
+          used_proxy,
+          effective_proxy_url.as_ref(),
+          elapsed_ms,
+          true,
+        );
+        if hard {
+          return Ok(ProxyHealthProbeResult {
+            status: ProxyHealthStatus::Error,
+            latency_ms: None,
+            message: reason,
+            hard_proxy_error: true,
+          });
+        }
+        any_hard_err |= reason.contains("502")
+          || reason.contains("503")
+          || reason.contains("代理隧道")
+          || reason.contains("CONNECT")
+          || reason.contains("SOCKS5")
+          || reason.contains("DNS")
+          || reason.contains("Reset/EOF")
+          || reason.contains("被重置")
+          || reason.contains("TLS/协议握手")
+          || reason.contains("网络不可达")
+          || (effective_proxy_url.as_ref().is_some_and(is_local_loopback_proxy)
+            && crate::singbox_sidecar::recent_runtime_stderr_hint().is_some());
+        last_err = reason;
+      }
+    }
+  }
+
+  Ok(ProxyHealthProbeResult {
+    status: ProxyHealthStatus::Error,
+    latency_ms: None,
+    message: last_err,
+    hard_proxy_error: any_hard_err,
+  })
+}
+
+pub async fn probe_proxy_target_once(
+  target_url: &str,
+  raw_proxy: &str,
+) -> Result<ProxyHealthProbeResult, String> {
+  let proxy_opt = parse_account_proxy(raw_proxy)?;
+  let parsed_target = url::Url::parse(target_url.trim())
+    .map_err(|_| "目标服务入口地址无效".to_string())?;
+  let target_host = parsed_target
+    .host_str()
+    .filter(|h| !h.is_empty())
+    .ok_or_else(|| "目标服务缺少主机名".to_string())?
+    .to_string();
+  let used_proxy = proxy_opt.is_some();
+  let is_https = parsed_target.scheme().eq_ignore_ascii_case("https");
+
+  let mut builder = new_reqwest_client_builder_with_alpn(true)
+    .http1_only()
+    .user_agent(crate::protocol_client::CHROME_UA)
+    .connect_timeout(std::time::Duration::from_secs(6))
+    .timeout(std::time::Duration::from_secs(8))
+    .pool_max_idle_per_host(1)
+    .redirect(reqwest::redirect::Policy::none());
+
+  let mut effective_proxy_url: Option<url::Url> = None;
+  if let Some(ref proxy_url) = proxy_opt {
+    let effective = crate::proxy_bridge::resolve_local_http_proxy(proxy_url)?;
+    let proxy = reqwest::Proxy::all(effective.as_str())
+      .map_err(|e| format!("构造代理客户端失败: {e}"))?;
+    effective_proxy_url = Some(effective);
+    builder = builder.proxy(proxy);
+  }
+
+  let client = builder
+    .build()
+    .map_err(|e| format!("初始化目标探测客户端失败: {e}"))?;
+
+  let start = std::time::Instant::now();
+  let mut res = client.head(parsed_target.clone()).send().await;
+  if let Ok(ref resp) = res {
+    let st = resp.status();
+    if st == reqwest::StatusCode::METHOD_NOT_ALLOWED
+      || st == reqwest::StatusCode::NOT_IMPLEMENTED
+      || st == reqwest::StatusCode::FORBIDDEN
+      || st == reqwest::StatusCode::BAD_REQUEST
+    {
+      res = client
+        .get(parsed_target.clone())
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .send()
+        .await;
+    }
+  }
+  let elapsed_ms = start.elapsed().as_millis() as u64;
+
+  match res {
+    Ok(resp) => {
+      let code = resp.status().as_u16();
+      let _ = resp.bytes().await;
+      if code == 407 {
+        return Ok(ProxyHealthProbeResult {
+          status: ProxyHealthStatus::Error,
+          latency_ms: None,
+          message: "代理鉴权失败 (HTTP 407)".to_string(),
+          hard_proxy_error: true,
+        });
+      }
+      let ms = elapsed_ms.max(1);
+      if code < 400 || code == 401 {
+        Ok(ProxyHealthProbeResult {
+          status: ProxyHealthStatus::Ok,
+          latency_ms: Some(ms),
+          message: format!("代理连通 · {target_host} · 延迟 {ms}ms (HTTP {code})"),
+          hard_proxy_error: false,
+        })
+      } else if is_https {
+        Ok(ProxyHealthProbeResult {
+          status: ProxyHealthStatus::Degraded,
+          latency_ms: Some(ms),
+          message: format!(
+            "代理已连通（目标站 {target_host} 探测返回 HTTP {code}，延迟 {ms}ms）"
+          ),
+          hard_proxy_error: false,
+        })
+      } else {
+        Ok(ProxyHealthProbeResult {
+          status: ProxyHealthStatus::Error,
+          latency_ms: None,
+          message: format!("目标站或代理返回 HTTP {code}"),
+          hard_proxy_error: false,
+        })
+      }
+    }
+    Err(err) => {
+      let hard = is_hard_proxy_probe_error(
+        &err,
+        used_proxy,
+        effective_proxy_url.as_ref(),
+        elapsed_ms,
+      );
+      let reason = describe_proxy_probe_error(
+        &err,
+        used_proxy,
+        effective_proxy_url.as_ref(),
+        elapsed_ms,
+        false,
+      );
+      Ok(ProxyHealthProbeResult {
+        status: ProxyHealthStatus::Error,
+        latency_ms: None,
+        message: reason,
+        hard_proxy_error: hard,
+      })
+    }
+  }
+}
+
+pub async fn probe_proxy_health(
+  target_url: &str,
+  raw_proxy: &str,
+  prefer_domestic: bool,
+  check_target: bool,
+) -> Result<ProxyHealthProbeResult, String> {
+  let conn = probe_proxy_connectivity(raw_proxy, prefer_domestic).await?;
+  if conn.status == ProxyHealthStatus::Ok {
+    if !check_target {
+      return Ok(conn);
+    }
+    match probe_proxy_target_once(target_url, raw_proxy).await {
+      Ok(target_res) if target_res.status == ProxyHealthStatus::Ok => return Ok(target_res),
+      Ok(target_res) if target_res.status == ProxyHealthStatus::Degraded => {
+        return Ok(ProxyHealthProbeResult {
+          status: ProxyHealthStatus::Degraded,
+          latency_ms: conn.latency_ms.or(target_res.latency_ms),
+          message: target_res.message,
+          hard_proxy_error: false,
+        });
+      }
+      Ok(target_res) => {
+        let ms = conn.latency_ms.unwrap_or(0);
+        return Ok(ProxyHealthProbeResult {
+          status: ProxyHealthStatus::Degraded,
+          latency_ms: conn.latency_ms,
+          message: format!(
+            "代理通道连通（延迟 {ms}ms · 目标站探测不可达：{}）",
+            target_res.message
+          ),
+          hard_proxy_error: false,
+        });
+      }
+      Err(_) => {
+        return Ok(ProxyHealthProbeResult {
+          status: ProxyHealthStatus::Degraded,
+          latency_ms: conn.latency_ms,
+          message: format!("{}（目标站探测未完成）", conn.message),
+          hard_proxy_error: false,
+        });
+      }
+    }
+  }
+
+  if conn.hard_proxy_error {
+    return Ok(conn);
+  }
+
+  if let Ok(target_res) = probe_proxy_target_once(target_url, raw_proxy).await {
+    if target_res.status != ProxyHealthStatus::Error {
+      return Ok(target_res);
+    }
+    if target_res.hard_proxy_error {
+      return Ok(target_res);
+    }
+  }
+  Ok(conn)
+}
 
 async fn probe_generate_204(
   client: &reqwest::Client,
@@ -6662,9 +7091,9 @@ pub async fn test_proxy_node_latency(raw_proxy: &str) -> Result<ProxyTestResult,
 
   let mut builder = new_reqwest_client_builder_with_alpn(true)
     .http1_only()
-    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
-    .connect_timeout(std::time::Duration::from_secs(10))
-    .timeout(std::time::Duration::from_secs(12))
+    .user_agent(crate::protocol_client::CHROME_UA)
+    .connect_timeout(std::time::Duration::from_secs(8))
+    .timeout(std::time::Duration::from_secs(10))
     .pool_max_idle_per_host(1)
     .redirect(reqwest::redirect::Policy::none());
 
@@ -6709,7 +7138,8 @@ pub async fn test_proxy_node_for_target(
     .unwrap_or_else(|| url.to_string());
 
   let mut builder = new_reqwest_client_builder_with_alpn(true)
-    .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15")
+    .http1_only()
+    .user_agent(crate::protocol_client::CHROME_UA)
     .connect_timeout(std::time::Duration::from_secs(8))
     .timeout(std::time::Duration::from_secs(12))
     .pool_max_idle_per_host(1)
@@ -6739,6 +7169,12 @@ pub async fn test_proxy_node_for_target(
   let mut resp = match res {
     Ok(r) => r,
     Err(err) => {
+      let hard = is_hard_proxy_probe_error(
+        &err,
+        used_proxy,
+        effective_proxy_url.as_ref(),
+        elapsed_ms,
+      );
       let reason = describe_proxy_probe_error(
         &err,
         used_proxy,
@@ -6746,6 +7182,26 @@ pub async fn test_proxy_node_for_target(
         elapsed_ms,
         true,
       );
+      if used_proxy && !hard {
+        if let Ok(conn) =
+          probe_proxy_connectivity(raw_proxy, is_domestic_probe_host(&target_host)).await
+        {
+          if conn.status == ProxyHealthStatus::Ok {
+            let ms = conn.latency_ms.unwrap_or(elapsed_ms).max(1);
+            return Ok(ProxyTestResult {
+              ok: true,
+              latency_ms: ms,
+              status_code: None,
+              target_host,
+              used_proxy,
+              message: format!("节点连通 · 延迟 {ms}ms（目标站探测不可达：{reason}）"),
+              exit_ip: None,
+              exit_location: None,
+              route_label: None,
+            });
+          }
+        }
+      }
       return Ok(ProxyTestResult {
         ok: false,
         latency_ms: elapsed_ms,
@@ -6817,6 +7273,26 @@ pub async fn test_proxy_node_for_target(
     });
   }
   if code >= 500 {
+    if used_proxy {
+      if let Ok(conn) =
+        probe_proxy_connectivity(raw_proxy, is_domestic_probe_host(&target_host)).await
+      {
+        if conn.status == ProxyHealthStatus::Ok {
+          let ms = conn.latency_ms.unwrap_or(latency_ms).max(1);
+          return Ok(ProxyTestResult {
+            ok: true,
+            latency_ms: ms,
+            status_code: Some(code),
+            target_host,
+            used_proxy,
+            message: format!("节点连通 · 延迟 {ms}ms（目标站返回 HTTP {code}）"),
+            exit_ip: None,
+            exit_location: None,
+            route_label: None,
+          });
+        }
+      }
+    }
     return Ok(ProxyTestResult {
       ok: false,
       latency_ms,

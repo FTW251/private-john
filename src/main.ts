@@ -1,7 +1,11 @@
 /// <reference types="vite/client" />
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { renderRainbowAppLogoSvgLarge } from "./app-logo-svg";
+import {
+  renderRainbowArcLoadingSvg,
+  renderRainbowArcMarkSvg,
+  renderRainbowAppLogoSvgLarge,
+} from "./app-logo-svg";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
 
 function localizeProviderName(prov: Pick<ProviderInfo, "name"> | null | undefined): string {
@@ -5823,7 +5827,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     }
     return `
       <div class="wx-empty-col">
-        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : t("暂无账号")}</div>
+        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : hasNoAiAccountsYet(state) ? t("右侧欢迎卡可添加第一位 AI 同事") : t("暂无账号")}</div>
         <div class="wx-empty-actions">
           <button class="wx-pill-btn primary" data-desktop-quick-add="cue" type="button">${tHtml("+ 添加账号")}</button>
         </div>
@@ -7030,6 +7034,7 @@ function renderDesktopStageArea(
   }
 
   const hasTarget = isGroupsView ? Boolean(activeGroup) : Boolean(stageTargetAcc || stageTargetExt);
+  const emptyOnboardStage = !isGroupsView && hasNoAiAccountsYet(state);
   const stageBodyHtml = isGroupsView ? renderGroupRightStage(state) : renderRightStage(state, provider);
   const splitCornerBtn = renderDesktopLeftStageSplitBtn();
   const drawerCornerBtn =
@@ -7043,7 +7048,7 @@ function renderDesktopStageArea(
   return `
     <main class="wx-stage">
       <div class="wx-stage-split">
-        <div class="wx-stage-primary ${drawerCornerBtn && splitCornerBtn ? "has-split-corner-btn" : ""}">
+        <div class="wx-stage-primary ${emptyOnboardStage ? "is-empty-onboard" : ""} ${drawerCornerBtn && splitCornerBtn ? "has-split-corner-btn" : ""}">
           ${stageBodyHtml}
           ${winControls}
           ${cornerActionsHtml}
@@ -14520,7 +14525,9 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
         </div>
       `;
           })()
-        : `
+        : hasNoAiAccountsYet(state)
+          ? `<div class="empty-list sd-empty-onboard sd-empty-onboard--mobile">${renderEmptyAddAccountCardHtml()}</div>`
+          : `
         <div class="empty-list">
           <div class="empty-icon-circle">${ICON_GROUP}</div>
           <div>${q ? t("未找到匹配的对话或聊天记录") : t("暂无对话与账号")}</div>
@@ -16331,6 +16338,41 @@ function renderNativeDirectStageCard(
   `;
 }
 
+function hasNoAiAccountsYet(state: ManagerSnapshot): boolean {
+  return state.accounts.length === 0 && (state.externalAgents ?? []).length === 0;
+}
+
+function renderEmptyAddAccountCardHtml(): string {
+  return `
+    <div class="sd-empty-onboard-scene" aria-hidden="true">
+      <span class="sd-empty-deco sd-empty-deco--plant"></span>
+      <span class="sd-empty-deco sd-empty-deco--mug"></span>
+    </div>
+    <article class="sd-empty-bulletin-card">
+      <span class="sd-empty-rivet is-tl" aria-hidden="true"></span>
+      <span class="sd-empty-rivet is-tr" aria-hidden="true"></span>
+      <span class="sd-empty-rivet is-bl" aria-hidden="true"></span>
+      <span class="sd-empty-rivet is-br" aria-hidden="true"></span>
+      <header class="sd-empty-bulletin-brand">
+        ${renderRainbowArcMarkSvg()}
+        <span class="sd-wood-plaque sd-empty-plaque">${tHtml("Rainbow")}</span>
+      </header>
+      <h1 id="sd-empty-onboard-title" class="sd-empty-onboard-title">${tHtml("办公室已就绪，迎接你的第一位同事吧")}</h1>
+      <p class="sd-empty-onboard-sub">${tHtml("添加一个 AI 账号即可入驻独立工位，支持单聊、一键群发与实时额度看板。")}</p>
+      <div class="sd-empty-onboard-actions">
+        <button id="add-account-btn" class="sd-wood-knob-btn is-primary" type="button">${tHtml("+ 添加第一个账号")}</button>
+        <button id="empty-onboard-cookie-btn" class="sd-wood-knob-btn is-secondary" type="button">${tHtml("Cookie 导入")}</button>
+        <button id="empty-onboard-browse-btn" class="sd-wood-knob-btn is-secondary" type="button">${tHtml("浏览支持平台")}</button>
+      </div>
+      <p class="sd-empty-onboard-hint">${tHtml("提示：若 Google 登录受限，可在浏览器登录后通过 Cookie 导入快速入驻。")}</p>
+    </article>
+  `;
+}
+
+function renderEmptyAddAccountOnboardMain(): string {
+  return `<main class="right-placeholder sd-empty-onboard">${renderEmptyAddAccountCardHtml()}</main>`;
+}
+
 function renderRightStage(state: ManagerSnapshot, provider: ProviderInfo): string {
   const switchingKey = effectiveSwitchingKey(state);
   const switchingAcc = switchingKey
@@ -16343,19 +16385,27 @@ function renderRightStage(state: ManagerSnapshot, provider: ProviderInfo): strin
     const targetName = switchingAcc
       ? localizeAccountAlias(switchingAcc.alias)
       : localizeProviderShortName(provider);
+    const targetNameplate = `<span class="sd-load-nameplate">${escapeHtml(targetName)}</span>`;
     return `
-      <main class="right-placeholder">
-        <div class="stage-card">
-          <div class="stage-logo-orbit">
-            <span class="stage-orbit-ring"></span>
-            <div class="stage-logo-tile">${renderProviderLogo(provider)}</div>
+      <main class="right-placeholder sd-account-loading">
+        <div class="stage-card sd-load-bulletin-card">
+          <span class="sd-empty-rivet is-tl" aria-hidden="true"></span>
+          <span class="sd-empty-rivet is-tr" aria-hidden="true"></span>
+          <span class="sd-empty-rivet is-bl" aria-hidden="true"></span>
+          <span class="sd-empty-rivet is-br" aria-hidden="true"></span>
+          <div class="sd-load-arc-brand" aria-hidden="true">
+            ${renderRainbowArcLoadingSvg()}
           </div>
-          <div class="placeholder-title">${tHtml("正在加载「{0}」", escapeHtml(targetName))}</div>
-          <div class="placeholder-desc">${tHtml("首次打开正在渲染 {0} 页面，加载完成后再次切换将瞬间直达…", escapeHtml(localizeProviderShortName(provider)))}</div>
-          <div class="progress-track"><div class="progress-bar"></div></div>
+          <div class="placeholder-title sd-load-status-line">${tHtml("正在加载「{0}」", targetNameplate)}</div>
+          <div class="placeholder-desc sd-load-subcopy">${tHtml("首次打开正在渲染 {0} 页面，加载完成后再次切换将瞬间直达…", escapeHtml(localizeProviderShortName(provider)))}</div>
+          <div class="progress-track sd-load-progress-track"><div class="progress-bar sd-load-progress-fill"></div></div>
         </div>
       </main>
     `;
+  }
+
+  if (hasNoAiAccountsYet(state)) {
+    return renderEmptyAddAccountOnboardMain();
   }
 
   if (state.activeAccount?.providerId === "api" || state.activeAccount?.providerId === "cli") {
@@ -25343,6 +25393,26 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   };
   document.querySelector("#add-account-btn")?.addEventListener("click", openAddModal);
   document.querySelector("#stage-add-btn")?.addEventListener("click", openAddModal);
+  document.querySelector("#empty-onboard-cookie-btn")?.addEventListener("click", async () => {
+    await openAddModalForProvider(provider.id);
+    window.requestAnimationFrame(() => {
+      document.getElementById("modal-cookie-import-input")?.focus();
+    });
+  });
+  document.querySelector("#empty-onboard-browse-btn")?.addEventListener("click", () => {
+    if (isMobilePlatform(state.platform)) {
+      mobileTab = "contacts";
+      rerenderPreservingScroll();
+      return;
+    }
+    changeDesktopTab("contacts");
+    desktopRailAiPage = 0;
+    desktopQuickMenuOpen = false;
+    lastSyncedDesktopLayoutKey = "";
+    syncDesktopOverlayActive();
+    rerenderPreservingScroll();
+    syncDesktopLeftPaneWidthToBackend(true);
+  });
 
   const cueAuthModal = modal.kind === "cue-auth" ? modal : null;
   const activeDirectTarget = (() => {
@@ -31954,7 +32024,12 @@ async function bootstrap(): Promise<void> {
     void maybeAutoCheckForUpdates();
     triggerSilentSelfHostedPull();
   });
+  const syncSdMotionPause = () => {
+    document.documentElement.classList.toggle("sd-doc-hidden", document.visibilityState === "hidden");
+  };
+  syncSdMotionPause();
   document.addEventListener("visibilitychange", () => {
+    syncSdMotionPause();
     if (document.visibilityState === "visible") {
       if (snapshot && !isMobilePlatform(snapshot.platform)) {
         lastSyncedDesktopLayoutKey = "";

@@ -1667,6 +1667,7 @@ impl SessionManager {
 
   pub async fn check_accounts_proxy_health(
     &self,
+    app: &AppHandle,
     raw_provider: &str,
   ) -> Result<Vec<AccountProxyHealthResult>, String> {
     let provider_id =
@@ -1674,6 +1675,7 @@ impl SessionManager {
     let spec = resolve_provider(&provider_id)
       .ok_or_else(|| "未找到对应的服务配置".to_string())?;
     let entry_url = spec.info.entry_url;
+    let prefer_domestic = provider_id.is_xiaodou();
 
     let (accounts, pools, relay_enabled) = {
       let locked = self.inner.lock().await;
@@ -1691,88 +1693,285 @@ impl SessionManager {
       )
     };
 
-    let mut unique_proxies = HashSet::new();
+    let pool_needs_singbox = |pool: &ProxyPool| -> bool {
+      pool.subscription_nodes.iter().any(|n| n.enabled)
+        || pool
+          .proxies
+          .iter()
+          .any(|p| crate::singbox_sidecar::parse_manual_singbox_node(p).is_some())
+    };
+    let mut needs_runtime_sync = false;
     for acc in &accounts {
       if let Some(pid) = acc.proxy_pool_id.as_deref() {
         if let Some(pool) = pools.iter().find(|p| p.id == pid) {
+          if pool_needs_singbox(pool)
+            && (!crate::singbox_sidecar::is_runtime_alive()
+              || crate::singbox_sidecar::get_pool_local_nodes(&pool.id).is_empty())
+          {
+            needs_runtime_sync = true;
+            break;
+          }
+        }
+      } else if acc.proxy_via_relay
+        && (relay_enabled || acc.proxy_relay_url.is_some())
+        && (!crate::singbox_sidecar::is_runtime_alive()
+          || crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid).is_none())
+      {
+        needs_runtime_sync = true;
+        break;
+      }
+    }
+    let mut runtime_sync_err: Option<String> = None;
+    if needs_runtime_sync {
+      if let Err(err) = self.sync_singbox_runtime(app).await {
+        runtime_sync_err = Some(err);
+      }
+    }
+    if runtime_sync_err.is_none() {
+      runtime_sync_err = crate::singbox_sidecar::last_sync_error();
+    }
+
+    let collect_probe_targets = || {
+      let mut unique_proxies: HashMap<String, bool> = HashMap::new();
+      let mut singbox_bypass_keys: HashSet<String> = HashSet::new();
+      let mut mark_probe = |key: String, check_target: bool| {
+        unique_proxies
+          .entry(key)
+          .and_modify(|existing| *existing |= check_target)
+          .or_insert(check_target);
+      };
+
+      for acc in &accounts {
+        if let Some(pid) = acc.proxy_pool_id.as_deref() {
+          if let Some(pool) = pools.iter().find(|p| p.id == pid) {
+            let pinned_id = acc
+              .proxy_pool_node_id
+              .as_deref()
+              .map(str::trim)
+              .filter(|s| !s.is_empty());
+            for p in &pool.proxies {
+              if crate::singbox_sidecar::parse_manual_singbox_node(p).is_some() {
+                continue;
+              }
+              let resolved = platform::resolve_proxy_url_template_with_session(
+                p,
+                acc.provider_id.as_str(),
+                &acc.uuid,
+                Some(&acc.alias),
+                acc.proxy_session_nonce.as_deref(),
+                true,
+              );
+              let is_pinned_manual =
+                pinned_id.is_some_and(|id| id.strip_prefix("manual:") == Some(p.as_str()));
+              mark_probe(resolved, is_pinned_manual);
+            }
+            for node in crate::singbox_sidecar::get_pool_local_nodes(&pool.id) {
+              let key = node.url.to_string();
+              if pool.bypass_tun {
+                singbox_bypass_keys.insert(key.clone());
+              }
+              let is_pinned = pinned_id.is_some_and(|id| id == node.node_id);
+              mark_probe(key, is_pinned);
+            }
+            continue;
+          }
+        }
+        if acc.proxy_pool_id.is_none()
+          && acc.proxy_via_relay
+          && (relay_enabled || acc.proxy_relay_url.is_some())
+        {
+          if let Some(chained) = crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid) {
+            let key = chained.to_string();
+            singbox_bypass_keys.insert(key.clone());
+            mark_probe(key, true);
+            continue;
+          }
+        }
+        if let Some(p) = acc.proxy_url.as_deref() {
+          let resolved = platform::resolve_proxy_url_template_with_session(
+            p,
+            acc.provider_id.as_str(),
+            &acc.uuid,
+            Some(&acc.alias),
+            acc.proxy_session_nonce.as_deref(),
+            true,
+          );
+          let probe_key = if acc.proxy_pool_id.is_none()
+            && !acc.proxy_via_relay
+            && acc.proxy_skip_system_proxy
+          {
+            platform::parse_account_proxy(&resolved)
+              .ok()
+              .flatten()
+              .and_then(|u| crate::proxy_bridge::resolve_local_http_proxy_direct(&u).ok())
+              .map(|u| u.to_string())
+              .unwrap_or(resolved)
+          } else {
+            resolved
+          };
+          mark_probe(probe_key, true);
+        }
+      }
+      (unique_proxies, singbox_bypass_keys)
+    };
+
+    let run_probes = |targets: HashMap<String, bool>| {
+      let entry_url = entry_url.clone();
+      async move {
+        #[cfg(desktop)]
+        let concurrency = 10usize;
+        #[cfg(not(desktop))]
+        let concurrency = 6usize;
+        let health_limit = Arc::new(tokio::sync::Semaphore::new(concurrency));
+        let mut tasks = Vec::with_capacity(targets.len());
+        for (proxy, check_target) in targets {
+          let target = entry_url.clone();
+          let limit = Arc::clone(&health_limit);
+          tasks.push(tokio::spawn(async move {
+            let _permit = limit.acquire_owned().await;
+            let res = match platform::probe_proxy_health(&target, &proxy, prefer_domestic, check_target)
+              .await
+            {
+              Ok(r) => r,
+              Err(e) => platform::ProxyHealthProbeResult {
+                status: platform::ProxyHealthStatus::Error,
+                latency_ms: None,
+                message: e,
+                hard_proxy_error: true,
+              },
+            };
+            (proxy, res)
+          }));
+        }
+        let mut map: HashMap<String, platform::ProxyHealthProbeResult> =
+          HashMap::with_capacity(tasks.len());
+        for task in tasks {
+          if let Ok((proxy, res)) = task.await {
+            map.insert(proxy, res);
+          }
+        }
+        map
+      }
+    };
+
+    let (unique_proxies, singbox_bypass_keys) = collect_probe_targets();
+    let mut result_map = run_probes(unique_proxies).await;
+    let mut used_bypass_fallback = false;
+
+    #[cfg(desktop)]
+    {
+      let all_bypass_failed = !singbox_bypass_keys.is_empty()
+        && crate::singbox_sidecar::is_using_bypass_interface()
+        && singbox_bypass_keys.iter().all(|k| {
+          result_map
+            .get(k)
+            .is_none_or(|r| r.status == platform::ProxyHealthStatus::Error)
+        });
+      if all_bypass_failed
+        && self
+          .sync_singbox_runtime_with_bypass_override(app, Some(true))
+          .await
+          .is_ok()
+      {
+        let (retry_targets, retry_sb_keys) = collect_probe_targets();
+        let retry_only_sb: HashMap<String, bool> = retry_targets
+          .into_iter()
+          .filter(|(k, _)| retry_sb_keys.contains(k))
+          .collect();
+        if !retry_only_sb.is_empty() {
+          let retry_map = run_probes(retry_only_sb).await;
+          let any_recovered = retry_map
+            .values()
+            .any(|r| r.status != platform::ProxyHealthStatus::Error);
+          if any_recovered {
+            for (k, v) in retry_map {
+              result_map.insert(k, v);
+            }
+            used_bypass_fallback = true;
+          } else {
+            let _ = self
+              .sync_singbox_runtime_with_bypass_override(app, Some(false))
+              .await;
+          }
+        }
+      }
+    }
+
+    let mut pool_target_status: HashMap<String, platform::ProxyHealthProbeResult> = HashMap::new();
+    let checked_pool_ids: HashSet<String> = accounts
+      .iter()
+      .filter(|a| {
+        a.proxy_pool_id.is_some()
+          && a
+            .proxy_pool_node_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|s| s.is_empty())
+      })
+      .filter_map(|a| a.proxy_pool_id.clone())
+      .collect();
+    for pool_id in checked_pool_ids {
+      let Some(pool) = pools.iter().find(|p| p.id == pool_id) else {
+        continue;
+      };
+      let mut best_key: Option<(u64, String)> = None;
+      for node in crate::singbox_sidecar::get_pool_local_nodes(&pool.id) {
+        if let Some(res) = result_map.get(node.url.as_str()) {
+          if res.status != platform::ProxyHealthStatus::Error {
+            let ms = res.latency_ms.unwrap_or(u64::MAX);
+            if best_key.as_ref().is_none_or(|(prev, _)| ms < *prev) {
+              best_key = Some((ms, node.url.to_string()));
+            }
+          }
+        }
+      }
+      if best_key.is_none() {
+        if let Some(sample_acc) = accounts
+          .iter()
+          .find(|a| a.proxy_pool_id.as_deref() == Some(pool.id.as_str()))
+        {
           for p in &pool.proxies {
             if crate::singbox_sidecar::parse_manual_singbox_node(p).is_some() {
               continue;
             }
-            unique_proxies.insert(platform::resolve_proxy_url_template_with_session(
+            let resolved = platform::resolve_proxy_url_template_with_session(
               p,
-              acc.provider_id.as_str(),
-              &acc.uuid,
-              Some(&acc.alias),
-              acc.proxy_session_nonce.as_deref(),
+              sample_acc.provider_id.as_str(),
+              &sample_acc.uuid,
+              Some(&sample_acc.alias),
+              sample_acc.proxy_session_nonce.as_deref(),
               true,
-            ));
+            );
+            if let Some(res) = result_map.get(&resolved) {
+              if res.status != platform::ProxyHealthStatus::Error {
+                let ms = res.latency_ms.unwrap_or(u64::MAX);
+                if best_key.as_ref().is_none_or(|(prev, _)| ms < *prev) {
+                  best_key = Some((ms, resolved));
+                }
+              }
+            }
           }
-          for u in crate::singbox_sidecar::get_pool_local_proxies(&pool.id) {
-            unique_proxies.insert(u.to_string());
-          }
-          continue;
         }
       }
-      if acc.proxy_pool_id.is_none()
-        && acc.proxy_via_relay
-        && (relay_enabled || acc.proxy_relay_url.is_some())
-      {
-        if let Some(chained) = crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid) {
-          unique_proxies.insert(chained.to_string());
-          continue;
+      if let Some((_, best_proxy)) = best_key {
+        if let Ok(target_res) = platform::probe_proxy_target_once(&entry_url, &best_proxy).await {
+          pool_target_status.insert(pool.id.clone(), target_res);
         }
-      }
-      if let Some(p) = acc.proxy_url.as_deref() {
-        let resolved = platform::resolve_proxy_url_template_with_session(
-          p,
-          acc.provider_id.as_str(),
-          &acc.uuid,
-          Some(&acc.alias),
-          acc.proxy_session_nonce.as_deref(),
-          true,
-        );
-        let probe_key = if acc.proxy_pool_id.is_none()
-          && !acc.proxy_via_relay
-          && acc.proxy_skip_system_proxy
-        {
-          platform::parse_account_proxy(&resolved)
-            .ok()
-            .flatten()
-            .and_then(|u| crate::proxy_bridge::resolve_local_http_proxy_direct(&u).ok())
-            .map(|u| u.to_string())
-            .unwrap_or(resolved)
-        } else {
-          resolved
-        };
-        unique_proxies.insert(probe_key);
       }
     }
 
-    let mut tasks = Vec::with_capacity(unique_proxies.len());
-    #[cfg(mobile)]
-    let health_limit = Arc::new(tokio::sync::Semaphore::new(8));
-    for proxy in unique_proxies {
-      let target = entry_url.clone();
-      #[cfg(mobile)]
-      let health_limit = Arc::clone(&health_limit);
-      tasks.push(tokio::spawn(async move {
-        #[cfg(mobile)]
-        let _permit = health_limit.acquire_owned().await;
-        let res = match platform::test_account_proxy(&target, &proxy).await {
-          Ok(r) => (r.ok, Some(r.latency_ms), r.message),
-          Err(e) => (false, None, e),
-        };
-        (proxy, res)
-      }));
-    }
-
-    let mut result_map: HashMap<String, (bool, Option<u64>, String)> = HashMap::new();
-    for task in tasks {
-      if let Ok((proxy, res)) = task.await {
-        result_map.insert(proxy, res);
+    let status_tag = |status: platform::ProxyHealthStatus| -> String {
+      match status {
+        platform::ProxyHealthStatus::Ok => "ok".to_string(),
+        platform::ProxyHealthStatus::Degraded => "degraded".to_string(),
+        platform::ProxyHealthStatus::Error => "error".to_string(),
       }
-    }
+    };
+    let fallback_suffix = if used_bypass_fallback {
+      " · 已自动回退常规路由"
+    } else {
+      ""
+    };
 
     let mut out = Vec::with_capacity(accounts.len());
     for acc in accounts {
@@ -1810,17 +2009,51 @@ impl SessionManager {
                 node.map(|n| n.url.to_string()),
               )
             };
-            let (ok, latency_ms, message) = proxy_key
+            let mut probe_res = proxy_key
               .as_deref()
               .and_then(|k| result_map.get(k))
               .cloned()
-              .unwrap_or((false, None, "绑定的代理池或指定节点不可用".to_string()));
+              .unwrap_or_else(|| {
+                let reason = if let Some(skip_reason) =
+                  crate::singbox_sidecar::get_skipped_pool_node_reason(&pool.id, node_id)
+                {
+                  format!("指定节点未通过 sing-box 校验：{skip_reason}")
+                } else if let Some(ref err) = runtime_sync_err {
+                  format!("代理池内核未就绪：{err}")
+                } else {
+                  "绑定的代理池或指定节点不可用".to_string()
+                };
+                platform::ProxyHealthProbeResult {
+                  status: platform::ProxyHealthStatus::Error,
+                  latency_ms: None,
+                  message: reason,
+                  hard_proxy_error: true,
+                }
+              });
+            if probe_res.status == platform::ProxyHealthStatus::Error
+              && !probe_res.hard_proxy_error
+              && runtime_sync_err.is_none()
+              && crate::singbox_sidecar::recent_runtime_stderr_hint().is_none()
+            {
+              probe_res.status = platform::ProxyHealthStatus::Degraded;
+              probe_res.message = format!(
+                "检测目标暂不可达（节点进程正常，未见代理故障：{}）",
+                probe_res.message
+              );
+            }
+            let ok = probe_res.status != platform::ProxyHealthStatus::Error;
+            let message = if ok && !fallback_suffix.is_empty() {
+              format!("{}{fallback_suffix}", probe_res.message)
+            } else {
+              probe_res.message
+            };
             out.push(AccountProxyHealthResult {
               provider_id: acc.provider_id,
               uuid: acc.uuid,
               configured: true,
               ok,
-              latency_ms,
+              status: Some(status_tag(probe_res.status)),
+              latency_ms: probe_res.latency_ms,
               message,
               route_label: matched_name.map(|name| format!("{} · {} (固定)", pool.name, name)),
             });
@@ -1829,6 +2062,7 @@ impl SessionManager {
           let mut best_ms: Option<u64> = None;
           let mut ok_count = 0usize;
           let mut total_nodes = 0usize;
+          let mut hard_err_count = 0usize;
           let mut first_err = None;
           for p in &pool.proxies {
             if crate::singbox_sidecar::parse_manual_singbox_node(p).is_some() {
@@ -1843,14 +2077,19 @@ impl SessionManager {
               acc.proxy_session_nonce.as_deref(),
               true,
             );
-            if let Some((ok, ms, msg)) = result_map.get(&resolved_p) {
-              if *ok {
+            if let Some(res) = result_map.get(&resolved_p) {
+              if res.status != platform::ProxyHealthStatus::Error {
                 ok_count += 1;
-                if let Some(m) = ms {
-                  best_ms = Some(best_ms.map_or(*m, |prev| prev.min(*m)));
+                if let Some(m) = res.latency_ms {
+                  best_ms = Some(best_ms.map_or(m, |prev| prev.min(m)));
                 }
-              } else if first_err.is_none() {
-                first_err = Some(msg.clone());
+              } else {
+                if res.hard_proxy_error {
+                  hard_err_count += 1;
+                }
+                if first_err.is_none() {
+                  first_err = Some(res.message.clone());
+                }
               }
             }
           }
@@ -1868,14 +2107,19 @@ impl SessionManager {
           for n in &sb_nodes {
             ordered_ids.push(n.node_id.clone());
             ordered_names.push(n.name.clone());
-            if let Some((ok, ms, msg)) = result_map.get(n.url.as_str()) {
-              if *ok {
+            if let Some(res) = result_map.get(n.url.as_str()) {
+              if res.status != platform::ProxyHealthStatus::Error {
                 ok_count += 1;
-                if let Some(m) = ms {
-                  best_ms = Some(best_ms.map_or(*m, |prev| prev.min(*m)));
+                if let Some(m) = res.latency_ms {
+                  best_ms = Some(best_ms.map_or(m, |prev| prev.min(m)));
                 }
-              } else if first_err.is_none() {
-                first_err = Some(msg.clone());
+              } else {
+                if res.hard_proxy_error {
+                  hard_err_count += 1;
+                }
+                if first_err.is_none() {
+                  first_err = Some(res.message.clone());
+                }
               }
             }
           }
@@ -1904,31 +2148,83 @@ impl SessionManager {
               if pinned { "固定" } else { "自动" }
             ))
           };
-          let ok = ok_count > 0;
           let route_prefix = route_label
             .as_ref()
             .map(|r| format!("[{r}] "))
             .unwrap_or_default();
-          let message = if ok {
-            format!(
-              "{route_prefix}代理池「{}」可用 ({}/{} 节点 · {}ms)",
-              pool.name,
-              ok_count,
-              total_nodes,
-              best_ms.unwrap_or(0)
-            )
+          let (ok, pool_status, message) = if ok_count > 0 {
+            match pool_target_status.get(&pool.id) {
+              Some(t_res) if t_res.status == platform::ProxyHealthStatus::Ok => (
+                true,
+                platform::ProxyHealthStatus::Ok,
+                format!(
+                  "{route_prefix}代理池「{}」可用 ({}/{} 节点 · {}ms{fallback_suffix})",
+                  pool.name,
+                  ok_count,
+                  total_nodes,
+                  best_ms.unwrap_or(0)
+                ),
+              ),
+              Some(t_res) => (
+                true,
+                platform::ProxyHealthStatus::Degraded,
+                format!(
+                  "{route_prefix}代理池「{}」节点已连通 ({}/{} 节点 · {}ms{fallback_suffix} · 目标站探测受限/不可达：{})",
+                  pool.name,
+                  ok_count,
+                  total_nodes,
+                  best_ms.unwrap_or(0),
+                  t_res.message
+                ),
+              ),
+              None => (
+                true,
+                platform::ProxyHealthStatus::Ok,
+                format!(
+                  "{route_prefix}代理池「{}」可用 ({}/{} 节点 · {}ms{fallback_suffix})",
+                  pool.name,
+                  ok_count,
+                  total_nodes,
+                  best_ms.unwrap_or(0)
+                ),
+              ),
+            }
           } else {
-            format!(
-              "{route_prefix}代理池「{}」全部节点不可用：{}",
-              pool.name,
-              first_err.unwrap_or_else(|| "连接失败".to_string())
-            )
+            let sb_stderr = crate::singbox_sidecar::recent_runtime_stderr_hint();
+            let err_detail = first_err
+              .or_else(|| runtime_sync_err.clone())
+              .or_else(|| sb_stderr.clone())
+              .unwrap_or_else(|| "连接失败".to_string());
+            let probe_target_only_unreachable = total_nodes > 0
+              && hard_err_count == 0
+              && runtime_sync_err.is_none()
+              && sb_stderr.is_none();
+            if probe_target_only_unreachable {
+              (
+                true,
+                platform::ProxyHealthStatus::Degraded,
+                format!(
+                  "{route_prefix}代理池「{}」检测目标暂不可达（代理进程运行正常，未见代理故障：{err_detail}）",
+                  pool.name
+                ),
+              )
+            } else {
+              (
+                false,
+                platform::ProxyHealthStatus::Error,
+                format!(
+                  "{route_prefix}代理池「{}」全部节点不可用：{err_detail}",
+                  pool.name
+                ),
+              )
+            }
           };
           out.push(AccountProxyHealthResult {
             provider_id: acc.provider_id,
             uuid: acc.uuid,
             configured: true,
             ok,
+            status: Some(status_tag(pool_status)),
             latency_ms: best_ms,
             message,
             route_label,
@@ -1941,17 +2237,37 @@ impl SessionManager {
         && (relay_enabled || acc.proxy_relay_url.is_some())
       {
         if let Some(chained) = crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid) {
-          let (ok, latency_ms, message) = result_map
+          let mut probe_res = result_map
             .get(chained.as_str())
             .cloned()
-            .unwrap_or((false, None, "中转链式代理未检测到状态".to_string()));
+            .unwrap_or_else(|| platform::ProxyHealthProbeResult {
+              status: platform::ProxyHealthStatus::Error,
+              latency_ms: None,
+              message: runtime_sync_err
+                .clone()
+                .unwrap_or_else(|| "中转链式代理未检测到状态".to_string()),
+              hard_proxy_error: true,
+            });
+          if probe_res.status == platform::ProxyHealthStatus::Error
+            && !probe_res.hard_proxy_error
+            && runtime_sync_err.is_none()
+            && crate::singbox_sidecar::recent_runtime_stderr_hint().is_none()
+          {
+            probe_res.status = platform::ProxyHealthStatus::Degraded;
+            probe_res.message = format!(
+              "检测目标暂不可达（中转代理进程正常，未见代理故障：{}）",
+              probe_res.message
+            );
+          }
+          let ok = probe_res.status != platform::ProxyHealthStatus::Error;
           out.push(AccountProxyHealthResult {
             provider_id: acc.provider_id,
             uuid: acc.uuid,
             configured: true,
             ok,
-            latency_ms,
-            message,
+            status: Some(status_tag(probe_res.status)),
+            latency_ms: probe_res.latency_ms,
+            message: probe_res.message,
             route_label: Some("中转 → 落地代理".to_string()),
           });
           continue;
@@ -1978,17 +2294,31 @@ impl SessionManager {
         } else {
           resolved_single
         };
-        let (ok, latency_ms, message) = result_map
+        let mut probe_res = result_map
           .get(&probe_key)
           .cloned()
-          .unwrap_or((false, None, "未检测到代理状态".to_string()));
+          .unwrap_or_else(|| platform::ProxyHealthProbeResult {
+            status: platform::ProxyHealthStatus::Error,
+            latency_ms: None,
+            message: "未检测到代理状态".to_string(),
+            hard_proxy_error: true,
+          });
+        if probe_res.status == platform::ProxyHealthStatus::Error && !probe_res.hard_proxy_error {
+          probe_res.status = platform::ProxyHealthStatus::Degraded;
+          probe_res.message = format!(
+            "检测目标暂不可达（未见代理鉴权/建连故障：{}）",
+            probe_res.message
+          );
+        }
+        let ok = probe_res.status != platform::ProxyHealthStatus::Error;
         out.push(AccountProxyHealthResult {
           provider_id: acc.provider_id,
           uuid: acc.uuid,
           configured: true,
           ok,
-          latency_ms,
-          message,
+          status: Some(status_tag(probe_res.status)),
+          latency_ms: probe_res.latency_ms,
+          message: probe_res.message,
           route_label: if is_direct_landing {
             Some("直连 → 落地代理".to_string())
           } else {
@@ -2001,6 +2331,7 @@ impl SessionManager {
           uuid: acc.uuid,
           configured: false,
           ok: true,
+          status: Some("ok".to_string()),
           latency_ms: None,
           message: "未配置独立代理（使用系统网络）".to_string(),
           route_label: None,

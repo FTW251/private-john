@@ -22864,5 +22864,496 @@ html:root[data-theme="dark"] .wx-desktop .wx-rail .wx-rail-util-btn.active > svg
   input[type="checkbox"].setting-checkbox::after {
     transition: none !important;
   }
+
+  .sd-wood-knob-btn {
+    transition: none !important;
+  }
+}
+
+/* ==========================================================================
+   §18 Empty-state Add Account Onboard (Stardew warm cabin welcome)
+   ========================================================================== */
+
+.sd-empty-onboard,
+.wx-desktop .wx-stage-primary.is-empty-onboard {
+  position: relative;
+  isolation: isolate;
+}
+
+.sd-empty-onboard.right-placeholder,
+.wx-desktop .wx-stage-primary.is-empty-onboard {
+  background-color: #F6EFE2;
+  background-image:
+    linear-gradient(118deg, rgba(232, 190, 122, 0.035) 0%, transparent 42%, rgba(107, 142, 112, 0.02) 100%),
+    radial-gradient(ellipse 90% 70% at 50% 12%, rgba(255, 252, 244, 0.85) 0%, transparent 62%),
+    radial-gradient(circle at 8% 92%, rgba(122, 78, 45, 0.04) 0%, transparent 38%),
+    radial-gradient(circle at 92% 88%, rgba(122, 78, 45, 0.05) 0%, transparent 40%);
+  box-shadow: inset 0 0 120px rgba(60, 35, 20, 0.06);
+}
+
+html:root[data-theme="dark"] .sd-empty-onboard.right-placeholder,
+html:root[data-theme="dark"] .wx-desktop .wx-stage-primary.is-empty-onboard {
+  background-color: #221912;
+  background-image:
+    radial-gradient(ellipse 72% 58% at 50% 38%, rgba(232, 190, 122, 0.08) 0%, transparent 68%),
+    radial-gradient(circle at 12% 88%, rgba(60, 35, 20, 0.35) 0%, transparent 42%),
+    radial-gradient(circle at 88% 10%, rgba(60, 35, 20, 0.28) 0%, transparent 38%);
+  box-shadow: inset 0 0 100px rgba(0, 0, 0, 0.22);
+}
+
+.sd-empty-onboard.right-placeholder::before,
+.sd-empty-onboard.wx-empty-col::before,
+.sd-empty-onboard.empty-list::before,
+.sd-empty-onboard--list::before {
+  display: none !important;
+}
+
+.sd-empty-onboard-scene {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.sd-empty-deco {
+  position: absolute;
+  opacity: 0.14;
+  image-rendering: pixelated;
+}
+
+.sd-empty-deco--plant {
+  left: 6%;
+  bottom: 10%;
+  width: 28px;
+  height: 36px;
+  border-radius: 2px;
+  background:
+  linear-gradient(#6B8E70, #6B8E70) 12px 18px / 6px 14px no-repeat,
+  radial-gradient(circle at 50% 30%, #56775B 0 40%, transparent 42%) 0 0 / 28px 20px no-repeat;
+}
+
+.sd-empty-deco--mug {
+  right: 8%;
+  top: 14%;
+  width: 22px;
+  height: 18px;
+  border: 2px solid #7A4E2D;
+  border-radius: 0 0 6px 6px;
+  background: linear-gradient(180deg, #E8D4B4 0%, #D7BA90 100%);
+  box-shadow: 3px -4px 0 0 rgba(122, 78, 45, 0.25);
+}
+
+.sd-empty-bulletin-card {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 460px);
+  margin: 0 auto;
+  padding: 32px 30px 28px;
+  border-radius: 16px;
+  background: #FFFDF7;
+  border: 2px solid #7A4E2D;
+  box-shadow:
+    0 4px 0 rgba(60, 35, 20, 0.1),
+    0 10px 24px rgba(60, 35, 20, 0.16);
+}
+
+.sd-empty-rivet {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: #6E3F1A;
+  box-shadow: 0 1px 0 rgba(255, 252, 244, 0.35);
+  z-index: 2;
+}
+
+.sd-empty-rivet.is-tl {
+  top: 10px;
+  left: 10px;
+}
+
+.sd-empty-rivet.is-tr {
+  top: 10px;
+  right: 10px;
+}
+
+.sd-empty-rivet.is-bl {
+  bottom: 10px;
+  left: 10px;
+}
+
+.sd-empty-rivet.is-br {
+  bottom: 10px;
+  right: 10px;
+}
+
+html:root[data-theme="dark"] .sd-empty-bulletin-card {
+  background: #2E2219;
+  border-color: #8C6239;
+  box-shadow:
+    0 4px 0 rgba(0, 0, 0, 0.28),
+    0 10px 24px rgba(0, 0, 0, 0.38);
+}
+
+.sd-empty-bulletin-brand {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.sd-empty-rainbow-arc {
+  width: 108px;
+  height: auto;
+  display: block;
+}
+
+.sd-empty-plaque.sd-wood-plaque {
+  background: #E8BE7A;
+  color: #3C2314;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 3px 14px;
+}
+
+html:root[data-theme="dark"] .sd-empty-plaque.sd-wood-plaque {
+  color: #3C2314;
+}
+
+.sd-empty-onboard-title {
+  margin: 0 0 10px;
+  font-size: clamp(17px, 2.4vw, 19px);
+  font-weight: 700;
+  line-height: 1.45;
+  color: #3C2314;
+  text-align: center;
+}
+
+html:root[data-theme="dark"] .sd-empty-onboard-title {
+  color: #F5E9D6;
+}
+
+.sd-empty-onboard-sub {
+  margin: 0 0 22px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: #6E4F37;
+  text-align: center;
+}
+
+html:root[data-theme="dark"] .sd-empty-onboard-sub {
+  color: #C9B49A;
+}
+
+.sd-empty-onboard-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.sd-wood-knob-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 2px solid #7A4E2D;
+  font-size: 14px;
+  font-weight: 650;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  box-shadow: 0 3px 0 rgba(60, 35, 20, 0.22);
+  transition:
+    background-color var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow var(--dur-fast, 160ms) var(--ease-cozy, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.sd-wood-knob-btn.is-primary {
+  background: #6B8E70;
+  color: #FFFDF7;
+}
+
+.sd-wood-knob-btn.is-primary:hover {
+  background: #56775B;
+  transform: translateY(-1px);
+}
+
+.sd-wood-knob-btn.is-secondary {
+  background: #E8D4B4;
+  color: #3C2314;
+}
+
+html:root[data-theme="dark"] .sd-wood-knob-btn.is-secondary {
+  background: #3B2B1E;
+  color: #F5E9D6;
+}
+
+.sd-wood-knob-btn.is-secondary:hover {
+  filter: brightness(1.03);
+  transform: translateY(-1px);
+}
+
+.sd-wood-knob-btn:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.sd-empty-onboard-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #9A7E64;
+  text-align: center;
+}
+
+html:root[data-theme="dark"] .sd-empty-onboard-hint {
+  color: #9A7E64;
+}
+
+.sd-empty-onboard.right-placeholder {
+  padding: 28px 20px 36px;
+}
+
+.sd-empty-onboard--mobile.empty-list,
+.sd-empty-onboard--list.wx-empty-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 14px 28px;
+  min-height: min(72vh, 520px);
+  background-color: #F6EFE2;
+}
+
+html:root[data-theme="dark"] .sd-empty-onboard--mobile.empty-list,
+html:root[data-theme="dark"] .sd-empty-onboard--list.wx-empty-col {
+  background-color: #221912;
+}
+
+@media (min-width: 520px) {
+  .sd-empty-onboard-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .sd-wood-knob-btn {
+    flex: 1 1 calc(50% - 5px);
+  }
+
+  .sd-wood-knob-btn.is-primary {
+    flex: 1 1 100%;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   §19 Account loading stage — Cozy bulletin card, Rainbow Arc, sage bar
+   -------------------------------------------------------------------------- */
+@keyframes sd-load-arc-wave {
+  0%,
+  100% {
+    opacity: 0.42;
+    stroke-dashoffset: 72;
+  }
+  50% {
+    opacity: 1;
+    stroke-dashoffset: 8;
+  }
+}
+
+@keyframes sd-load-progress-shuttle {
+  0% {
+    transform: translateX(-115%);
+  }
+  100% {
+    transform: translateX(290%);
+  }
+}
+
+@keyframes sd-load-arc-breathe-static {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.sd-account-loading.right-placeholder {
+  background-color: #F6EFE2;
+  background-image:
+    linear-gradient(118deg, rgba(232, 190, 122, 0.04) 0%, transparent 45%, rgba(107, 142, 112, 0.025) 100%),
+    radial-gradient(ellipse 88% 68% at 50% 14%, rgba(255, 252, 244, 0.82) 0%, transparent 64%),
+    radial-gradient(circle at 10% 92%, rgba(122, 78, 45, 0.05) 0%, transparent 40%),
+    radial-gradient(circle at 90% 88%, rgba(122, 78, 45, 0.06) 0%, transparent 42%);
+  box-shadow: inset 0 0 120px rgba(60, 35, 20, 0.07);
+}
+
+html:root[data-theme="dark"] .sd-account-loading.right-placeholder {
+  background-color: #221912;
+  background-image:
+    radial-gradient(ellipse 74% 60% at 50% 36%, rgba(232, 190, 122, 0.08) 0%, transparent 70%),
+    radial-gradient(circle at 14% 88%, rgba(60, 35, 20, 0.38) 0%, transparent 44%),
+    radial-gradient(circle at 86% 12%, rgba(60, 35, 20, 0.3) 0%, transparent 40%);
+  box-shadow: inset 0 0 100px rgba(0, 0, 0, 0.24);
+}
+
+.sd-account-loading.right-placeholder::before,
+.sd-account-loading .stage-card::before {
+  display: none !important;
+}
+
+.sd-account-loading .sd-load-bulletin-card.stage-card {
+  position: relative;
+  box-sizing: border-box;
+  width: min(100%, 360px);
+  max-width: 380px;
+  padding: 30px 28px 28px;
+  gap: 14px;
+  border-radius: 16px;
+  background: #FFFDF7;
+  border: 2px solid #7A4E2D;
+  box-shadow:
+    0 4px 0 rgba(60, 35, 20, 0.1),
+    0 10px 24px rgba(60, 35, 20, 0.16);
+}
+
+html:root[data-theme="dark"] .sd-account-loading .sd-load-bulletin-card.stage-card {
+  background: #2E2219;
+  border-color: #8C6239;
+  box-shadow:
+    0 4px 0 rgba(12, 8, 5, 0.35),
+    0 10px 24px rgba(12, 8, 5, 0.45);
+}
+
+html:root[data-theme="dark"] .sd-account-loading .sd-empty-rivet {
+  background: #5C3818;
+}
+
+.sd-account-loading .sd-load-arc-brand {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  margin-bottom: 2px;
+}
+
+.sd-load-rainbow-arc {
+  width: 108px;
+  height: auto;
+  display: block;
+}
+
+.sd-load-rainbow-arc .sd-arc-stroke {
+  stroke-dasharray: 40 60;
+  animation: sd-load-arc-wave 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.sd-load-rainbow-arc .sd-arc-stroke--1 {
+  animation-delay: 0s;
+}
+
+.sd-load-rainbow-arc .sd-arc-stroke--2 {
+  animation-delay: 0.12s;
+}
+
+.sd-load-rainbow-arc .sd-arc-stroke--3 {
+  animation-delay: 0.24s;
+}
+
+.sd-load-rainbow-arc .sd-arc-stroke--4 {
+  animation-delay: 0.36s;
+}
+
+.sd-account-loading .sd-load-status-line.placeholder-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: #3C2314;
+  letter-spacing: 0;
+}
+
+html:root[data-theme="dark"] .sd-account-loading .sd-load-status-line.placeholder-title {
+  color: #F5E9D6;
+}
+
+.sd-account-loading .sd-load-nameplate {
+  display: inline-block;
+  margin: 0 1px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #F4E4C1;
+  color: #3C2314;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  vertical-align: baseline;
+}
+
+html:root[data-theme="dark"] .sd-account-loading .sd-load-nameplate {
+  background: #4A3624;
+  color: #F5E9D6;
+}
+
+.sd-account-loading .sd-load-subcopy.placeholder-desc {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #6E4F37;
+  max-width: 32ch;
+}
+
+html:root[data-theme="dark"] .sd-account-loading .sd-load-subcopy.placeholder-desc {
+  color: #C9B296;
+}
+
+.sd-account-loading .sd-load-progress-track.progress-track {
+  width: 100%;
+  max-width: 280px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 999px;
+  background: #EFE4D0;
+  box-shadow: inset 0 0 0 1px #D8C5A8;
+}
+
+html:root[data-theme="dark"] .sd-account-loading .sd-load-progress-track.progress-track {
+  background: #1B130E;
+  box-shadow: inset 0 0 0 1px #6E4F37;
+}
+
+.sd-account-loading .sd-load-progress-fill.progress-bar {
+  width: 42%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #E8BE7A 0%, #6B8E70 100%);
+  animation: sd-load-progress-shuttle 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+html:root[data-theme="dark"] .sd-account-loading .sd-load-progress-fill.progress-bar {
+  background: linear-gradient(90deg, #E8BE7A 0%, #7FA684 100%);
+}
+
+html.sd-doc-hidden .sd-load-rainbow-arc .sd-arc-stroke,
+html.sd-doc-hidden .sd-account-loading .sd-load-progress-fill {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-load-rainbow-arc .sd-arc-stroke {
+    stroke-dashoffset: 0;
+    stroke-dasharray: none;
+    animation: sd-load-arc-breathe-static 2.4s ease-in-out infinite;
+  }
+
+  .sd-account-loading .sd-load-progress-fill {
+    width: 55%;
+    transform: none;
+    animation: none;
+    opacity: 0.85;
+  }
 }
 

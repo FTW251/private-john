@@ -209,6 +209,8 @@ pub struct AccountProxyHealthResult {
   pub uuid: String,
   pub configured: bool,
   pub ok: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub status: Option<String>,
   pub latency_ms: Option<u64>,
   pub message: String,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -3101,6 +3103,15 @@ impl SessionManager {
   }
 
   pub(crate) async fn sync_singbox_runtime(&self, app: &AppHandle) -> Result<(), String> {
+    self.sync_singbox_runtime_with_bypass_override(app, None).await
+  }
+
+  #[cfg_attr(not(desktop), allow(unused_variables))]
+  pub(crate) async fn sync_singbox_runtime_with_bypass_override(
+    &self,
+    app: &AppHandle,
+    force_no_bypass: Option<bool>,
+  ) -> Result<(), String> {
     #[cfg(desktop)]
     {
       let (pools, relay_proxy, accounts) = {
@@ -3111,7 +3122,14 @@ impl SessionManager {
           locked.store.accounts.clone(),
         )
       };
-      crate::singbox_sidecar::sync_runtime(app, &pools, &relay_proxy, &accounts).await?;
+      crate::singbox_sidecar::sync_runtime_with_bypass_override(
+        app,
+        &pools,
+        &relay_proxy,
+        &accounts,
+        force_no_bypass,
+      )
+      .await?;
       let store_snapshot = {
         let locked = self.inner.lock().await;
         locked.store.clone()

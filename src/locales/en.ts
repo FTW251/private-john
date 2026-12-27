@@ -899,6 +899,14 @@ export const english = {
   "手机验证码": "Phone code",
   "扫码登录": "QR code",
   "Cookie 导入": "Import Cookie",
+  "办公室已就绪，迎接你的第一位同事吧": "Your office is ready — welcome your first teammate",
+  "添加一个 AI 账号即可入驻独立工位，支持单聊、一键群发与实时额度看板。":
+    "Add an AI account to claim a private desk — direct chat, one-click broadcast, and live quota dashboard included.",
+  "+ 添加第一个账号": "+ Add Your First Account",
+  "浏览支持平台": "Browse Supported Platforms",
+  "提示：若 Google 登录受限，可在浏览器登录后通过 Cookie 导入快速入驻。":
+    "Tip: If Google sign-in is restricted, sign in in your browser and use Import Cookie to get started quickly.",
+  "右侧欢迎卡可添加第一位 AI 同事": "Use the welcome card on the right to add your first AI teammate",
   "正在等待默认浏览器授权...": "Waiting for sign-in in your browser...",
   "打开默认浏览器登录": "Sign in with your default browser",
   "手动打开登录页": "Open sign-in page",
