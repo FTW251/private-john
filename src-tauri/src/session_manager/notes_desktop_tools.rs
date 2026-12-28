@@ -96,6 +96,7 @@ impl SessionManager {
       .map(|s| s.chars().take(80).collect::<String>());
     let clean_id = raw_id.map(str::trim).filter(|s| !s.is_empty());
     let now = now_ms();
+    let update_visibility = visibility.is_some();
     let vis = visibility.unwrap_or(NoteVisibility::All);
     let mut allowed: Vec<String> = allowed_account_ids.unwrap_or_default();
     allowed.retain(|id| !id.trim().is_empty());
@@ -116,7 +117,7 @@ impl SessionManager {
           if source_label.is_some() {
             existing.source_label = source_label;
           }
-          if visibility.is_some() {
+          if update_visibility {
             existing.visibility = vis.clone();
             existing.allowed_account_ids = allowed.clone();
           }
@@ -200,15 +201,17 @@ impl SessionManager {
     }
     let snap = {
       let mut locked = self.inner.lock().await;
-      let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == clean_id) else {
-        return Err("未找到该笔记".to_string());
+      let note = {
+        let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == clean_id) else {
+          return Err("未找到该笔记".to_string());
+        };
+        existing.visibility = visibility;
+        existing.allowed_account_ids = allowed;
+        existing.updated_at_ms = now_ms();
+        existing.clone()
       };
-      existing.visibility = visibility;
-      existing.allowed_account_ids = allowed;
-      existing.updated_at_ms = now_ms();
       locked.persist_metadata()?;
       self.mark_store_dirty();
-      let note = existing.clone();
       let note_id = note.id.clone();
       Self::spawn_self_hosted_event_push(
         app,

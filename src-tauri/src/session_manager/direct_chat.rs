@@ -2115,7 +2115,7 @@ impl SessionManager {
         ctx_prompt = Some(format!("{wf_prefix}\n\n{base_user}"));
       }
       if locked.store.settings.ai_note_access_enabled {
-        let caller = note_agent::format_caller_account_id(key);
+        let caller = note_agent::format_caller_account_id(&key);
         let note_prefix =
           note_agent::build_note_index_prompt(&locked.store.notes, Some(caller.as_str()));
         let base_user = ctx_prompt.take().unwrap_or_else(|| {
@@ -4174,7 +4174,7 @@ impl SessionManager {
         ctx_prompt = Some(format!("{wf_prefix}\n\n{base_user}"));
       }
       if locked.store.settings.ai_note_access_enabled {
-        let caller = note_agent::format_caller_account_id(key);
+        let caller = note_agent::format_caller_account_id(&key);
         let note_prefix =
           note_agent::build_note_index_prompt(&locked.store.notes, Some(caller.as_str()));
         let base_user = ctx_prompt.take().unwrap_or_else(|| {
