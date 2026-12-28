@@ -78,9 +78,12 @@ import "./dispatch.css";
 import {
   OFFICE_SEATS,
   renderOfficeHtml,
+  setOfficeManagerBindingResolver,
+  setOfficeManagerBindings,
   startOfficeAnimations,
   triggerOfficeHotspotChat,
   type OfficeAgentInput,
+  type OfficeManagerBinding,
 } from "./office";
 import {
   bindOfficeCharacterCardActions,
@@ -6709,6 +6712,95 @@ function renderDesktopNotesTab(state: ManagerSnapshot, query: string): string {
 }
 
 
+function resolveOfficeManagerBindings(state: ManagerSnapshot): OfficeManagerBinding[] {
+  const providerMap = new Map(state.providers.map((p) => [p.id, p]));
+  const nowMs = Date.now();
+
+  const matchManager = (
+    managerId: string,
+    tokens: readonly string[],
+  ): OfficeManagerBinding => {
+    const matchesText = (raw?: string | null): boolean => {
+      if (!raw) return false;
+      const lower = raw.toLowerCase();
+      return tokens.some((tok) => lower.includes(tok));
+    };
+
+    const matchedAccounts = state.accounts.filter((acc) => {
+      const prov = providerMap.get(acc.providerId);
+      return (
+        matchesText(acc.providerId) ||
+        matchesText(prov?.name) ||
+        matchesText(prov?.shortName) ||
+        matchesText(acc.alias)
+      );
+    });
+
+    if (matchedAccounts.length > 0) {
+      const isAccAuthInvalid = (acc: AccountRecord): boolean => {
+        if (acc.authState === "logged_out") return true;
+        if (
+          typeof acc.cookieExpiresAtMs === "number" &&
+          acc.cookieExpiresAtMs > 0 &&
+          acc.cookieExpiresAtMs <= nowMs
+        ) {
+          return true;
+        }
+        return false;
+      };
+      // 优先挑选鉴权有效的账号（已绑定但离线不算未绑定，仍可点击）
+      const chosen =
+        matchedAccounts.find((a) => !isAccAuthInvalid(a)) ?? matchedAccounts[0];
+      const presence = resolveAccountPresence(state, chosen);
+      return {
+        managerId,
+        boundAccountId: `acc:${chosen.providerId}:${chosen.uuid}`,
+        authInvalid: isAccAuthInvalid(chosen),
+        presence: presence.state,
+        presenceLabel: presence.label,
+      };
+    }
+
+    const matchedExts = (state.externalAgents ?? []).filter(
+      (ext) =>
+        matchesText(ext.name) ||
+        matchesText(ext.command) ||
+        matchesText(ext.model) ||
+        matchesText(ext.providerPreset),
+    );
+    if (matchedExts.length > 0) {
+      const isExtValid = (ext: ExternalAgentRecord): boolean =>
+        ext.kind === "local_cli"
+          ? Boolean(ext.command?.trim())
+          : Boolean(ext.apiKey?.trim() && ext.baseUrl?.trim());
+      const chosen = matchedExts.find(isExtValid) ?? matchedExts[0];
+      const valid = isExtValid(chosen);
+      return {
+        managerId,
+        boundAccountId: valid ? `ext:${chosen.id}` : null,
+        authInvalid: !valid,
+        presence: valid ? "online" : "offline",
+        presenceLabel: valid ? t("在线") : t("未配置"),
+      };
+    }
+
+    return {
+      managerId,
+      boundAccountId: null,
+      authInvalid: false,
+      presence: "offline",
+      presenceLabel: t("未绑定"),
+    };
+  };
+
+  return [
+    matchManager("mgr-codex", ["codex"]),
+    matchManager("mgr-muse", ["muse"]),
+    matchManager("mgr-grok", ["grok", "claude"]),
+    matchManager("mgr-antigravity", ["antigravity", "anti-gravity"]),
+  ];
+}
+
 function renderDesktopOffice(state: ManagerSnapshot): string {
   const enabledProviders = new Map(
     state.providers.filter((p) => p.enabled).map((p) => [p.id, p])
@@ -6735,7 +6827,15 @@ function renderDesktopOffice(state: ManagerSnapshot): string {
   if (officePage < 0) officePage = 0;
   const pageAgents = agents.slice(officePage * OFFICE_SEATS, (officePage + 1) * OFFICE_SEATS);
   const onlineCount = agents.filter((a) => a.presence === "online").length;
-  return renderOfficeHtml(pageAgents, officePage, pageCount, agents.length, onlineCount);
+  const managerBindings = resolveOfficeManagerBindings(state);
+  return renderOfficeHtml(
+    pageAgents,
+    officePage,
+    pageCount,
+    agents.length,
+    onlineCount,
+    managerBindings
+  );
 }
 
 function buildMatrixSnapshotInput(state: ManagerSnapshot): MatrixSnapshotInput {
@@ -20028,6 +20128,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     },
   });
 
+  setOfficeManagerBindingResolver(() =>
+    snapshot ? resolveOfficeManagerBindings(snapshot) : []
+  );
   startOfficeAnimations();
   document.querySelectorAll<HTMLElement>(".office-hotspot").forEach((el) => {
     el.addEventListener("click", () => {
@@ -31435,6 +31538,7 @@ async function bootstrap(): Promise<void> {
     if (!isSnapshotNewerOrEqual(nextSnapshot)) {
       return;
     }
+    setOfficeManagerBindings(resolveOfficeManagerBindings(nextSnapshot));
     if (imeComposing) {
       const ae = document.activeElement;
       if (!ae || (ae.tagName !== "INPUT" && ae.tagName !== "TEXTAREA")) {

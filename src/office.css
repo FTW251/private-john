@@ -129,6 +129,51 @@
   pointer-events: none;
 }
 
+/* SPEC §27.2：四位管理者无障碍焦点层（未绑定时 Tab 跳过、aria-disabled="true"、cursor: not-allowed） */
+.office-manager-a11y {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.office-manager-hit {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  pointer-events: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.office-manager-hit:focus-visible {
+  outline: 2px solid #e8be7a;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.office-manager-hit.is-disabled {
+  filter: grayscale(70%);
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+  outline: none;
+}
+
+.office-manager-hit.is-disabled:hover,
+.office-manager-hit.is-disabled:focus,
+.office-manager-hit.is-disabled:focus-visible {
+  transform: none;
+  box-shadow: none;
+  outline: none;
+  filter: grayscale(70%);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .office-page-btn {
   border: 2px solid var(--border-wood, #7A4E2D);
   background: var(--bg-surface, #FFFDF7);
@@ -618,7 +663,7 @@
   }
 }
 
-/* ---------- SPEC §24：点击小人角色卡片 ---------- */
+/* ---------- SPEC §24 & §27.1：点击小人角色卡片（暖色化羊皮纸配色） ---------- */
 .office-char-backdrop {
   position: absolute;
   inset: 0;
@@ -635,13 +680,24 @@
 }
 
 .office-char-card {
-  --office-char-bg: #fffdf7;
+  --office-char-bg: #fff3dc;
   --office-char-border: #7a4e2d;
+  --office-char-inner-border: #c89b6a;
   --office-char-rivet: #6e3f1a;
   --office-char-name: #3c2314;
-  --office-char-task-bg: #f6efe2;
-  --office-char-task-text: #6e4f37;
-  --office-char-avatar-bg: #e8d4b4;
+  --office-char-task-bg: #f7e3bc;
+  --office-char-task-text: #5c3a21;
+  --office-char-secondary-text: #8a6a4a;
+  --office-char-avatar-bg: #f3dfb8;
+  --office-char-btn-sec-bg: #f3dfb8;
+  --office-char-btn-sec-hover: #efd29e;
+  --office-char-btn-sec-text: #3c2314;
+  --office-char-btn-primary-bg: #6b8e70;
+  --office-char-btn-primary-hover: #56775b;
+  --office-char-btn-primary-text: #fff3dc;
+  --office-char-btn-meet-bg: #e8be7a;
+  --office-char-btn-meet-hover: #dfb062;
+  --office-char-btn-meet-text: #3c2314;
   position: absolute;
   z-index: 40;
   box-sizing: border-box;
@@ -653,8 +709,9 @@
   border: 2px solid var(--office-char-border);
   background: var(--office-char-bg);
   box-shadow:
-    0 4px 0 rgba(60, 35, 20, 0.12),
-    0 12px 28px rgba(60, 35, 20, 0.24);
+    inset 0 0 0 1px var(--office-char-inner-border),
+    0 4px 0 rgba(60, 35, 20, 0.14),
+    0 12px 28px rgba(60, 35, 20, 0.28);
   opacity: 0;
   transform: scale(0.95);
   transform-origin: center bottom;
@@ -684,13 +741,24 @@
 }
 
 :root[data-theme="dark"] .office-char-card {
-  --office-char-bg: #2e2219;
+  --office-char-bg: #3a2618;
   --office-char-border: #8c6239;
+  --office-char-inner-border: #6e4a2a;
   --office-char-rivet: #5c3818;
-  --office-char-name: #f5e9d6;
-  --office-char-task-bg: #221912;
-  --office-char-task-text: #c9b296;
-  --office-char-avatar-bg: #3a2a1e;
+  --office-char-name: #f7e3bc;
+  --office-char-task-bg: #2e1d12;
+  --office-char-task-text: #e8d4b4;
+  --office-char-secondary-text: #c8a87e;
+  --office-char-avatar-bg: #4a3220;
+  --office-char-btn-sec-bg: #4a3220;
+  --office-char-btn-sec-hover: #5c3f28;
+  --office-char-btn-sec-text: #f7e3bc;
+  --office-char-btn-primary-bg: #6b8e70;
+  --office-char-btn-primary-hover: #56775b;
+  --office-char-btn-primary-text: #fff3dc;
+  --office-char-btn-meet-bg: #e8be7a;
+  --office-char-btn-meet-hover: #dfb062;
+  --office-char-btn-meet-text: #3c2314;
 }
 
 .office-char-rivet {
@@ -776,7 +844,7 @@
   width: 44px;
   height: 44px;
   border-radius: 10px;
-  border: 2px solid #7a4e2d;
+  border: 2px solid var(--office-char-border);
   background-color: var(--office-char-avatar-bg);
   background-repeat: no-repeat;
   background-position: center;
@@ -859,12 +927,12 @@
   border-radius: 8px;
   padding: 8px 10px;
   background: var(--office-char-task-bg);
-  border: 1px solid var(--border-soft, #d8c5a8);
+  border: 1px solid var(--office-char-inner-border);
 }
 
 .office-char-task-label {
   font-size: 11px;
-  color: #9a7e64;
+  color: var(--office-char-secondary-text);
   margin-bottom: 4px;
 }
 
@@ -890,7 +958,7 @@
   font-size: 12px;
   font-weight: 600;
   border: 1.5px solid var(--office-char-border);
-  box-shadow: 0 2px 0 rgba(60, 35, 20, 0.18);
+  box-shadow: 0 2px 0 rgba(60, 35, 20, 0.22);
   cursor: pointer;
   transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
@@ -901,30 +969,19 @@
 }
 
 .office-char-btn.is-primary {
-  background: #6b8e70;
-  color: #fffdf7;
+  background: var(--office-char-btn-primary-bg);
+  color: var(--office-char-btn-primary-text);
 }
 .office-char-btn.is-primary:hover {
-  background: #56775b;
+  background: var(--office-char-btn-primary-hover);
 }
 
 .office-char-btn.is-secondary {
-  background: #e8d4b4;
-  color: #3c2314;
+  background: var(--office-char-btn-sec-bg);
+  color: var(--office-char-btn-sec-text);
 }
 .office-char-btn.is-secondary:hover {
-  background: #dec49b;
-}
-
-:root[data-theme="dark"] .office-char-btn.is-primary {
-  background: #7fa684;
-}
-:root[data-theme="dark"] .office-char-btn.is-primary:hover {
-  background: #6b8e70;
-}
-:root[data-theme="dark"] .office-char-btn.is-secondary {
-  background: #3a2a1e;
-  color: #f5e9d6;
+  background: var(--office-char-btn-sec-hover);
 }
 
 .office-char-meeting-btn {
@@ -932,17 +989,17 @@
   height: 36px;
   border-radius: 10px;
   border: 2px solid var(--office-char-border);
-  background: #e8be7a;
-  color: #3c2314;
+  background: var(--office-char-btn-meet-bg);
+  color: var(--office-char-btn-meet-text);
   font-size: 12.5px;
   font-weight: 700;
-  box-shadow: 0 2px 0 rgba(60, 35, 20, 0.22);
+  box-shadow: 0 2px 0 rgba(60, 35, 20, 0.28);
   cursor: pointer;
   transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 
 .office-char-meeting-btn:hover {
-  background: #dfb062;
+  background: var(--office-char-btn-meet-hover);
 }
 
 .office-char-meeting-btn:active {
@@ -950,9 +1007,21 @@
   box-shadow: none;
 }
 
-:root[data-theme="dark"] .office-char-meeting-btn {
-  background: #c99550;
-  color: #221912;
+:root[data-theme="dark"] .office-char-presence-pill.is-online {
+  background: rgba(107, 142, 112, 0.28);
+  color: #cfe4d1;
+}
+:root[data-theme="dark"] .office-char-presence-pill.is-low {
+  background: rgba(232, 190, 122, 0.24);
+  color: #f7e3bc;
+}
+:root[data-theme="dark"] .office-char-presence-pill.is-limited {
+  background: rgba(200, 109, 81, 0.28);
+  color: #f8d4c8;
+}
+:root[data-theme="dark"] .office-char-presence-pill.is-offline {
+  background: rgba(200, 168, 126, 0.18);
+  color: #c8a87e;
 }
 
 @media (max-width: 640px) {

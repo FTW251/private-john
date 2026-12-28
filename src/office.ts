@@ -64,9 +64,45 @@ import {
   repositionOfficeCharacterCard,
   type OfficeCharacterCardTarget,
 } from "./office-character-card";
-import { OfficeGameController } from "./office-game-mode";
+import {
+  MUSE_DESK_EXEC_Y,
+  MUSE_SEAT_POS,
+  OfficeGameController,
+  type ActorFootprint,
+} from "./office-game-mode";
 
 export type OfficePresence = "online" | "low" | "limited" | "offline" | "unknown";
+
+export interface OfficeManagerBinding {
+  managerId: string;
+  /** 绑定账号稳定 ID；null 或空字符串视为未绑定 */
+  boundAccountId: string | null;
+  /** 绑定账号鉴权是否失效（true=鉴权失效视为未绑定；已绑定但离线 authInvalid=false 仍可点击） */
+  authInvalid?: boolean;
+  /** 绑定账号在线态（仅展示用，不影响未绑定禁用判定） */
+  presence?: OfficePresence;
+  presenceLabel?: string;
+}
+
+/** SPEC §27.2：受账号绑定约束的管理者（Codex / Anti-Gravity / Claude 及非主角 Grok；Muse 主角与普通员工不受影响） */
+const BINDING_GATED_MANAGER_IDS = new Set<string>([
+  "mgr-codex",
+  "mgr-antigravity",
+  "mgr-claude",
+  "mgr-grok",
+]);
+
+export function isManagerUnboundDisabled(
+  managerId: string,
+  binding?: OfficeManagerBinding | null,
+): boolean {
+  if (!BINDING_GATED_MANAGER_IDS.has(managerId)) return false;
+  if (!binding) return true;
+  const id = typeof binding.boundAccountId === "string" ? binding.boundAccountId.trim() : "";
+  if (!id) return true;
+  if (binding.authInvalid === true) return true;
+  return false;
+}
 
 export interface OfficeAgentInput {
   key: string;
@@ -251,11 +287,29 @@ function updateAgentPlate(nodes: AgentLabelNodes, agent: OfficeAgentInput, hover
 const agentStates = new Map<string, AgentState>();
 const poiOccupants = new Map<string, string>();
 let currentAgents: OfficeAgentInput[] = [];
+let currentManagerBindings = new Map<string, OfficeManagerBinding>();
+let managerBindingResolver: (() => OfficeManagerBinding[]) | null = null;
 let globalEggCooldownUntil = 0;
 let initialRoamersSeeded = false;
 
-// ---------- 雕花木质主管铭牌绘制（对齐目标画质） ----------
-function drawManagerPlaque(ctx: CanvasRenderingContext2D, cx: number, cy: number, text: string): void {
+function buildManagerBindingsSignature(list: readonly OfficeManagerBinding[]): string {
+  return list
+    .map(
+      (b) =>
+        `${b.managerId}|${b.boundAccountId ?? ""}|${b.authInvalid ? "1" : "0"}|${b.presence ?? ""}|${b.presenceLabel ?? ""}`,
+    )
+    .sort()
+    .join(";");
+}
+
+// ---------- 雕花木质主管铭牌绘制（对齐目标画质；SPEC §27.2 未绑定时灰显 #D8CFC2 / #8A7F72） ----------
+function drawManagerPlaque(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  text: string,
+  disabled = false,
+): void {
   ctx.save();
   ctx.font = 'bold 11px "Segoe UI", "PingFang SC", system-ui, sans-serif';
   const metrics = ctx.measureText(text);
@@ -265,30 +319,30 @@ function drawManagerPlaque(ctx: CanvasRenderingContext2D, cx: number, cy: number
   const y = Math.round(cy - h / 2);
 
   // 贴墙木牌投影（SPEC §14.3 #6）
-  ctx.fillStyle = "rgba(55, 32, 16, 0.20)";
+  ctx.fillStyle = disabled ? "rgba(80, 74, 66, 0.14)" : "rgba(55, 32, 16, 0.20)";
   ctx.fillRect(x + 2, y + 2, w, h);
 
-  // 外框（深暖棕）
-  ctx.fillStyle = "#5c3416";
+  // 外框
+  ctx.fillStyle = disabled ? "#a59b8e" : "#5c3416";
   ctx.fillRect(x, y, w, h);
 
-  // 内木板（奶油金木）
-  ctx.fillStyle = "#e8be7a";
+  // 内木板（未绑定严格使用 #D8CFC2，已绑定使用暖金木色）
+  ctx.fillStyle = disabled ? "#d8cfc2" : "#e8be7a";
   ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
-  ctx.fillStyle = "#f4d69c";
+  ctx.fillStyle = disabled ? "#e3dbd0" : "#f4d69c";
   ctx.fillRect(x + 2, y + 2, w - 4, 2);
-  ctx.fillStyle = "#c99550";
+  ctx.fillStyle = disabled ? "#c6bdb0" : "#c99550";
   ctx.fillRect(x + 2, y + h - 4, w - 4, 2);
 
   // 四角黄铜铆钉
-  ctx.fillStyle = "#6e3f1a";
+  ctx.fillStyle = disabled ? "#9a9083" : "#6e3f1a";
   ctx.fillRect(x + 4, y + 4, 2, 2);
   ctx.fillRect(x + w - 6, y + 4, 2, 2);
   ctx.fillRect(x + 4, y + h - 6, 2, 2);
   ctx.fillRect(x + w - 6, y + h - 6, 2, 2);
 
-  // 文字
-  ctx.fillStyle = "#3c1f0a";
+  // 文字（未绑定严格使用 #8A7F72）
+  ctx.fillStyle = disabled ? "#8a7f72" : "#3c1f0a";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(text, Math.round(cx), Math.round(cy) + 0.5);
@@ -309,6 +363,7 @@ class OfficeAtlasEngine {
   readonly workCanvas: HTMLCanvasElement;
   readonly workCtx: CanvasRenderingContext2D;
   readonly labelsEl: HTMLDivElement;
+  readonly managerA11yEl: HTMLDivElement;
 
   // DIY 装修 UI 元素（挂载在舞台容器内，主程序重渲染不丢状态）
   readonly diyTopBar: HTMLDivElement;
@@ -316,9 +371,12 @@ class OfficeAtlasEngine {
   readonly diyToastEl: HTMLDivElement;
 
   private readonly labels = new Map<string, AgentLabelNodes>();
+  private readonly managerHitEls: HTMLButtonElement[] = [];
   private readonly managers: ManagerAnimState[] = [];
   private readonly dustMotes: DustMote[] = [];
   private readonly bounceById = new Map<string, BounceAnim>();
+  private lastBindingSig = "";
+  private lastBindingCheckAt = 0;
 
   // 数据驱动布局与动态导航状态
   private layoutItems: PlacedFurniture[];
@@ -406,6 +464,26 @@ class OfficeAtlasEngine {
     this.labelsEl = document.createElement("div");
     this.labelsEl.className = "office-labels";
 
+    this.managerA11yEl = document.createElement("div");
+    this.managerA11yEl.className = "office-manager-a11y";
+    MANAGER_OFFICES.forEach((mgr, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "office-manager-hit";
+      btn.dataset.officeManagerId = mgr.id;
+      btn.dataset.officeManagerName = mgr.name;
+      btn.setAttribute("aria-label", `${mgr.name} 管理者`);
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (this.diyMode || this.isManagerDisabled(idx)) return;
+        if (this.gameMode && idx === 1 && this.game.player.scene === "office") return;
+        const head = this.getManagerHeadScene(idx);
+        if (head) this.showCharacterCard(this.buildCardTargetForManager(idx), head);
+      });
+      this.managerA11yEl.appendChild(btn);
+      this.managerHitEls.push(btn);
+    });
+
     this.diyTopBar = document.createElement("div");
     this.diyTopBar.className = "office-diy-topbar";
     this.diyTopBar.hidden = true;
@@ -419,6 +497,7 @@ class OfficeAtlasEngine {
     this.diyToastEl.hidden = true;
 
     this.stageBox.appendChild(this.displayCanvas);
+    this.stageBox.appendChild(this.managerA11yEl);
     this.stageBox.appendChild(this.labelsEl);
     mountOfficeCharacterCardHost(this.stageBox);
     this.mountRoot.appendChild(this.stageBox);
@@ -430,6 +509,7 @@ class OfficeAtlasEngine {
     this.layoutItems = loadSavedLayout();
     this.navGrid = buildNavGridFromLayout(this.layoutItems);
     this.game.setOfficeNavGrid(this.navGrid);
+    this.game.setLayoutItems(this.layoutItems);
     this.rebuildNavigation(false);
 
     this.game.bindCallbacks({
@@ -444,8 +524,8 @@ class OfficeAtlasEngine {
       managerHead: (idx) => this.getManagerHeadScene(idx),
       pickAgentAt: (x, y) => this.pickAgentAt(x, y),
       pickManagerAt: (x, y) => this.pickManagerAt(x, y),
+      isManagerDisabled: (idx) => this.isManagerDisabled(idx),
     });
-    this.game.setOfficeNavGrid(this.navGrid);
 
     // 初始化 4 位主管专属动作周期（开场即展示全部 4 位主管的鲜活专属动作，错峰衔接）
     const now = performance.now();
@@ -494,6 +574,7 @@ class OfficeAtlasEngine {
     this.pois = derivePoisFromLayout(this.layoutItems);
     this.navGrid = buildNavGridFromLayout(this.layoutItems);
     this.game.setOfficeNavGrid(this.navGrid);
+    this.game.setLayoutItems(this.layoutItems);
 
     if (!reconcileAgents) return;
 
@@ -573,10 +654,80 @@ class OfficeAtlasEngine {
       ctx.restore();
     }
 
-    // 4 间玻璃经理室的雕花木质名牌（对齐 REF-polished-target）
-    for (const mgr of MANAGER_OFFICES) {
-      drawManagerPlaque(ctx, mgr.cx, mgr.plaqueY, mgr.name);
+    // 4 间玻璃经理室的雕花木质名牌（对齐 REF-polished-target；未绑定管理者同步灰显 #D8CFC2 / #8A7F72）
+    MANAGER_OFFICES.forEach((mgr, idx) => {
+      drawManagerPlaque(ctx, mgr.cx, mgr.plaqueY, mgr.name, this.isManagerDisabled(idx));
+    });
+  }
+
+  /** SPEC §27.2：判定指定索引管理者是否因未绑定账号/鉴权失效而禁用 */
+  isManagerDisabled(idx: number): boolean {
+    const cfg = MANAGER_OFFICES[idx];
+    if (!cfg) return false;
+    return isManagerUnboundDisabled(cfg.id, currentManagerBindings.get(cfg.id));
+  }
+
+  /** 实时同步管理者绑定状态（无需刷新页面，500ms 内完成视觉灰显、铭牌与键盘无障碍切换） */
+  syncManagerBindings(forceRedraw = false): void {
+    const list = Array.from(currentManagerBindings.values());
+    const sig = buildManagerBindingsSignature(list);
+    const changed = forceRedraw || sig !== this.lastBindingSig;
+    if (!changed) return;
+    this.lastBindingSig = sig;
+
+    MANAGER_OFFICES.forEach((_mgr, idx) => {
+      const btn = this.managerHitEls[idx];
+      if (!btn) return;
+      const disabled = this.isManagerDisabled(idx);
+      const hiddenInCity = this.gameMode && this.game.player.scene === "city";
+      btn.hidden = hiddenInCity;
+      btn.classList.toggle("is-disabled", disabled);
+      btn.setAttribute("aria-disabled", disabled ? "true" : "false");
+      btn.tabIndex = disabled || this.diyMode || hiddenInCity ? -1 : 0;
+      btn.dataset.managerBound = disabled ? "false" : "true";
+    });
+
+    // 若当前打开的角色卡片对应的管理者刚被解绑，立即关闭卡片
+    if (this.cardTarget?.kind === "manager") {
+      const openMgrId = this.cardTarget.managerId;
+      const idx = MANAGER_OFFICES.findIndex((m) => m.id === openMgrId);
+      if (idx >= 0 && this.isManagerDisabled(idx)) {
+        closeOfficeCharacterCard();
+        this.cardTarget = null;
+      }
     }
+
+    this.rebuildBaseLayer();
+    this.diyMidDirty = true;
+    if (this.hostEl?.isConnected) {
+      this.renderFrame(performance.now());
+    }
+  }
+
+  private syncManagerA11yPositions(): void {
+    const scaleX = this.displayW / SCENE_W;
+    const scaleY = this.displayH / SCENE_H;
+    MANAGER_OFFICES.forEach((mgr, idx) => {
+      const btn = this.managerHitEls[idx];
+      if (!btn) return;
+      const left = Math.round((mgr.cx - 38) * scaleX);
+      const top = Math.round((mgr.plaqueY - 12) * scaleY);
+      const width = Math.max(16, Math.round(76 * scaleX));
+      const height = Math.max(24, Math.round((mgr.deskAnchorY - (mgr.plaqueY - 12) + 8) * scaleY));
+      btn.style.left = `${left}px`;
+      btn.style.top = `${top}px`;
+      btn.style.width = `${width}px`;
+      btn.style.height = `${height}px`;
+    });
+  }
+
+  private collectEmployeeFootprints(): ActorFootprint[] {
+    const list: ActorFootprint[] = [];
+    for (const agent of currentAgents) {
+      const st = agentStates.get(agent.key);
+      if (st) list.push({ x: st.x, y: st.y });
+    }
+    return list;
   }
 
   // ---------- DIY 装修模式开关与 UI ----------
@@ -601,6 +752,7 @@ class OfficeAtlasEngine {
     if (this.gameMode) {
       this.game.setAgents(currentAgents);
       this.game.setOfficeNavGrid(this.navGrid);
+      this.game.setLayoutItems(this.layoutItems);
       this.game.activate();
       this.showToast("游戏模式：操控 Muse 探索办公室与城市外景");
     } else {
@@ -612,6 +764,7 @@ class OfficeAtlasEngine {
     this.labelsEl.classList.toggle("is-game-dimmed", this.gameMode);
     this.syncHeaderDiyButton();
     this.syncHeaderGameButton();
+    this.syncManagerBindings(true);
     this.renderFrame(performance.now());
   }
 
@@ -645,6 +798,7 @@ class OfficeAtlasEngine {
     this.labelsEl.classList.toggle("is-diy-dimmed", this.diyMode);
     this.syncHeaderDiyButton();
     this.syncDiyToolbarState();
+    this.syncManagerBindings(true);
     this.renderFrame(performance.now());
   }
 
@@ -856,15 +1010,27 @@ class OfficeAtlasEngine {
   }
 
   private pickManagerAt(sx: number, sy: number): number | null {
+    if (this.gameMode && this.game.player.scene === "city") return null;
     let bestIdx: number | null = null;
     let bestScore = Infinity;
     MANAGER_OFFICES.forEach((mgr, idx) => {
+      // 1. 管理者精灵与工位区域命中
       const cx = mgr.deskAnchorX;
-      const cy = mgr.deskAnchorY - 18;
+      const cy = mgr.deskAnchorY - 22;
       const dx = Math.abs(sx - cx);
       const dy = Math.abs(sy - cy);
-      if (dx <= 22 && dy <= 28) {
+      if (dx <= 30 && dy <= 34) {
         const score = dx + dy;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = idx;
+        }
+      }
+      // 2. 头顶雕花铭牌区域命中（SPEC §27.2：点击精灵或铭牌均受禁用判定管控）
+      const pdx = Math.abs(sx - mgr.cx);
+      const pdy = Math.abs(sy - mgr.plaqueY);
+      if (pdx <= 38 && pdy <= 13) {
+        const score = pdx + pdy;
         if (score < bestScore) {
           bestScore = score;
           bestIdx = idx;
@@ -919,13 +1085,17 @@ class OfficeAtlasEngine {
     const cfg = MANAGER_OFFICES[idx];
     const mState = this.managers[idx];
     const signature = mState?.mode === "signature";
+    const binding = currentManagerBindings.get(cfg.id);
+    const presence: OfficePresence = binding?.presence ?? "online";
+    const presenceLabel =
+      binding?.presenceLabel ?? (presence === "offline" ? "离线" : "在线");
     return {
       kind: "manager",
       managerId: managerIdFromIndex(idx),
       name: cfg.name,
       taskText: managerTaskText(idx, signature),
-      presence: "online",
-      presenceLabel: "在线",
+      presence,
+      presenceLabel,
       avatarUrl: buildManagerAvatarUrl(cfg.atlasPrefix),
     };
   }
@@ -1042,12 +1212,17 @@ class OfficeAtlasEngine {
     canvas.addEventListener("pointermove", (ev) => {
       const pt = this.clientToScene(ev.clientX, ev.clientY);
       if (!pt) {
-        if (!this.diyMode) this.setHovered(null);
-        else this.ghostVisible = false;
+        if (!this.diyMode) {
+          this.setHovered(null);
+          this.game.setHoveredDoor(null);
+        } else {
+          this.ghostVisible = false;
+        }
         return;
       }
 
       if (this.diyMode) {
+        this.game.setHoveredDoor(null);
         if (this.draggingItem || this.placingItemId) {
           this.updateGhostFromScene(pt[0], pt[1]);
           canvas.style.cursor = this.ghostValid ? "grabbing" : "not-allowed";
@@ -1059,11 +1234,41 @@ class OfficeAtlasEngine {
       }
 
       if (this.gameMode) {
-        canvas.style.cursor = "crosshair";
+        const hitDoor = this.game.pickDoorAt(pt[0], pt[1]);
+        this.game.setHoveredDoor(hitDoor ? hitDoor.spec.id : null);
+        if (hitDoor) {
+          canvas.style.cursor = "pointer";
+          return;
+        }
+        const hitMgr = this.pickManagerAt(pt[0], pt[1]);
+        if (hitMgr !== null && !(hitMgr === 1 && this.game.player.scene === "office")) {
+          canvas.style.cursor = this.isManagerDisabled(hitMgr) ? "not-allowed" : "pointer";
+          return;
+        }
+        const hitAgent = this.pickAgentAt(pt[0], pt[1]);
+        canvas.style.cursor = hitAgent ? "pointer" : "crosshair";
         return;
       }
 
-      this.setHovered(this.pickAgentAt(pt[0], pt[1]));
+      const hitAgent = this.pickAgentAt(pt[0], pt[1]);
+      if (hitAgent) {
+        this.game.setHoveredDoor(null);
+        this.setHovered(hitAgent);
+        canvas.style.cursor = "pointer";
+        return;
+      }
+      this.setHovered(null);
+
+      const hitMgr = this.pickManagerAt(pt[0], pt[1]);
+      if (hitMgr !== null) {
+        this.game.setHoveredDoor(null);
+        canvas.style.cursor = this.isManagerDisabled(hitMgr) ? "not-allowed" : "pointer";
+        return;
+      }
+
+      const hitDoor = this.game.pickDoorAt(pt[0], pt[1]);
+      this.game.setHoveredDoor(hitDoor ? hitDoor.spec.id : null);
+      canvas.style.cursor = hitDoor ? "pointer" : "";
     });
 
     canvas.addEventListener("pointerleave", () => {
@@ -1071,6 +1276,8 @@ class OfficeAtlasEngine {
         if (!this.draggingItem) this.ghostVisible = false;
       } else {
         this.setHovered(null);
+        this.game.setHoveredDoor(null);
+        canvas.style.cursor = "";
       }
     });
 
@@ -1181,8 +1388,17 @@ class OfficeAtlasEngine {
       const pt = this.clientToScene(ev.clientX, ev.clientY);
       if (!pt) return;
 
-      // 游戏模式：点击地面 A* 移动（§25）
+      // 游戏模式：门点击手动开关 / 角色卡片（未绑定管理者零副作用）/ 点击地面 A* 移动
       if (this.gameMode) {
+        const hitDoor = this.game.pickDoorAt(pt[0], pt[1]);
+        if (hitDoor) {
+          this.game.toggleDoorManual(
+            hitDoor.spec.id,
+            performance.now(),
+            this.collectEmployeeFootprints(),
+          );
+          return;
+        }
         const hitKey = this.pickAgentAt(pt[0], pt[1]);
         const hitMgr = hitKey ? null : this.pickManagerAt(pt[0], pt[1]);
         if (hitKey) {
@@ -1192,15 +1408,22 @@ class OfficeAtlasEngine {
           return;
         }
         if (hitMgr !== null && hitMgr !== 1) {
+          // SPEC §27.2：未绑定管理者点击完全无反应（不弹卡片、不走动、不弹 Toast、不发请求）
+          if (this.isManagerDisabled(hitMgr)) return;
           const head = this.getManagerHeadScene(hitMgr);
           if (head) this.showCharacterCard(this.buildCardTargetForManager(hitMgr), head);
           return;
         }
-        this.game.handleSceneClick(pt[0], pt[1], this.reducedMotion);
+        this.game.handleSceneClick(
+          pt[0],
+          pt[1],
+          this.reducedMotion,
+          this.collectEmployeeFootprints(),
+        );
         return;
       }
 
-      // 观察模式：点击小人弹出角色卡片（SPEC §24）
+      // 观察模式：点击小人弹出角色卡片（SPEC §24）；未绑定管理者零副作用（SPEC §27.2）；点击门格手动开关门（SPEC §27.3）
       const hitKey = this.pickAgentAt(pt[0], pt[1]);
       const hitMgr = hitKey ? null : this.pickManagerAt(pt[0], pt[1]);
       if (hitKey) {
@@ -1210,8 +1433,18 @@ class OfficeAtlasEngine {
         return;
       }
       if (hitMgr !== null) {
+        if (this.isManagerDisabled(hitMgr)) return;
         const head = this.getManagerHeadScene(hitMgr);
         if (head) this.showCharacterCard(this.buildCardTargetForManager(hitMgr), head);
+        return;
+      }
+      const hitDoor = this.game.pickDoorAt(pt[0], pt[1]);
+      if (hitDoor) {
+        this.game.toggleDoorManual(
+          hitDoor.spec.id,
+          performance.now(),
+          this.collectEmployeeFootprints(),
+        );
         return;
       }
       if (isOfficeCharacterCardOpen()) {
@@ -1322,6 +1555,7 @@ class OfficeAtlasEngine {
     this.refreshPaletteThumbnails();
     this.syncHeaderDiyButton();
     this.syncHeaderGameButton();
+    this.syncManagerBindings(true);
     this.resize();
     this.syncAgents();
     this.renderFrame(performance.now());
@@ -1342,6 +1576,7 @@ class OfficeAtlasEngine {
     this.displayH = targetH;
     this.stageBox.style.width = `${targetW}px`;
     this.stageBox.style.height = `${targetH}px`;
+    this.syncManagerA11yPositions();
     this.syncLabelPositions();
   }
 
@@ -2027,13 +2262,14 @@ class OfficeAtlasEngine {
     }
   }
 
-  // ---------- 主管图集精灵绘制（REF-07：4 主管专属 4 帧循环 + 深暖棕落地接触投影） ----------
+  // ---------- 主管图集精灵绘制（REF-07：4 主管专属 4 帧循环 + SPEC §27.2 未绑定灰显 grayscale(70%) & opacity 0.55） ----------
   private drawManagerSprite(ctx: CanvasRenderingContext2D, idx: number, now: number): void {
     const cfg = MANAGER_OFFICES[idx];
     const mState = this.managers[idx];
+    const disabled = this.isManagerDisabled(idx);
     let frameIdx = 0;
 
-    if (!this.reducedMotion && mState.mode === "signature") {
+    if (!disabled && !this.reducedMotion && mState.mode === "signature") {
       // 4 帧专属循环（约 1.6s/轮，第 3/4 帧展示蓝图/灯泡/放大镜/悬浮魔方稍作停顿增强辨识度）
       const elapsed = Math.max(0, now - mState.sigStartAt);
       const cyclePos = (elapsed % 3200) / 3200; // 0..1
@@ -2041,12 +2277,17 @@ class OfficeAtlasEngine {
       else if (cyclePos < 0.42) frameIdx = 1;
       else if (cyclePos < 0.72) frameIdx = 2;
       else frameIdx = 3;
-    } else if (!this.reducedMotion) {
+    } else if (!disabled && !this.reducedMotion) {
       // 待机打字：轻微在帧 0 与帧 3 之间慢速呼吸切换
       frameIdx = Math.floor(now / 1100 + idx) % 2 === 0 ? 0 : 3;
     }
 
     const frameId = `${cfg.atlasPrefix}_desk_${frameIdx}`;
+    ctx.save();
+    if (disabled) {
+      ctx.filter = "grayscale(70%)";
+      ctx.globalAlpha = 0.55;
+    }
     officeAtlas.drawFrame(ctx, "managers", frameId, cfg.deskAnchorX, cfg.deskAnchorY, {
       scaleX: 0.90,
       scaleY: 0.90,
@@ -2058,6 +2299,7 @@ class OfficeAtlasEngine {
       shadowOffsetY: 3.5,
       shadowAlpha: 0.28,
     });
+    ctx.restore();
   }
 
   // ---------- 员工图集精灵绘制（SPEC §20：walkSit 四向真帧 + 坐下三阶段 + 分层椅子 + 21人换色复用） ----------
@@ -2729,6 +2971,8 @@ class OfficeAtlasEngine {
       this.game.drawCityBackground(ctx);
     } else {
       ctx.drawImage(this.baseCanvas, 0, 0);
+      // 开启/半开门洞无缝拼接室内外木地板（位于角色与门扇下方）
+      this.game.drawOpenDoorwayFloors(ctx);
     }
 
     if (inCity) {
@@ -2799,14 +3043,6 @@ class OfficeAtlasEngine {
       });
     });
 
-    if (this.gameMode) {
-      queue.push({
-        sortY: this.game.player.y,
-        tie: 2,
-        sortX: this.game.player.x,
-        draw: (c) => this.game.drawPlayer(c, now, this.reducedMotion),
-      });
-    }
 
     // 3b. 统计当前工位占座（含正在工位起坐过渡中的员工，避免与空椅重叠）
     const occupiedSeatIndices = new Set<number>();
@@ -2942,13 +3178,59 @@ class OfficeAtlasEngine {
       });
     }
 
+    // 3e. 四扇管理员门（门扇朝墙内开，按脚底 y 与小人统一 Y-Sort，半开不挡小人头部）
+    for (const doorEntry of this.game.buildDoorRenderEntries()) {
+      queue.push({
+        sortY: doorEntry.sortY,
+        tie: 1,
+        sortX: doorEntry.sortX,
+        draw: doorEntry.draw,
+      });
+    }
+
+    // 3f. 玻璃隔断窗格前景（跳过已开启/半开门洞 X 区间，并按玻璃底脚 y=225 参与统一 Y-Sort）
+    const openDoorExcludes = this.game.getOpenDoorExcludeXRanges();
+    queue.push({
+      sortY: 225,
+      tie: 1,
+      sortX: 0,
+      draw: (c) => officeAtlas.drawGlassPartitionForeground(c, openDoorExcludes),
+    });
+
+    // 3g. 游戏模式：Muse 主管室行政桌（拆分为靠背+桌面）与主角 Muse 精灵共同进入统一 Y-Sort 队列
+    if (this.gameMode) {
+      const muse = MANAGER_OFFICES[1];
+      const showSplitDesk = this.game.isMuseSpriteReady || !this.game.player.isSeated;
+      if (showSplitDesk) {
+        queue.push({
+          sortY: MUSE_SEAT_POS.y - 6,
+          tie: 0,
+          sortX: muse.deskAnchorX,
+          draw: (c) => {
+            officeAtlas.drawDeskExecSplit(c, muse.deskAnchorX, MUSE_DESK_EXEC_Y, "chair", 1);
+          },
+        });
+        queue.push({
+          sortY: MUSE_DESK_EXEC_Y,
+          tie: 1,
+          sortX: muse.deskAnchorX,
+          draw: (c) => {
+            officeAtlas.drawDeskExecSplit(c, muse.deskAnchorX, MUSE_DESK_EXEC_Y, "desk", 1);
+          },
+        });
+      }
+      queue.push({
+        sortY: this.game.player.y,
+        tie: 2,
+        sortX: this.game.player.x,
+        draw: (c) => this.game.drawPlayer(c, now, this.reducedMotion),
+      });
+    }
+
     queue.sort((a, b) => a.sortY - b.sortY || a.tie - b.tie || a.sortX - b.sortX);
     for (let i = 0; i < queue.length; i++) {
       queue[i].draw(ctx);
     }
-
-    // 3e. 玻璃隔断前景层（底图裁切叠加以遮住桌腿穿模，SPEC §14.3 #5）
-    officeAtlas.drawGlassPartitionForeground(ctx);
 
     // 4. 顶层窗光 + 全局暖色蒙版 + 环境微动效
     this.drawAtmosphereOverlays(ctx, now * 0.001);
@@ -3262,6 +3544,16 @@ class OfficeAtlasEngine {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
 
+    // SPEC §27.2：若注册了绑定状态解析器，每 250ms 自动对齐状态（确保绑定/解绑 500ms 内无需刷新同步）
+    if (managerBindingResolver && now - this.lastBindingCheckAt >= 250) {
+      this.lastBindingCheckAt = now;
+      const latest = managerBindingResolver();
+      currentManagerBindings = new Map(latest.map((b) => [b.managerId, b]));
+      this.syncManagerBindings(false);
+    }
+
+    const footprints = this.collectEmployeeFootprints();
+
     // 装修模式暂停角色走动与粒子飘动（SPEC §10.3），聚焦拖拽跟手
     if (!this.diyMode && !this.reducedMotion) {
       this.tickManagersAndParticles(now, dt);
@@ -3273,23 +3565,30 @@ class OfficeAtlasEngine {
       }
       if (this.gameMode) {
         this.game.setAgents(currentAgents);
-        this.game.tick(now, dt, this.reducedMotion);
+        this.game.tick(now, dt, this.reducedMotion, footprints);
+      } else {
+        this.game.tickDoorsOnly(now, footprints);
       }
     } else if (this.reducedMotion) {
       for (const agent of currentAgents) {
         const st = agentStates.get(agent.key);
         if (st && st.egg !== null) this.clearEgg(st, now, false);
       }
+      if (!this.gameMode && !this.diyMode) {
+        this.game.tickDoorsOnly(now, footprints);
+      }
     }
 
     if (this.gameMode && (this.diyMode || this.reducedMotion)) {
       this.game.setAgents(currentAgents);
-      this.game.tick(now, dt, this.reducedMotion);
+      this.game.tick(now, dt, this.reducedMotion, footprints);
     }
 
     this.renderFrame(now);
     if (!this.diyMode) {
       this.labelsEl.classList.toggle("is-game-dimmed", this.gameMode);
+      const inCity = this.gameMode && this.game.player.scene === "city";
+      this.managerA11yEl.hidden = inCity;
       this.syncLabelPositions();
       this.syncCharacterCardPosition();
     }
@@ -3323,6 +3622,26 @@ export function resolveOfficeAgentTaskText(key: string, agent: OfficeAgentInput)
 
 let engine: OfficeAtlasEngine | null = null;
 
+/** SPEC §27.2：实时更新管理者账号绑定状态（无需刷新页面，即时生效 < 500ms） */
+export function setOfficeManagerBindings(bindings: readonly OfficeManagerBinding[]): void {
+  currentManagerBindings = new Map(bindings.map((b) => [b.managerId, b]));
+  engine?.syncManagerBindings(false);
+}
+
+export function getOfficeManagerBindings(): readonly OfficeManagerBinding[] {
+  return Array.from(currentManagerBindings.values());
+}
+
+/** 可选：注册绑定状态轮询解析器（每 250ms 兜底对齐，确保绑定/解绑 <= 500ms 同步） */
+export function setOfficeManagerBindingResolver(
+  resolver: (() => OfficeManagerBinding[]) | null,
+): void {
+  managerBindingResolver = resolver;
+  if (resolver) {
+    setOfficeManagerBindings(resolver());
+  }
+}
+
 // ---------- 导出的 DOM 外壳与启动入口（契约完全不变） ----------
 export function renderOfficeHtml(
   agents: OfficeAgentInput[],
@@ -3330,8 +3649,12 @@ export function renderOfficeHtml(
   pageCount: number,
   total: number,
   onlineCount: number,
+  managerBindings?: readonly OfficeManagerBinding[],
 ): string {
   currentAgents = agents;
+  if (managerBindings) {
+    currentManagerBindings = new Map(managerBindings.map((b) => [b.managerId, b]));
+  }
 
   const hotspots = agents
     .map(

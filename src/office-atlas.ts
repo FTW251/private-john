@@ -7,7 +7,7 @@
 import atlasData from "./assets/office-atlas.json";
 import bgUrl from "./assets/office-bg.jpg";
 
-const GLASS_FOREGROUND_SRC = { x0: 19, y0: 144, x1: 728, y1: 214 } as const;
+const GLASS_FOREGROUND_SRC = { x0: 19, y0: 157, x1: 728, y1: 226 } as const;
 import managersUrl from "./assets/atlas-managers.png";
 import furnitureUrl from "./assets/atlas-furniture.png";
 import employeesUrl from "./assets/atlas-employees.png";
@@ -1756,14 +1756,98 @@ export class OfficeSpriteAtlas {
     return canvas;
   }
 
-  /** 主管室玻璃隔断前景层：家具与主管绘制完成后、顶层窗光之前叠加（SPEC §14.3 #5） */
-  drawGlassPartitionForeground(ctx: CanvasRenderingContext2D): void {
+  /**
+   * 主管室玻璃隔断前景层（支持按 X 区间跳过当前打开/半开的门洞，避免静态关门贴图盖住开门动画或穿过门洞的主角）。
+   */
+  drawGlassPartitionForeground(
+    ctx: CanvasRenderingContext2D,
+    excludeXRanges?: ReadonlyArray<{ x0: number; x1: number }>,
+  ): void {
     if (!this.glassForeground) return;
-    const { x0, y0 } = GLASS_FOREGROUND_SRC;
+    const { x0, y0, x1, y1 } = GLASS_FOREGROUND_SRC;
+    const h = y1 - y0;
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(this.glassForeground, x0, y0);
+    if (!excludeXRanges || excludeXRanges.length === 0) {
+      ctx.drawImage(this.glassForeground, x0, y0);
+      ctx.restore();
+      return;
+    }
+
+    const sorted = [...excludeXRanges]
+      .map((r) => ({ x0: Math.max(x0, Math.floor(r.x0)), x1: Math.min(x1, Math.ceil(r.x1)) }))
+      .filter((r) => r.x1 > r.x0)
+      .sort((a, b) => a.x0 - b.x0);
+
+    let cursor: number = x0;
+    for (const ex of sorted) {
+      if (ex.x0 > cursor) {
+        const segW = ex.x0 - cursor;
+        ctx.drawImage(this.glassForeground, cursor - x0, 0, segW, h, cursor, y0, segW, h);
+      }
+      cursor = Math.max(cursor, ex.x1);
+    }
+    if (cursor < x1) {
+      const segW = x1 - cursor;
+      ctx.drawImage(this.glassForeground, cursor - x0, 0, segW, h, cursor, y0, segW, h);
+    }
     ctx.restore();
+  }
+
+  /**
+   * 拆分绘制主管行政办公桌（desk_exec）：
+   * - chair: 上半高背转椅靠背（画在坐姿主角背后）
+   * - desk: 下半桌面与桌前挡板（画在坐姿主角腿前，避免穿模且离座后桌椅保留）
+   */
+  drawDeskExecSplit(
+    ctx: CanvasRenderingContext2D,
+    anchorX: number,
+    anchorY: number,
+    part: "chair" | "desk",
+    scale = 1,
+  ): boolean {
+    const sheet = this.sheets.furniture;
+    if (!this.isSheetUsable(sheet)) return false;
+    const f = this.getFrame("furniture", "desk_exec");
+    if (!f) return false;
+
+    const splitY = 24; // 0..24 为皮椅靠背，24..63 为行政木桌体
+    const px = Math.round(anchorX);
+    const py = Math.round(anchorY);
+    const dw = Math.max(1, Math.round(f.w * scale));
+    const dax = Math.round(f.ax * scale);
+    const day = Math.round(f.ay * scale);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    if (part === "chair") {
+      const dh = Math.max(1, Math.round(splitY * scale));
+      ctx.drawImage(sheet, f.x, f.y, f.w, splitY, px - dax, py - day, dw, dh);
+    } else {
+      const deskH = f.h - splitY;
+      const dh = Math.max(1, Math.round(deskH * scale));
+      this.drawContactShadow(ctx, px, py, {
+        shape: "rect",
+        radiusX: Math.round(dw * 0.46),
+        radiusY: 5,
+        offsetX: 2,
+        offsetY: 3,
+        alpha: 0.28,
+      });
+      ctx.drawImage(
+        sheet,
+        f.x,
+        f.y + splitY,
+        f.w,
+        deskH,
+        px - dax,
+        py - day + Math.round(splitY * scale),
+        dw,
+        dh,
+      );
+    }
+    ctx.restore();
+    return true;
   }
 
   /**

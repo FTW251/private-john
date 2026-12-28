@@ -128,7 +128,102 @@ export interface ManagerOfficeConfig {
 export const MANAGER_INTERIOR_Y_NUDGE = -16;
 
 /** 玻璃隔断前景裁切区（与 REF-08 底图对齐，用于中层之上、窗光之下叠加） */
-export const GLASS_PARTITION_RECT = { x0: 19, y0: 144, x1: 728, y1: 214 } as const;
+export const GLASS_PARTITION_RECT = { x0: 19, y0: 157, x1: 728, y1: 226 } as const;
+
+export interface ManagerDoorSpec {
+  id: ManagerOfficeConfig["id"];
+  managerIndex: number;
+  /** 门扇可视矩形（对齐 office-bg.jpg 实绘木门） */
+  x0: number;
+  x1: number;
+  cx: number;
+  yTop: number;
+  yBottom: number;
+  /** 门底脚基准线，用于与小人统一 Y-Sort */
+  footY: number;
+  /** 玩家手动开关门点击热区（门格整格） */
+  hitRect: { x: number; y: number; w: number; h: number };
+  /** 对应 10×10px A* 导航网格门格区间（含闭区间） */
+  navCol0: number;
+  navCol1: number;
+  navRow0: number;
+  navRow1: number;
+  /** 室内门槛入口点与室外过道入口点（用于寻路与自动开门检测） */
+  innerThresholdY: number;
+  outerThresholdY: number;
+}
+
+// 严格对齐 office-bg.jpg (960×540) 中 4 间主管室左侧实绘木门坐标
+export const MANAGER_DOOR_SPECS: readonly ManagerDoorSpec[] = [
+  {
+    id: "mgr-codex",
+    managerIndex: 0,
+    x0: 27,
+    x1: 62,
+    cx: 45,
+    yTop: 171,
+    yBottom: 223,
+    footY: 224,
+    hitRect: { x: 24, y: 168, w: 40, h: 60 },
+    navCol0: 3,
+    navCol1: 5,
+    navRow0: 16,
+    navRow1: 22,
+    innerThresholdY: 155,
+    outerThresholdY: 235,
+  },
+  {
+    id: "mgr-muse",
+    managerIndex: 1,
+    x0: 202,
+    x1: 240,
+    cx: 221,
+    yTop: 171,
+    yBottom: 223,
+    footY: 224,
+    hitRect: { x: 200, y: 168, w: 42, h: 60 },
+    navCol0: 20,
+    navCol1: 23,
+    navRow0: 16,
+    navRow1: 22,
+    innerThresholdY: 155,
+    outerThresholdY: 235,
+  },
+  {
+    id: "mgr-grok",
+    managerIndex: 2,
+    x0: 379,
+    x1: 417,
+    cx: 398,
+    yTop: 171,
+    yBottom: 223,
+    footY: 224,
+    hitRect: { x: 377, y: 168, w: 42, h: 60 },
+    navCol0: 38,
+    navCol1: 41,
+    navRow0: 16,
+    navRow1: 22,
+    innerThresholdY: 155,
+    outerThresholdY: 235,
+  },
+  {
+    id: "mgr-antigravity",
+    managerIndex: 3,
+    x0: 556,
+    x1: 594,
+    cx: 575,
+    yTop: 171,
+    yBottom: 223,
+    footY: 224,
+    hitRect: { x: 554, y: 168, w: 42, h: 60 },
+    navCol0: 56,
+    navCol1: 59,
+    navRow0: 16,
+    navRow1: 22,
+    innerThresholdY: 155,
+    outerThresholdY: 235,
+  },
+];
 
 // 严格对齐 REF-08-empty-background 裁剪至 960×540 后的 4 间玻璃经理室坐标
 export const MANAGER_OFFICES: readonly ManagerOfficeConfig[] = [
@@ -1462,6 +1557,73 @@ export function buildNavGridFromLayout(items: readonly PlacedFurniture[]): NavGr
   }
 
   return { blocked, cost };
+}
+
+/**
+ * 游戏模式：解锁经理室内地板（y=110..159）并保留玻璃隔断墙（y=160..229）阻挡，
+ * 四扇木门格默认保持阻挡（closed: cost=Infinity），由门状态机按开/关门增量放行或封锁。
+ */
+export function applyGamePlayerNavOverrides(
+  grid: NavGrid,
+  items: readonly PlacedFurniture[],
+): void {
+  const clearRect = (x0: number, y0: number, x1: number, y1: number) => {
+    const gx0 = Math.max(0, Math.floor(x0 / NAV_CELL));
+    const gy0 = Math.max(0, Math.floor(y0 / NAV_CELL));
+    const gx1 = Math.min(NAV_W - 1, Math.floor((x1 - 1) / NAV_CELL));
+    const gy1 = Math.min(NAV_H - 1, Math.floor((y1 - 1) / NAV_CELL));
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const idx = gy * NAV_W + gx;
+        grid.blocked[idx] = 0;
+        grid.cost[idx] = 10;
+      }
+    }
+  };
+
+  const blockRect = (x0: number, y0: number, x1: number, y1: number) => {
+    const gx0 = Math.max(0, Math.floor(x0 / NAV_CELL));
+    const gy0 = Math.max(0, Math.floor(y0 / NAV_CELL));
+    const gx1 = Math.min(NAV_W - 1, Math.floor((x1 - 1) / NAV_CELL));
+    const gy1 = Math.min(NAV_H - 1, Math.floor((y1 - 1) / NAV_CELL));
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        grid.blocked[gy * NAV_W + gx] = 1;
+      }
+    }
+  };
+
+  // 1. 仅开放四间经理室内部木地板（y=110..159），玻璃隔断（y=160..229）保持阻挡
+  for (const mgr of MANAGER_OFFICES) {
+    clearRect(mgr.roomX0 + 8, 110, mgr.roomX1 - 6, 160);
+    // 主管行政办公桌占格（保留桌后 y=110..129 与桌前 y=150..159 通道，方便主角起身绕桌走出）
+    blockRect(mgr.deskAnchorX - 32, 132, mgr.deskAnchorX + 32, 148);
+  }
+
+  // 2. 四间经理室之间的竖隔墙与左右外框墙
+  for (let i = 0; i < MANAGER_OFFICES.length - 1; i++) {
+    const boundary = MANAGER_OFFICES[i].roomX1;
+    blockRect(boundary - 3, 100, boundary + 3, 230);
+  }
+  blockRect(0, 0, 26, 232);
+  blockRect(722, 0, 734, 232);
+  // 玻璃隔断整条封锁（y=160..229，仅门状态机在放行期增量解锁对应门格）
+  blockRect(19, 160, 732, 230);
+  // 玻璃墙外侧贴门槛过道（y=230..239，原基础网格因 y=232 占用了 gy=23 行）对主角开放以便顺畅进出四扇门
+  clearRect(26, 230, 732, 240);
+
+  // 3. 经理室内家具碰撞（同步应用 MANAGER_INTERIOR_Y_NUDGE，不误堵门内通道）
+  for (const item of items) {
+    if (!isManagerInteriorFurnitureItem(item)) continue;
+    const spec = FURNITURE_CATALOG[item.itemId];
+    if (!spec?.blocksWalk) continue;
+    const { w, h } = getEffectiveDimensions(item.itemId, item.rotation);
+    const x0 = item.gridX * TILE_SIZE + 2;
+    const y0 = Math.max(96, item.gridY * TILE_SIZE + MANAGER_INTERIOR_Y_NUDGE + 2);
+    const x1 = (item.gridX + w) * TILE_SIZE - 2;
+    const y1 = Math.max(y0 + 8, (item.gridY + h) * TILE_SIZE + MANAGER_INTERIOR_Y_NUDGE - 2);
+    blockRect(x0, y0, x1, y1);
+  }
 }
 
 function toNavCell(v: number, max: number): number {
