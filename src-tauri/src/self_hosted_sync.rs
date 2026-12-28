@@ -1545,6 +1545,8 @@ mod tests {
         tags: vec!["tag1".to_string()],
         pinned: true,
         source_label: None,
+        visibility: crate::storage::NoteVisibility::All,
+        allowed_account_ids: Vec::new(),
         created_at_ms: 1000,
         updated_at_ms: 2000,
       },

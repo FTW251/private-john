@@ -2005,7 +2005,9 @@ async fn run_chat_task(
   };
   let supports_vision = pid.is_muse() || pid.is_hark();
   let atts = snapshot_to_attachments(page_snapshot.as_ref(), supports_vision);
-  let note_prompt = mgr.build_bridge_note_prompt_section(&pid).await;
+  let note_prompt = mgr
+    .build_bridge_note_prompt_section(&pid, &account_uuid)
+    .await;
   let full_prompt = build_chat_prompt(
     &prompt,
     &history,
@@ -2069,7 +2071,15 @@ async fn run_chat_task(
     Ok(text) => {
       let (mut actions, followup_opt) = if note_prompt.is_some() {
         mgr
-          .apply_bridge_note_actions(&app, &text, &prompt, &source_label, true)
+          .apply_bridge_note_actions(
+            &app,
+            &pid,
+            &account_uuid,
+            &text,
+            &prompt,
+            &source_label,
+            true,
+          )
           .await
       } else {
         (Vec::new(), None)
@@ -2112,7 +2122,15 @@ async fn run_chat_task(
         match f_res {
           Ok(f_text) => {
             let (mut extra_actions, _) = mgr
-              .apply_bridge_note_actions(&app, &f_text, &prompt, &source_label, false)
+              .apply_bridge_note_actions(
+                &app,
+                &pid,
+                &account_uuid,
+                &f_text,
+                &prompt,
+                &source_label,
+                false,
+              )
               .await;
             actions.append(&mut extra_actions);
             (Ok(f_text), actions)
