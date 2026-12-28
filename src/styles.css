@@ -17489,6 +17489,219 @@ body.wx-split-dragging {
   margin-top: 10px;
 }
 
+.broadcast-topbar-chip {
+  flex-shrink: 0;
+}
+
+.broadcast-topbar-chip.sd-terracotta-btn {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-gold) 35%, transparent), var(--shadow-button);
+}
+
+.broadcast-side-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 18;
+  background: color-mix(in srgb, var(--bg-canvas) 12%, transparent);
+}
+
+.broadcast-side-panel {
+  position: fixed;
+  left: 12px;
+  top: 58px;
+  z-index: 19;
+  width: min(296px, calc(100vw - 24px));
+  max-height: min(520px, calc(100vh - 72px));
+  display: flex;
+  flex-direction: column;
+  padding: 12px 12px 10px;
+  border-radius: 14px;
+  border: 2px solid var(--border-wood);
+  background: linear-gradient(180deg, var(--bg-parchment, #f8f1e4) 0%, var(--bg-canvas) 100%);
+  box-shadow: var(--shadow-card-ledge), 0 12px 36px color-mix(in srgb, #000 16%, transparent);
+}
+
+.broadcast-side-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.broadcast-side-icon {
+  display: inline-flex;
+  color: var(--accent-terracotta, var(--primary));
+}
+
+.broadcast-side-title {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--text-primary, var(--wx-text));
+}
+
+.broadcast-side-close {
+  margin-left: auto;
+}
+
+.broadcast-side-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary, var(--wx-text-sub));
+  margin-bottom: 6px;
+}
+
+.broadcast-account-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px 2px 6px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--bg-canvas) 88%, #fff);
+  scrollbar-width: thin;
+}
+
+.broadcast-channel-group + .broadcast-channel-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-soft);
+}
+
+.broadcast-channel-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary, var(--wx-text-sub));
+  margin: 0 4px 4px;
+}
+
+.broadcast-account-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.broadcast-account-row:hover {
+  background: color-mix(in srgb, var(--primary) 6%, transparent);
+}
+
+.broadcast-account-cb {
+  flex-shrink: 0;
+}
+
+.broadcast-account-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--lg-item-bg);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.broadcast-account-avatar.has-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.broadcast-account-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.broadcast-account-tag {
+  flex-shrink: 0;
+  font-size: 9px;
+}
+
+.broadcast-side-empty {
+  padding: 16px 10px;
+  font-size: 12px;
+  color: var(--wx-text-sub);
+  text-align: center;
+}
+
+.broadcast-side-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.broadcast-side-compose-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.broadcast-select-all-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--lg-item-bg);
+  color: var(--wx-text-sub);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.broadcast-select-all-btn:hover:not(:disabled) {
+  background: var(--lg-item-hover);
+  color: var(--wx-text);
+}
+
+.broadcast-side-progress {
+  font-size: 10px;
+  color: var(--wx-text-sub);
+  text-align: right;
+}
+
+.broadcast-prompt-input {
+  width: 100%;
+  min-height: 54px;
+  resize: vertical;
+  font-size: 12px;
+}
+
+.broadcast-side-errors {
+  margin: 0;
+  max-height: 72px;
+  overflow: auto;
+  font-size: 11px;
+}
+
+.broadcast-side-send-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.broadcast-send-btn {
+  min-width: 88px;
+}
+
+.wx-mobile .broadcast-side-panel {
+  left: 8px;
+  right: 8px;
+  width: auto;
+  top: 12px;
+  max-height: calc(100vh - 24px);
+}
+
 .wx-mobile .broadcast-channel-row {
   flex-direction: column;
   align-items: stretch;

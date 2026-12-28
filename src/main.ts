@@ -788,12 +788,260 @@ async function refreshProxyHealth(providerId: ProviderId): Promise<void> {
 
 const ICON_PROXY_STATUS = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2.3 8h11.4"/><path d="M8 2a8.6 8.6 0 0 1 2.4 6A8.6 8.6 0 0 1 8 14a8.6 8.6 0 0 1-2.4-6A8.6 8.6 0 0 1 8 2z"/></svg>`;
 
-type SettingsTab = "general" | "appearance" | "automation" | "broadcast" | "notifications" | "integrations" | "network";
+type SettingsTab = "general" | "appearance" | "automation" | "notifications" | "integrations" | "network";
 
 const BROADCAST_PROMPT_STORAGE_KEY = "diehao_broadcast_prompt";
 const BROADCAST_CHANNEL_STORAGE_KEY = "diehao_broadcast_channel";
+const BROADCAST_SELECTED_KEYS_STORAGE_KEY = "diehao_broadcast_selected_keys";
 const BROADCAST_DEFAULT_PROMPT = "你好";
 const BROADCAST_PROTOCOL_PROVIDERS: readonly ProviderId[] = ["muse", "hark", "cue", "xiaodou", "dot", "gemini"];
+const ICON_BROADCAST = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>`;
+
+type BroadcastProgress = {
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  errors: string[];
+};
+
+const broadcastUi: {
+  panelOpen: boolean;
+  prompt: string;
+  selectedKeys: Set<string>;
+  sending: boolean;
+  progress: BroadcastProgress | null;
+  selectionLoaded: boolean;
+} = {
+  panelOpen: false,
+  prompt: BROADCAST_DEFAULT_PROMPT,
+  selectedKeys: new Set(),
+  sending: false,
+  progress: null,
+  selectionLoaded: false,
+};
+
+function broadcastAccountKey(acc: { providerId: string; uuid: string }): string {
+  return `${acc.providerId}:${acc.uuid}`;
+}
+
+function getBroadcastEligibleAccounts(state: ManagerSnapshot): AccountRecord[] {
+  return state.accounts.filter(
+    (a) => BROADCAST_PROTOCOL_PROVIDERS.includes(a.providerId) && a.authState === "authenticated"
+  );
+}
+
+function getBroadcastChannels(state: ManagerSnapshot): Array<{
+  providerId: ProviderId;
+  label: string;
+  accounts: AccountRecord[];
+}> {
+  return BROADCAST_PROTOCOL_PROVIDERS.map((pid) => ({
+    providerId: pid,
+    label: getBrainProviderShortLabel(pid, state),
+    accounts: state.accounts.filter((a) => a.providerId === pid && a.authState === "authenticated"),
+  })).filter((item) => item.accounts.length > 0);
+}
+
+function readBroadcastPromptFromStorage(): string {
+  try {
+    const saved = localStorage.getItem(BROADCAST_PROMPT_STORAGE_KEY);
+    return saved !== null ? saved : BROADCAST_DEFAULT_PROMPT;
+  } catch {
+    return BROADCAST_DEFAULT_PROMPT;
+  }
+}
+
+function saveBroadcastSelectedKeys(): void {
+  try {
+    localStorage.setItem(BROADCAST_SELECTED_KEYS_STORAGE_KEY, JSON.stringify([...broadcastUi.selectedKeys]));
+  } catch {}
+}
+
+function loadBroadcastSelectionFromStorage(state: ManagerSnapshot): void {
+  if (broadcastUi.selectionLoaded) return;
+  broadcastUi.selectionLoaded = true;
+  broadcastUi.prompt = readBroadcastPromptFromStorage();
+  const eligible = getBroadcastEligibleAccounts(state);
+  const eligibleKeySet = new Set(eligible.map(broadcastAccountKey));
+  try {
+    const raw = localStorage.getItem(BROADCAST_SELECTED_KEYS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string" && eligibleKeySet.has(item)) {
+            broadcastUi.selectedKeys.add(item);
+          }
+        }
+      }
+    }
+  } catch {}
+  if (broadcastUi.selectedKeys.size > 0) return;
+  const channels = getBroadcastChannels(state);
+  if (channels.length === 0) return;
+  let channel = "";
+  try {
+    channel = localStorage.getItem(BROADCAST_CHANNEL_STORAGE_KEY) ?? "";
+  } catch {}
+  const validVals = new Set<string>([
+    ...(channels.length >= 2 ? ["all"] : []),
+    ...channels.map((item) => item.providerId),
+  ]);
+  const effective = validVals.has(channel)
+    ? channel
+    : channels.length >= 2
+    ? "all"
+    : channels[0]?.providerId ?? "";
+  const legacyTargets =
+    effective === "all"
+      ? channels.flatMap((item) => item.accounts)
+      : channels.find((item) => item.providerId === effective)?.accounts ?? [];
+  for (const acc of legacyTargets) {
+    broadcastUi.selectedKeys.add(broadcastAccountKey(acc));
+  }
+  if (broadcastUi.selectedKeys.size === 0) {
+    for (const acc of eligible) broadcastUi.selectedKeys.add(broadcastAccountKey(acc));
+  }
+  saveBroadcastSelectedKeys();
+}
+
+function syncBroadcastSelectionWithAccounts(state: ManagerSnapshot): void {
+  loadBroadcastSelectionFromStorage(state);
+  const eligibleKeySet = new Set(getBroadcastEligibleAccounts(state).map(broadcastAccountKey));
+  for (const key of [...broadcastUi.selectedKeys]) {
+    if (!eligibleKeySet.has(key)) broadcastUi.selectedKeys.delete(key);
+  }
+}
+
+function getBroadcastSelectedAccounts(state: ManagerSnapshot): AccountRecord[] {
+  syncBroadcastSelectionWithAccounts(state);
+  const byKey = new Map(getBroadcastEligibleAccounts(state).map((a) => [broadcastAccountKey(a), a] as const));
+  const out: AccountRecord[] = [];
+  for (const key of broadcastUi.selectedKeys) {
+    const acc = byKey.get(key);
+    if (acc) out.push(acc);
+  }
+  return out;
+}
+
+function toggleBroadcastPanel(open?: boolean): void {
+  broadcastUi.panelOpen = open ?? !broadcastUi.panelOpen;
+  if (broadcastUi.panelOpen && snapshot) {
+    syncBroadcastSelectionWithAccounts(snapshot);
+  }
+}
+
+async function runBroadcastSend(targets: AccountRecord[], content: string): Promise<void> {
+  if (broadcastUi.sending || targets.length === 0 || !snapshot) return;
+  const progress: BroadcastProgress = { total: targets.length, done: 0, succeeded: 0, failed: 0, errors: [] };
+  broadcastUi.sending = true;
+  broadcastUi.progress = progress;
+  render();
+  try {
+    for (const acc of targets) {
+      try {
+        const nextSnap = await invoke<ManagerSnapshot>("send_direct_message", {
+          providerId: acc.providerId,
+          uuid: acc.uuid,
+          content,
+        });
+        snapshot = nextSnap;
+        progress.succeeded += 1;
+      } catch (err) {
+        progress.failed += 1;
+        progress.errors.push(`${acc.alias || acc.uuid}: ${String(err)}`);
+      } finally {
+        progress.done += 1;
+        render();
+      }
+    }
+  } finally {
+    broadcastUi.sending = false;
+    render();
+  }
+}
+
+function renderBroadcastSidePanel(state: ManagerSnapshot): string {
+  if (!broadcastUi.panelOpen) return "";
+  syncBroadcastSelectionWithAccounts(state);
+  const channels = getBroadcastChannels(state);
+  const selectedAccounts = getBroadcastSelectedAccounts(state);
+  const allEligible = getBroadcastEligibleAccounts(state);
+  const sending = broadcastUi.sending;
+  const prog = broadcastUi.progress;
+  const listHtml =
+    channels.length === 0
+      ? `<div class="broadcast-side-empty">${tHtml("暂无已登录渠道账号，请先完成对应渠道登录。")}</div>`
+      : channels
+          .map((group) => {
+            const prov = state.providers.find((p) => p.id === group.providerId);
+            const rows = group.accounts
+              .map((acc) => {
+                const key = broadcastAccountKey(acc);
+                const checked = broadcastUi.selectedKeys.has(key);
+                const av = resolveAccountAvatarUrl(acc);
+                const avatarHtml = av
+                  ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />`
+                  : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
+                return `
+                  <label class="broadcast-account-row" data-broadcast-account-key="${escapeHtml(key)}">
+                    <input type="checkbox" class="broadcast-account-cb" data-broadcast-account-key="${escapeHtml(key)}" ${checked ? "checked" : ""} ${sending ? "disabled" : ""} />
+                    <span class="broadcast-account-avatar ${av ? "has-photo" : ""}">${avatarHtml}</span>
+                    <span class="broadcast-account-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+                    ${prov ? `<span class="wx-brand-tag broadcast-account-tag">${escapeHtml(localizeProviderShortName(prov))}</span>` : ""}
+                  </label>`;
+              })
+              .join("");
+            return `
+              <div class="broadcast-channel-group">
+                <div class="broadcast-channel-label">${escapeHtml(group.label)}</div>
+                ${rows}
+              </div>`;
+          })
+          .join("");
+  return `
+    <div class="broadcast-side-backdrop" id="broadcast-side-backdrop" data-close-broadcast-panel="1" aria-hidden="true"></div>
+    <aside class="broadcast-side-panel" id="broadcast-side-panel" role="dialog" aria-label="${tHtml("一键群发")}">
+        <div class="broadcast-side-head">
+          <span class="broadcast-side-icon">${ICON_BROADCAST}</span>
+          <span class="broadcast-side-title">${tHtml("一键群发")}</span>
+          <button class="broadcast-side-close wx-drawer-close" id="broadcast-side-close" type="button" aria-label="${tHtml("关闭")}">×</button>
+        </div>
+        <div class="broadcast-side-label">${tHtml("发送渠道")}</div>
+        <div class="broadcast-account-scroll">${listHtml}</div>
+        <div class="broadcast-side-compose">
+          <div class="broadcast-side-compose-top">
+            <button id="broadcast-select-all-btn" class="broadcast-select-all-btn" type="button" ${sending || allEligible.length === 0 ? "disabled" : ""}>${tHtml("一键全选")}</button>
+            ${
+              prog
+                ? `<span class="broadcast-side-progress">${escapeHtml(
+                    sending
+                      ? t("正在派发：{0} / {1}（成功 {2}，失败 {3}）", String(prog.done), String(prog.total), String(prog.succeeded), String(prog.failed))
+                      : t("已完成：成功 {0} 个，失败 {1} 个", String(prog.succeeded), String(prog.failed))
+                  )}</span>`
+                : ""
+            }
+          </div>
+          <textarea id="broadcast-prompt-input" class="broadcast-prompt-input modal-input" rows="2" placeholder="${tHtml("输入要群发的内容…")}" ${sending ? "disabled" : ""}>${escapeHtml(broadcastUi.prompt)}</textarea>
+          ${
+            prog && prog.errors.length > 0
+              ? `<div class="update-error-box broadcast-side-errors">${escapeHtml(prog.errors.join("\n"))}</div>`
+              : ""
+          }
+          <div class="broadcast-side-send-row">
+            <button id="broadcast-send-btn" class="sd-wood-knob-btn is-primary broadcast-send-btn" type="button" ${sending || selectedAccounts.length === 0 ? "disabled" : ""}>
+              ${
+                sending && prog
+                  ? tHtml("发送中 ({0}/{1})…", String(prog.done), String(prog.total))
+                  : tHtml("发送")
+              }
+            </button>
+          </div>
+        </div>
+    </aside>
+  `;
+}
 
 type ModalMode =
   | { kind: "none" }
@@ -1004,10 +1252,6 @@ type ModalMode =
       translationTargetLang: string;
       translationSecondaryLang: string;
       translationMuseUuids: string[];
-      broadcastChannel: string;
-      broadcastPrompt: string;
-      broadcastSending?: boolean;
-      broadcastProgress?: { total: number; done: number; succeeded: number; failed: number; errors: string[] } | null;
       museVideoAutoSwitchEnabled: boolean;
       museVideoSwitchScope: "same_group" | "specific_group" | "all";
       museVideoSwitchGroup: string;
@@ -5525,6 +5769,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
+          <button id="topbar-broadcast-btn" class="lg-topbar-chip broadcast-topbar-chip ${broadcastUi.panelOpen ? "active sd-terracotta-btn" : ""}" title="${tHtml("一键群发")}" type="button">${ICON_BROADCAST}<span>${tHtml("一键群发")}</span></button>
           ${extTabsHtml}
           ${renderFloatingTopbarButtonHtml()}
           ${renderWelfareTopbarChip()}
@@ -10671,7 +10916,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       { id: "general", label: t("常规") },
       { id: "appearance", label: t("外观") },
       { id: "automation", label: t("智能与保活") },
-      { id: "broadcast" as const, label: t("一键群发") },
       { id: "notifications", label: t("消息提醒") },
       ...(!isMobile ? [{ id: "integrations" as const, label: t("扩展与通道") }] : []),
       { id: "network" as const, label: t("网络与诊断") },
@@ -11266,116 +11510,11 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       <div class="modal-hint">${tHtml("本页外观与毛玻璃选项即时生效并自动保存在本地；其余分页设置请点击右下角「保存」。")}</div>
     `;
 
-    const availableBroadcastChannels = BROADCAST_PROTOCOL_PROVIDERS.map((pid) => ({
-      providerId: pid,
-      label: getBrainProviderShortLabel(pid, state),
-      accounts: state.accounts.filter((a) => a.providerId === pid && a.authState === "authenticated"),
-    })).filter((item) => item.accounts.length > 0);
-    const totalBroadcastAccounts = availableBroadcastChannels.reduce((sum, item) => sum + item.accounts.length, 0);
-    const validBroadcastChannelValues = new Set<string>([
-      ...(availableBroadcastChannels.length >= 2 ? ["all"] : []),
-      ...availableBroadcastChannels.map((item) => item.providerId),
-    ]);
-    const effectiveBroadcastChannel = validBroadcastChannelValues.has(modal.broadcastChannel)
-      ? modal.broadcastChannel
-      : availableBroadcastChannels.length >= 2
-      ? "all"
-      : availableBroadcastChannels[0]?.providerId ?? "";
-    const broadcastTargets =
-      effectiveBroadcastChannel === "all"
-        ? availableBroadcastChannels.flatMap((item) => item.accounts)
-        : availableBroadcastChannels.find((item) => item.providerId === effectiveBroadcastChannel)?.accounts ?? [];
-    const broadcastSending = Boolean(modal.broadcastSending);
-    const broadcastProg = modal.broadcastProgress ?? null;
-    const broadcastPreviewNames = broadcastTargets
-      .slice(0, 6)
-      .map((a) => a.alias || a.uuid)
-      .join("、");
-    const broadcastPreviewSuffix =
-      broadcastTargets.length > 6 ? t(" 等 {0} 个", String(broadcastTargets.length)) : "";
-    const broadcastPromptIsDefault = (modal.broadcastPrompt.trim() || BROADCAST_DEFAULT_PROMPT) === BROADCAST_DEFAULT_PROMPT && modal.broadcastPrompt === BROADCAST_DEFAULT_PROMPT;
-    const broadcastTabHtml = `
-      <div class="appearance-section">
-        <div class="appearance-row-head">
-          <div>
-            <div class="appearance-title">${tHtml("一键群发消息")}</div>
-            <div class="appearance-sub">${tHtml("手动触发，同时向所选渠道下的所有已登录账号发送一条消息；未登录渠道自动隐藏。")}</div>
-          </div>
-        </div>
-        <label class="setting-row broadcast-channel-row" for="modal-broadcast-channel">
-          <span class="setting-label">${tHtml("发送渠道")}</span>
-          <select id="modal-broadcast-channel" class="modal-input setting-select" ${broadcastSending || availableBroadcastChannels.length === 0 ? "disabled" : ""}>
-            ${
-              availableBroadcastChannels.length === 0
-                ? `<option value="" disabled selected>${tHtml("暂无已登录渠道")}</option>`
-                : `${
-                    availableBroadcastChannels.length >= 2
-                      ? `<option value="all" ${effectiveBroadcastChannel === "all" ? "selected" : ""}>${tHtml("全部已登录渠道（共 {0} 个账号）", String(totalBroadcastAccounts))}</option>`
-                      : ""
-                  }${availableBroadcastChannels
-                    .map(
-                      (item) =>
-                        `<option value="${escapeHtml(item.providerId)}" ${effectiveBroadcastChannel === item.providerId ? "selected" : ""}>${escapeHtml(t("{0}（{1} 个已登录）", item.label, String(item.accounts.length)))}</option>`
-                    )
-                    .join("")}`
-            }
-          </select>
-        </label>
-        <div class="appearance-sub" style="margin-top:6px;">
-          ${
-            broadcastTargets.length > 0
-              ? `${tHtml("目标账号（{0}）：", String(broadcastTargets.length))}${escapeHtml(broadcastPreviewNames)}${escapeHtml(broadcastPreviewSuffix)}`
-              : tHtml("当前没有可发送的已登录协议渠道账号，请先完成对应渠道登录。")
-          }
-        </div>
-      </div>
-      <div class="appearance-section">
-        <div class="appearance-row-head">
-          <div>
-            <div class="appearance-title">${tHtml("发送内容")}</div>
-            <div class="appearance-sub">${tHtml("预置为「你好」，可直接修改；留空时仍默认发送「你好」。")}</div>
-          </div>
-          <button id="modal-broadcast-reset-btn" class="btn" type="button" ${broadcastSending || broadcastPromptIsDefault ? "disabled" : ""}>${tHtml("恢复默认")}</button>
-        </div>
-        <textarea id="modal-broadcast-prompt" class="modal-input" rows="3" style="width:100%;margin-top:8px;resize:vertical;" placeholder="${tHtml("留空默认发送：你好")}" ${broadcastSending ? "disabled" : ""}>${escapeHtml(modal.broadcastPrompt)}</textarea>
-        <div class="broadcast-send-actions">
-          <button id="modal-broadcast-send-btn" class="btn primary" type="button" ${broadcastSending || broadcastTargets.length === 0 ? "disabled" : ""}>
-            ${
-              broadcastSending && broadcastProg
-                ? tHtml("发送中 ({0}/{1})...", String(broadcastProg.done), String(broadcastProg.total))
-                : tHtml("一键发送（{0} 个账号）", String(broadcastTargets.length))
-            }
-          </button>
-        </div>
-        ${
-          broadcastProg
-            ? `
-              <div class="modal-hint" style="margin-top:10px;">
-                ${
-                  broadcastSending
-                    ? tHtml("正在派发：{0} / {1}（成功 {2}，失败 {3}）", String(broadcastProg.done), String(broadcastProg.total), String(broadcastProg.succeeded), String(broadcastProg.failed))
-                    : tHtml("已完成：成功 {0} 个，失败 {1} 个", String(broadcastProg.succeeded), String(broadcastProg.failed))
-                }
-              </div>
-              ${
-                broadcastProg.errors.length > 0
-                  ? `<div class="update-error-box" style="margin-top:6px;white-space:pre-wrap;">${escapeHtml(broadcastProg.errors.join("\n"))}</div>`
-                  : ""
-              }
-            `
-            : ""
-        }
-      </div>
-      <div class="modal-hint">${tHtml("发送渠道与提示词自动保存在本地；点击「一键发送」后后台并发执行各账号回复。")}</div>
-    `;
-
     const tabBodyHtml =
       activeTab === "appearance"
         ? appearanceTabHtml
         : activeTab === "automation"
         ? automationTabHtml
-        : activeTab === "broadcast"
-        ? broadcastTabHtml
         : activeTab === "notifications"
         ? notificationsTabHtml
         : activeTab === "integrations" && !isMobile
@@ -15092,7 +15231,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-val">${extCount}</span>
             <span class="me-cell-arrow">›</span>
           </button>
-          <button class="me-cell" type="button" data-open-broadcast-settings>
+          <button class="me-cell" type="button" data-open-broadcast-panel>
             <span class="me-cell-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></span>
             <span class="me-cell-main">
               <span class="me-cell-label">${tHtml("一键群发")}</span>
@@ -18548,7 +18687,7 @@ function render(): void {
     "modal-timezone-input",
     "modal-shortcut-input",
     "modal-diag-summary-input",
-    "modal-broadcast-prompt",
+    "broadcast-prompt-input",
     "modal-max-warm-input",
     "modal-idle-reclaim-input",
     "modal-sync-interval-input",
@@ -18695,6 +18834,7 @@ function render(): void {
           ${renderGroupRightStage(snapshot)}
           ${renderDesktopNoticeToast(snapshot)}
           ${renderDownloadToast()}
+          ${renderBroadcastSidePanel(snapshot)}
           ${renderModal(snapshot, provider)}
         </div>
       `;
@@ -18729,6 +18869,7 @@ function render(): void {
           </nav>
           ${renderDesktopNoticeToast(snapshot)}
           ${renderDownloadToast()}
+          ${renderBroadcastSidePanel(snapshot)}
           ${renderModal(snapshot, provider)}
         </div>
       `;
@@ -18814,6 +18955,7 @@ function render(): void {
         ${renderDesktopNoticeToast(snapshot)}
         ${renderDownloadToast()}
         ${renderFloatingLayerHtml(snapshot)}
+        ${renderBroadcastSidePanel(snapshot)}
         ${renderModal(snapshot, provider)}
       </div>
     `;
@@ -23064,23 +23206,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       translationTargetLang: state.settings.translationTargetLang || "zh-CN",
       translationSecondaryLang: state.settings.translationSecondaryLang || "en",
       translationMuseUuids: [...(state.settings.translationMuseUuids ?? [])],
-      broadcastChannel: (() => {
-        try {
-          return localStorage.getItem(BROADCAST_CHANNEL_STORAGE_KEY) ?? "";
-        } catch {
-          return "";
-        }
-      })(),
-      broadcastPrompt: (() => {
-        try {
-          const saved = localStorage.getItem(BROADCAST_PROMPT_STORAGE_KEY);
-          return saved !== null ? saved : BROADCAST_DEFAULT_PROMPT;
-        } catch {
-          return BROADCAST_DEFAULT_PROMPT;
-        }
-      })(),
-      broadcastSending: false,
-      broadcastProgress: null,
       museVideoAutoSwitchEnabled: Boolean(state.settings.museVideoAutoSwitchEnabled),
       museVideoSwitchScope:
         state.settings.museVideoSwitchScope === "specific_group" ||
@@ -23124,9 +23249,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       void openSettingsModal("integrations");
     });
   });
-  document.querySelectorAll<HTMLElement>("[data-open-broadcast-settings]").forEach((btn) => {
+  document.querySelectorAll<HTMLElement>("[data-open-broadcast-panel]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      void openSettingsModal("broadcast");
+      toggleBroadcastPanel(true);
+      render();
     });
   });
 
@@ -27395,81 +27521,54 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       modal.autoApprove = (ev.currentTarget as HTMLInputElement).checked;
     }
   });
-  document.querySelector<HTMLSelectElement>("#modal-broadcast-channel")?.addEventListener("change", (ev) => {
-    if (modal.kind !== "settings") return;
-    const val = (ev.currentTarget as HTMLSelectElement).value;
-    modal.broadcastChannel = val;
-    modal.broadcastProgress = null;
-    try {
-      localStorage.setItem(BROADCAST_CHANNEL_STORAGE_KEY, val);
-    } catch {}
+  document.querySelector("#topbar-broadcast-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    toggleBroadcastPanel();
     render();
   });
-  document.querySelector<HTMLTextAreaElement>("#modal-broadcast-prompt")?.addEventListener("input", (ev) => {
-    if (modal.kind !== "settings") return;
-    const val = (ev.currentTarget as HTMLTextAreaElement).value;
-    modal.broadcastPrompt = val;
-    try {
-      localStorage.setItem(BROADCAST_PROMPT_STORAGE_KEY, val);
-    } catch {}
-  });
-  document.querySelector<HTMLButtonElement>("#modal-broadcast-reset-btn")?.addEventListener("click", () => {
-    if (modal.kind !== "settings" || modal.broadcastSending) return;
-    modal.broadcastPrompt = BROADCAST_DEFAULT_PROMPT;
-    try {
-      localStorage.setItem(BROADCAST_PROMPT_STORAGE_KEY, BROADCAST_DEFAULT_PROMPT);
-    } catch {}
+  document.querySelector("#broadcast-side-close")?.addEventListener("click", () => {
+    toggleBroadcastPanel(false);
     render();
   });
-  document.querySelector<HTMLButtonElement>("#modal-broadcast-send-btn")?.addEventListener("click", async () => {
-    const currentModal = modal;
-    if (currentModal.kind !== "settings" || currentModal.broadcastSending || !snapshot) return;
-    const available = BROADCAST_PROTOCOL_PROVIDERS.map((pid) => ({
-      providerId: pid,
-      accounts: snapshot!.accounts.filter((a) => a.providerId === pid && a.authState === "authenticated"),
-    })).filter((item) => item.accounts.length > 0);
-    if (available.length === 0) return;
-    const validVals = new Set<string>([
-      ...(available.length >= 2 ? ["all"] : []),
-      ...available.map((item) => item.providerId),
-    ]);
-    const channel = validVals.has(currentModal.broadcastChannel)
-      ? currentModal.broadcastChannel
-      : available.length >= 2
-      ? "all"
-      : available[0].providerId;
-    const targets =
-      channel === "all"
-        ? available.flatMap((item) => item.accounts)
-        : available.find((item) => item.providerId === channel)?.accounts ?? [];
+  document.querySelectorAll<HTMLElement>("[data-close-broadcast-panel]").forEach((el) => {
+    el.addEventListener("click", () => {
+      toggleBroadcastPanel(false);
+      render();
+    });
+  });
+  document.querySelectorAll<HTMLInputElement>(".broadcast-account-cb").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      if (broadcastUi.sending || !snapshot) return;
+      const key = cb.dataset.broadcastAccountKey ?? "";
+      if (!key) return;
+      if (cb.checked) broadcastUi.selectedKeys.add(key);
+      else broadcastUi.selectedKeys.delete(key);
+      broadcastUi.progress = null;
+      saveBroadcastSelectedKeys();
+      render();
+    });
+  });
+  document.querySelector("#broadcast-select-all-btn")?.addEventListener("click", () => {
+    if (broadcastUi.sending || !snapshot) return;
+    syncBroadcastSelectionWithAccounts(snapshot);
+    const eligible = getBroadcastEligibleAccounts(snapshot);
+    for (const acc of eligible) broadcastUi.selectedKeys.add(broadcastAccountKey(acc));
+    broadcastUi.progress = null;
+    saveBroadcastSelectedKeys();
+    render();
+  });
+  document.querySelector<HTMLTextAreaElement>("#broadcast-prompt-input")?.addEventListener("input", (ev) => {
+    broadcastUi.prompt = (ev.currentTarget as HTMLTextAreaElement).value;
+    try {
+      localStorage.setItem(BROADCAST_PROMPT_STORAGE_KEY, broadcastUi.prompt);
+    } catch {}
+  });
+  document.querySelector<HTMLButtonElement>("#broadcast-send-btn")?.addEventListener("click", async () => {
+    if (broadcastUi.sending || !snapshot) return;
+    const targets = getBroadcastSelectedAccounts(snapshot);
     if (targets.length === 0) return;
-    const content = currentModal.broadcastPrompt.trim() || BROADCAST_DEFAULT_PROMPT;
-    const progress = { total: targets.length, done: 0, succeeded: 0, failed: 0, errors: [] as string[] };
-    currentModal.broadcastSending = true;
-    currentModal.broadcastProgress = progress;
-    render();
-    try {
-      for (const acc of targets) {
-        try {
-          const nextSnap = await invoke<ManagerSnapshot>("send_direct_message", {
-            providerId: acc.providerId,
-            uuid: acc.uuid,
-            content,
-          });
-          snapshot = nextSnap;
-          progress.succeeded += 1;
-        } catch (err) {
-          progress.failed += 1;
-          progress.errors.push(`${acc.alias || acc.uuid}: ${String(err)}`);
-        } finally {
-          progress.done += 1;
-          if (modal === currentModal) render();
-        }
-      }
-    } finally {
-      currentModal.broadcastSending = false;
-      if (modal === currentModal) render();
-    }
+    const content = broadcastUi.prompt.trim() || BROADCAST_DEFAULT_PROMPT;
+    await runBroadcastSend(targets, content);
   });
   document.querySelector<HTMLSelectElement>("#modal-translation-engine")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
