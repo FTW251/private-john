@@ -64,6 +64,7 @@ import {
   repositionOfficeCharacterCard,
   type OfficeCharacterCardTarget,
 } from "./office-character-card";
+import { OfficeGameController } from "./office-game-mode";
 
 export type OfficePresence = "online" | "low" | "limited" | "offline" | "unknown";
 
@@ -327,6 +328,8 @@ class OfficeAtlasEngine {
 
   // DIY 装修状态（拖拽过程中全走内存标量，零高频写盘/寻路）
   private diyMode = false;
+  private gameMode = false;
+  private readonly game = new OfficeGameController();
   private selectedId: string | null = null;
   private draggingItem: PlacedFurniture | null = null;
   private dragOffsetTiles = { x: 0, y: 0 };
@@ -426,7 +429,23 @@ class OfficeAtlasEngine {
     // 载入本地持久化布局（或默认布局）并初始化席位、POI 与 A* 导航网格
     this.layoutItems = loadSavedLayout();
     this.navGrid = buildNavGridFromLayout(this.layoutItems);
+    this.game.setOfficeNavGrid(this.navGrid);
     this.rebuildNavigation(false);
+
+    this.game.bindCallbacks({
+      showCard: (target, head) => this.showCharacterCard(target, head),
+      closeCard: () => {
+        closeOfficeCharacterCard();
+        this.cardTarget = null;
+      },
+      buildAgentCard: (agent) => this.buildCardTargetForAgent(agent),
+      buildManagerCard: (idx) => this.buildCardTargetForManager(idx),
+      agentHead: (key) => this.getAccountHeadScene(key),
+      managerHead: (idx) => this.getManagerHeadScene(idx),
+      pickAgentAt: (x, y) => this.pickAgentAt(x, y),
+      pickManagerAt: (x, y) => this.pickManagerAt(x, y),
+    });
+    this.game.setOfficeNavGrid(this.navGrid);
 
     // 初始化 4 位主管专属动作周期（开场即展示全部 4 位主管的鲜活专属动作，错峰衔接）
     const now = performance.now();
@@ -474,6 +493,7 @@ class OfficeAtlasEngine {
     this.seats = deriveSeatsFromLayout(this.layoutItems);
     this.pois = derivePoisFromLayout(this.layoutItems);
     this.navGrid = buildNavGridFromLayout(this.layoutItems);
+    this.game.setOfficeNavGrid(this.navGrid);
 
     if (!reconcileAgents) return;
 
@@ -564,9 +584,41 @@ class OfficeAtlasEngine {
     return this.diyMode;
   }
 
+  get isGameMode(): boolean {
+    return this.gameMode;
+  }
+
+  toggleGameMode(force?: boolean): void {
+    const next = force !== undefined ? force : !this.gameMode;
+    if (next === this.gameMode) return;
+    if (next && this.diyMode) this.toggleDiyMode(false);
+
+    this.gameMode = next;
+    closeOfficeCharacterCard();
+    this.cardTarget = null;
+    this.setHovered(null);
+
+    if (this.gameMode) {
+      this.game.setAgents(currentAgents);
+      this.game.setOfficeNavGrid(this.navGrid);
+      this.game.activate();
+      this.showToast("游戏模式：操控 Muse 探索办公室与城市外景");
+    } else {
+      this.game.deactivate();
+      this.showToast("已切回观察模式");
+    }
+
+    this.mountRoot.classList.toggle("is-game", this.gameMode);
+    this.labelsEl.classList.toggle("is-game-dimmed", this.gameMode);
+    this.syncHeaderDiyButton();
+    this.syncHeaderGameButton();
+    this.renderFrame(performance.now());
+  }
+
   toggleDiyMode(force?: boolean): void {
     const next = force !== undefined ? force : !this.diyMode;
     if (next === this.diyMode) return;
+    if (next && this.gameMode) this.toggleGameMode(false);
 
     this.diyMode = next;
     this.draggingItem = null;
@@ -691,12 +743,22 @@ class OfficeAtlasEngine {
     }
   }
 
+  syncHeaderGameButton(): void {
+    const btn = document.querySelector<HTMLButtonElement>("[data-office-game-toggle]");
+    if (!btn) return;
+    btn.classList.toggle("is-active", this.gameMode);
+    btn.textContent = this.gameMode ? "✓ 退出游戏" : "🎮 游戏模式";
+    btn.setAttribute("aria-pressed", String(this.gameMode));
+    btn.disabled = this.diyMode;
+  }
+
   syncHeaderDiyButton(): void {
     const btn = document.querySelector<HTMLButtonElement>("[data-office-diy-toggle]");
     if (!btn) return;
     btn.classList.toggle("is-active", this.diyMode);
     btn.textContent = this.diyMode ? "✓ 完成装修" : "🛠 装修模式";
     btn.setAttribute("aria-pressed", String(this.diyMode));
+    btn.disabled = this.gameMode;
   }
 
   private rotateActiveOrSelected(): void {
@@ -996,6 +1058,11 @@ class OfficeAtlasEngine {
         return;
       }
 
+      if (this.gameMode) {
+        canvas.style.cursor = "crosshair";
+        return;
+      }
+
       this.setHovered(this.pickAgentAt(pt[0], pt[1]));
     });
 
@@ -1108,12 +1175,32 @@ class OfficeAtlasEngine {
         return;
       }
 
-      // 观察模式：点击小人弹出角色卡片（SPEC §24）
       if (Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y) > 8) {
         return;
       }
       const pt = this.clientToScene(ev.clientX, ev.clientY);
       if (!pt) return;
+
+      // 游戏模式：点击地面 A* 移动（§25）
+      if (this.gameMode) {
+        const hitKey = this.pickAgentAt(pt[0], pt[1]);
+        const hitMgr = hitKey ? null : this.pickManagerAt(pt[0], pt[1]);
+        if (hitKey) {
+          const agent = currentAgents.find((a) => a.key === hitKey);
+          const head = agent ? this.getAccountHeadScene(hitKey) : null;
+          if (agent && head) this.showCharacterCard(this.buildCardTargetForAgent(agent), head);
+          return;
+        }
+        if (hitMgr !== null && hitMgr !== 1) {
+          const head = this.getManagerHeadScene(hitMgr);
+          if (head) this.showCharacterCard(this.buildCardTargetForManager(hitMgr), head);
+          return;
+        }
+        this.game.handleSceneClick(pt[0], pt[1], this.reducedMotion);
+        return;
+      }
+
+      // 观察模式：点击小人弹出角色卡片（SPEC §24）
       const hitKey = this.pickAgentAt(pt[0], pt[1]);
       const hitMgr = hitKey ? null : this.pickManagerAt(pt[0], pt[1]);
       if (hitKey) {
@@ -1234,6 +1321,7 @@ class OfficeAtlasEngine {
     this.applyTheme(document.documentElement.dataset.theme === "dark");
     this.refreshPaletteThumbnails();
     this.syncHeaderDiyButton();
+    this.syncHeaderGameButton();
     this.resize();
     this.syncAgents();
     this.renderFrame(performance.now());
@@ -2634,8 +2722,20 @@ class OfficeAtlasEngine {
   private renderWorldTo(ctx: CanvasRenderingContext2D, now: number, excludeFurnitureId?: string): void {
     ctx.imageSmoothingEnabled = false;
 
-    // 1. 静态底图一次拷入
-    ctx.drawImage(this.baseCanvas, 0, 0);
+    const inCity = this.gameMode && this.game.player.scene === "city";
+
+    // 1. 静态底图（办公室 / 城市外景）
+    if (inCity) {
+      this.game.drawCityBackground(ctx);
+    } else {
+      ctx.drawImage(this.baseCanvas, 0, 0);
+    }
+
+    if (inCity) {
+      this.game.drawPlayer(ctx, now, this.reducedMotion);
+      this.game.drawOverlays(ctx, now);
+      return;
+    }
 
     // 2. 地毯层（rug，贴地 z=0）与墙饰层（wall，挂墙后景）按各自 Y 序绘制
     const backItems = this.layoutItems
@@ -2687,8 +2787,10 @@ class OfficeAtlasEngine {
     // 3. 收集所有地面层物件 + 4 位主管 + 21 位员工进入统一严格 Y-Sort 队列（Painter's Algorithm）
     const queue: RenderItem[] = [];
 
+    const hideMgrIdx = this.game.hideManagerIndex();
     // 3a. 4 位主管（REF-07 图集精灵，按桌面接地基线 deskAnchorY 参与全局 Y-Sort）
     MANAGER_OFFICES.forEach((mgr, idx) => {
+      if (idx === hideMgrIdx) return;
       queue.push({
         sortY: mgr.deskAnchorY,
         tie: 1,
@@ -2696,6 +2798,15 @@ class OfficeAtlasEngine {
         draw: (c) => this.drawManagerSprite(c, idx, now),
       });
     });
+
+    if (this.gameMode) {
+      queue.push({
+        sortY: this.game.player.y,
+        tie: 2,
+        sortX: this.game.player.x,
+        draw: (c) => this.game.drawPlayer(c, now, this.reducedMotion),
+      });
+    }
 
     // 3b. 统计当前工位占座（含正在工位起坐过渡中的员工，避免与空椅重叠）
     const occupiedSeatIndices = new Set<number>();
@@ -2841,6 +2952,10 @@ class OfficeAtlasEngine {
 
     // 4. 顶层窗光 + 全局暖色蒙版 + 环境微动效
     this.drawAtmosphereOverlays(ctx, now * 0.001);
+
+    if (this.gameMode) {
+      this.game.drawOverlays(ctx, now);
+    }
   }
 
   // ---------- DIY 交互顶层（瓦片网格 + 选中高亮框 + 半透明虚影 + 绿/红合法性提示 + 朝向箭头） ----------
@@ -3150,9 +3265,15 @@ class OfficeAtlasEngine {
     // 装修模式暂停角色走动与粒子飘动（SPEC §10.3），聚焦拖拽跟手
     if (!this.diyMode && !this.reducedMotion) {
       this.tickManagersAndParticles(now, dt);
-      for (const agent of currentAgents) {
-        const st = agentStates.get(agent.key);
-        if (st) this.tickAgent(st, now, dt);
+      if (!this.gameMode || this.game.player.scene === "office") {
+        for (const agent of currentAgents) {
+          const st = agentStates.get(agent.key);
+          if (st) this.tickAgent(st, now, dt);
+        }
+      }
+      if (this.gameMode) {
+        this.game.setAgents(currentAgents);
+        this.game.tick(now, dt, this.reducedMotion);
       }
     } else if (this.reducedMotion) {
       for (const agent of currentAgents) {
@@ -3161,8 +3282,14 @@ class OfficeAtlasEngine {
       }
     }
 
+    if (this.gameMode && (this.diyMode || this.reducedMotion)) {
+      this.game.setAgents(currentAgents);
+      this.game.tick(now, dt, this.reducedMotion);
+    }
+
     this.renderFrame(now);
     if (!this.diyMode) {
+      this.labelsEl.classList.toggle("is-game-dimmed", this.gameMode);
       this.syncLabelPositions();
       this.syncCharacterCardPosition();
     }
@@ -3216,14 +3343,18 @@ export function renderOfficeHtml(
     .join("");
 
   const diyActive = engine?.isDiyMode ?? false;
+  const gameActive = engine?.isGameMode ?? false;
 
   return `
   <section class="office-wrap">
     <div class="office-head">
       <div class="office-title">办公室 <span>${total} 位员工 · ${onlineCount} 位在线</span></div>
       <div class="office-head-right">
-        <span class="office-hint">点同事弹出角色卡片 · 装修模式可 DIY 拖拽家具</span>
-        <button class="office-diy-toggle ${diyActive ? "is-active" : ""}" data-office-diy-toggle type="button" aria-pressed="${diyActive}">
+        <span class="office-hint">点同事弹出角色卡片 · 游戏模式可操控 Muse 探索</span>
+        <button class="office-game-toggle ${gameActive ? "is-active" : ""}" data-office-game-toggle type="button" aria-pressed="${gameActive}" ${diyActive ? "disabled" : ""}>
+          ${gameActive ? "✓ 退出游戏" : "🎮 游戏模式"}
+        </button>
+        <button class="office-diy-toggle ${diyActive ? "is-active" : ""}" data-office-diy-toggle type="button" aria-pressed="${diyActive}" ${gameActive ? "disabled" : ""}>
           ${diyActive ? "✓ 完成装修" : "🛠 装修模式"}
         </button>
         ${
@@ -3266,7 +3397,15 @@ export function startOfficeAnimations(): void {
         engine?.toggleDiyMode();
       });
     }
+    const gameBtn = document.querySelector<HTMLButtonElement>("[data-office-game-toggle]");
+    if (gameBtn && !gameBtn.dataset.bound) {
+      gameBtn.dataset.bound = "1";
+      gameBtn.addEventListener("click", () => {
+        engine?.toggleGameMode();
+      });
+    }
     engine.syncHeaderDiyButton();
+    engine.syncHeaderGameButton();
   } catch (err) {
     console.error("[office-atlas] Canvas init failed:", err);
   }

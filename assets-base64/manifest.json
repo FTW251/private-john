@@ -400,5 +400,11 @@
     "b64": "assets-base64/src__assets__atlas-walk-chibi.png.b64",
     "bytes": 23681,
     "sha256": "7c43f6fa9bd2d884be65a1b97948591f649187729ca5a70f722673adfd59db7a"
+  },
+  {
+    "path": "src/assets/city-exterior.png",
+    "b64": "assets-base64/src__assets__city-exterior.png.b64",
+    "bytes": 1040424,
+    "sha256": "695a548568876daa2a835771ce40cf33016c1ab787c9c3895e76b49444a2183d"
   }
 ]
