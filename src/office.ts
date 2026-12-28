@@ -6,7 +6,7 @@
 // - DIY 装修模式：三层渲染（静态底图缓存 + 定格中层 + 交互顶层）、动态双帧率（观察 30fps / 装修 60fps）、
 //   网格吸附、绿/红合法提示、R 键与右键旋转、落地 1–2px 弹性缩放、localStorage 持久化、一键恢复默认、退出重建 A* 寻路
 // - 契约完全不变：OfficePresence / OfficeAgentInput / OFFICE_SEATS(21) / renderOfficeHtml / startOfficeAnimations /
-//   .office-hotspot 点击切号 / 名牌与气泡避让 / reducedMotion / 暗色暖灯 / document.hidden 停帧
+//   点击小人弹出角色卡片（§24）/ .office-hotspot 保留隐藏契约供「打开对话」 / 名牌与气泡避让 / reducedMotion / 暗色暖灯 / document.hidden 停帧
 
 import {
   GRID_COLS,
@@ -52,6 +52,18 @@ import {
   type PlacedFurniture,
   type RotationDeg,
 } from "./office-layout";
+import {
+  buildAccountAvatarUrl,
+  buildManagerAvatarUrl,
+  closeOfficeCharacterCard,
+  isOfficeCharacterCardOpen,
+  managerIdFromIndex,
+  managerTaskText,
+  mountOfficeCharacterCardHost,
+  openOfficeCharacterCard,
+  repositionOfficeCharacterCard,
+  type OfficeCharacterCardTarget,
+} from "./office-character-card";
 
 export type OfficePresence = "online" | "low" | "limited" | "offline" | "unknown";
 
@@ -342,6 +354,7 @@ class OfficeAtlasEngine {
   private isDark = false;
   private reducedMotion = false;
   private hoveredKey: string | null = null;
+  private cardTarget: OfficeCharacterCardTarget | null = null;
   private pointerDownPos = { x: 0, y: 0 };
   private catHeartUntil = 0;
   private displayW = SCENE_W;
@@ -404,6 +417,7 @@ class OfficeAtlasEngine {
 
     this.stageBox.appendChild(this.displayCanvas);
     this.stageBox.appendChild(this.labelsEl);
+    mountOfficeCharacterCardHost(this.stageBox);
     this.mountRoot.appendChild(this.stageBox);
     this.mountRoot.appendChild(this.diyTopBar);
     this.mountRoot.appendChild(this.diyPaletteBar);
@@ -559,6 +573,9 @@ class OfficeAtlasEngine {
     this.placingItemId = null;
     this.ghostVisible = false;
     this.selectedId = null;
+
+    closeOfficeCharacterCard();
+    this.cardTarget = null;
 
     if (this.diyMode) {
       this.setHovered(null);
@@ -774,6 +791,105 @@ class OfficeAtlasEngine {
     const sy = ((clientY - rect.top) / rect.height) * SCENE_H;
     if (sx < 0 || sx > SCENE_W || sy < 0 || sy > SCENE_H) return null;
     return [sx, sy];
+  }
+
+  private pickManagerAt(sx: number, sy: number): number | null {
+    let bestIdx: number | null = null;
+    let bestScore = Infinity;
+    MANAGER_OFFICES.forEach((mgr, idx) => {
+      const cx = mgr.deskAnchorX;
+      const cy = mgr.deskAnchorY - 18;
+      const dx = Math.abs(sx - cx);
+      const dy = Math.abs(sy - cy);
+      if (dx <= 22 && dy <= 28) {
+        const score = dx + dy;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = idx;
+        }
+      }
+    });
+    return bestIdx;
+  }
+
+  private sceneToStagePx(sx: number, sy: number): { x: number; y: number } {
+    const scaleX = this.displayW / SCENE_W;
+    const scaleY = this.displayH / SCENE_H;
+    return { x: sx * scaleX, y: sy * scaleY };
+  }
+
+  private getAccountHeadScene(agentKey: string): { x: number; y: number } | null {
+    const st = agentStates.get(agentKey);
+    if (!st) return null;
+    const seat = this.seats[st.seatIdx];
+    const atDesk = st.mode === "work" || st.mode === "desk-idle";
+    let anchorY = st.y - 40;
+    if (atDesk && seat) {
+      anchorY = seat.side === "north" ? st.y - 30 : st.y + 6;
+    }
+    return { x: st.x, y: anchorY };
+  }
+
+  private getManagerHeadScene(idx: number): { x: number; y: number } | null {
+    const cfg = MANAGER_OFFICES[idx];
+    if (!cfg) return null;
+    return { x: cfg.cx, y: cfg.deskAnchorY - 42 };
+  }
+
+  private buildCardTargetForAgent(agent: OfficeAgentInput): OfficeCharacterCardTarget {
+    const st = agentStates.get(agent.key);
+    const avatarUrl = st ? buildAccountAvatarUrl(st.archetype) : undefined;
+    return {
+      kind: "account",
+      key: agent.key,
+      providerId: agent.providerId,
+      uuid: agent.uuid,
+      name: agent.name,
+      providerName: agent.providerName,
+      presence: agent.presence,
+      presenceLabel: agent.presenceLabel,
+      taskText: resolveOfficeAgentTaskText(agent.key, agent),
+      avatarUrl,
+    };
+  }
+
+  private buildCardTargetForManager(idx: number): OfficeCharacterCardTarget {
+    const cfg = MANAGER_OFFICES[idx];
+    const mState = this.managers[idx];
+    const signature = mState?.mode === "signature";
+    return {
+      kind: "manager",
+      managerId: managerIdFromIndex(idx),
+      name: cfg.name,
+      taskText: managerTaskText(idx, signature),
+      presence: "online",
+      presenceLabel: "在线",
+      avatarUrl: buildManagerAvatarUrl(cfg.atlasPrefix),
+    };
+  }
+
+  private showCharacterCard(target: OfficeCharacterCardTarget, headScene: { x: number; y: number }): void {
+    const anchor = this.sceneToStagePx(headScene.x, headScene.y);
+    this.cardTarget = target;
+    openOfficeCharacterCard(target, anchor);
+  }
+
+  private syncCharacterCardPosition(): void {
+    if (!isOfficeCharacterCardOpen()) {
+      this.cardTarget = null;
+      return;
+    }
+    if (!this.cardTarget) return;
+    let headScene: { x: number; y: number } | null = null;
+    if (this.cardTarget.kind === "manager") {
+      const mgrTarget = this.cardTarget;
+      const idx = MANAGER_OFFICES.findIndex((m) => m.id === mgrTarget.managerId);
+      headScene = idx >= 0 ? this.getManagerHeadScene(idx) : null;
+    } else {
+      headScene = this.getAccountHeadScene(this.cardTarget.key);
+    }
+    if (!headScene) return;
+    repositionOfficeCharacterCard(this.cardTarget, this.sceneToStagePx(headScene.x, headScene.y));
   }
 
   private pickAgentAt(sx: number, sy: number): string | null {
@@ -992,17 +1108,28 @@ class OfficeAtlasEngine {
         return;
       }
 
-      // 观察模式：点击员工触发 .office-hotspot 切号（契约不变）
+      // 观察模式：点击小人弹出角色卡片（SPEC §24）
       if (Math.hypot(ev.clientX - this.pointerDownPos.x, ev.clientY - this.pointerDownPos.y) > 8) {
         return;
       }
       const pt = this.clientToScene(ev.clientX, ev.clientY);
       if (!pt) return;
       const hitKey = this.pickAgentAt(pt[0], pt[1]);
+      const hitMgr = hitKey ? null : this.pickManagerAt(pt[0], pt[1]);
       if (hitKey) {
-        const selector = `.office-hotspot[data-office-key="${CSS.escape(hitKey)}"]`;
-        document.querySelector<HTMLButtonElement>(selector)?.click();
+        const agent = currentAgents.find((a) => a.key === hitKey);
+        const head = agent ? this.getAccountHeadScene(hitKey) : null;
+        if (agent && head) this.showCharacterCard(this.buildCardTargetForAgent(agent), head);
         return;
+      }
+      if (hitMgr !== null) {
+        const head = this.getManagerHeadScene(hitMgr);
+        if (head) this.showCharacterCard(this.buildCardTargetForManager(hitMgr), head);
+        return;
+      }
+      if (isOfficeCharacterCardOpen()) {
+        closeOfficeCharacterCard();
+        this.cardTarget = null;
       }
 
       // 彩蛋：点休息区橘猫窝冒小红心
@@ -3037,8 +3164,34 @@ class OfficeAtlasEngine {
     this.renderFrame(now);
     if (!this.diyMode) {
       this.syncLabelPositions();
+      this.syncCharacterCardPosition();
     }
   };
+}
+
+export function resolveOfficeAgentTaskText(key: string, agent: OfficeAgentInput): string {
+  const st = agentStates.get(key);
+  if (!st || agent.presence === "offline") return "待命";
+  if (agent.active) return "正在回复单聊…";
+  if (st.egg) {
+    if (st.egg === "snack") return "零食小憩中";
+    if (st.egg === "spin") return "转椅子摸鱼中";
+    if (st.egg === "yawn") return "打哈欠伸懒腰";
+    if (st.egg === "peek") return "隔板后偷瞄中";
+  }
+  if (st.mode === "away") {
+    if (st.awayAction === "coffee") return "咖啡角休息中";
+    if (st.awayAction === "sofa") return "休息区放松中";
+    if (st.awayAction === "printer") return "打印区取件中";
+    if (st.awayAction === "stretch") return "伸展放松中";
+    if (st.awayAction === "browse") return "茶水间闲逛中";
+    return "离开工位中";
+  }
+  if (st.mode === "walk" || st.mode === "standup" || st.mode === "sitdown") {
+    return st.returningHome ? "返回工位中…" : "走动中…";
+  }
+  if (st.mode === "desk-idle") return "工位待机摸鱼中";
+  return "工位专注工作中";
 }
 
 let engine: OfficeAtlasEngine | null = null;
@@ -3069,7 +3222,7 @@ export function renderOfficeHtml(
     <div class="office-head">
       <div class="office-title">办公室 <span>${total} 位员工 · ${onlineCount} 位在线</span></div>
       <div class="office-head-right">
-        <span class="office-hint">点任意一位同事切号 · 装修模式可 DIY 拖拽家具</span>
+        <span class="office-hint">点同事弹出角色卡片 · 装修模式可 DIY 拖拽家具</span>
         <button class="office-diy-toggle ${diyActive ? "is-active" : ""}" data-office-diy-toggle type="button" aria-pressed="${diyActive}">
           ${diyActive ? "✓ 完成装修" : "🛠 装修模式"}
         </button>
@@ -3089,6 +3242,12 @@ export function renderOfficeHtml(
       ${hotspots}
     </div>
   </section>`;
+}
+
+/** 「打开对话」仍走原 .office-hotspot + data-switch-uuid 契约 */
+export function triggerOfficeHotspotChat(key: string): void {
+  const selector = `.office-hotspot[data-office-key="${CSS.escape(key)}"]`;
+  document.querySelector<HTMLButtonElement>(selector)?.click();
 }
 
 export function startOfficeAnimations(): void {

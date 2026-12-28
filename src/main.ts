@@ -79,12 +79,18 @@ import {
   OFFICE_SEATS,
   renderOfficeHtml,
   startOfficeAnimations,
+  triggerOfficeHotspotChat,
   type OfficeAgentInput,
 } from "./office";
+import {
+  bindOfficeCharacterCardActions,
+  type OfficeCharacterCardTarget,
+} from "./office-character-card";
 import {
   DISPATCH_PRESERVED_INPUT_IDS,
   bindDispatchEvents,
   getDispatchActiveBadgeCount,
+  preselectDispatchAssigneeKey,
   renderDispatchHtml,
   type DispatchAccountDTO,
   type DispatchExternalAgentDTO,
@@ -19656,10 +19662,63 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  bindOfficeCharacterCardActions({
+    onOpenChat: async (target: OfficeCharacterCardTarget) => {
+      if (target.kind === "manager") {
+        showInlineNotice("主管为办公室彩蛋角色，请点工位同事打开单聊");
+        return;
+      }
+      changeDesktopTab("chats");
+      desktopQuickMenuOpen = false;
+      lastSyncedDesktopLayoutKey = "";
+      syncDesktopOverlayActive();
+      triggerOfficeHotspotChat(target.key);
+      window.setTimeout(() => syncDesktopOverlayActive(), 400);
+    },
+    onDispatch: async (target: OfficeCharacterCardTarget) => {
+      if (target.kind === "manager") {
+        showInlineNotice("主管彩蛋角色暂不支持派单，请选择工位同事");
+        return;
+      }
+      preselectDispatchAssigneeKey(`acc:${target.providerId}:${target.uuid}`);
+      changeDesktopTab("dispatch");
+      desktopQuickMenuOpen = false;
+      lastSyncedDesktopLayoutKey = "";
+      syncDesktopOverlayActive();
+      rerenderPreservingScroll();
+    },
+    onViewProxy: async (target: OfficeCharacterCardTarget) => {
+      if (target.kind === "manager") {
+        changeDesktopTab("pools");
+        desktopQuickMenuOpen = false;
+        await openProxyPoolModal();
+        return;
+      }
+      const acc = snapshot?.accounts.find(
+        (a) => a.providerId === target.providerId && a.uuid === target.uuid
+      );
+      changeDesktopTab("pools");
+      desktopQuickMenuOpen = false;
+      lastSyncedDesktopLayoutKey = "";
+      syncDesktopOverlayActive();
+      await openProxyPoolModal();
+      if (acc) {
+        const poolSummary = resolveAccountPoolSummary(snapshot ?? state, acc);
+        showInlineNotice(
+          poolSummary?.poolName
+            ? t("代理池: {0} · {1}", poolSummary.poolName, poolSummary.pinnedNodeName || t("自动节点"))
+            : t("账号「{0}」未绑定代理池，可在代理池页分配节点", target.name)
+        );
+      }
+    },
+    onMeetingPlaceholder: () => {
+      showInlineNotice("会议功能即将上线（已预留入口）");
+    },
+  });
+
   startOfficeAnimations();
   document.querySelectorAll<HTMLElement>(".office-hotspot").forEach((el) => {
     el.addEventListener("click", () => {
-      // 先切回聊天视图，现有的 [data-switch-uuid] 处理随后打开该账号会话。
       changeDesktopTab("chats");
       window.setTimeout(() => syncDesktopOverlayActive(), 400);
     });

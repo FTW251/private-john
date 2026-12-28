@@ -310,6 +310,23 @@ function fnv1a32(input: string, seed: number): number {
   return h >>> 0;
 }
 
+/** 办公室角色卡片「派单」：预选指派人并保留单人模式 */
+export function preselectDispatchAssigneeKey(assigneeKey: string): void {
+  formDraft.editingTaskId = null;
+  formDraft.batchMode = false;
+  formDraft.title = "";
+  formDraft.content = "";
+  formDraft.priority = "normal";
+  formDraft.tagsText = "";
+  formDraft.note = "";
+  formDraft.assigneeKey = assigneeKey;
+  formDraft.batchTargetKeys = [];
+  formDraft.assigneeFilter = "";
+  pendingSingleConfirm = null;
+  pendingBatchConfirm = null;
+  alertBanner = null;
+}
+
 export function computeTaskFingerprint(title: string, content: string): string {
   const normTitle = normalizeForFingerprint(title);
   const normContent = normalizeForFingerprint(content);
