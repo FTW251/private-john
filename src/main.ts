@@ -987,6 +987,149 @@ function toggleBroadcastPanel(open?: boolean): void {
   }
 }
 
+function openDesktopBroadcastTab(): void {
+  if (!snapshot || isMobilePlatform(snapshot.platform)) {
+    toggleBroadcastPanel(true);
+    return;
+  }
+  changeDesktopTab("broadcast");
+  syncBroadcastSelectionWithAccounts(snapshot);
+  desktopQuickMenuOpen = false;
+  lastSyncedDesktopLayoutKey = "";
+  syncDesktopOverlayActive();
+  rerenderPreservingScroll();
+  syncDesktopLeftPaneWidthToBackend(true);
+}
+
+function broadcastAccountMatchesQuery(
+  state: ManagerSnapshot,
+  acc: AccountRecord,
+  query: string
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const prov = state.providers.find((p) => p.id === acc.providerId);
+  const hay = [
+    acc.alias,
+    acc.uuid,
+    acc.providerId,
+    prov ? localizeProviderShortName(prov) : "",
+    prov ? prov.name : "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  return hay.includes(q);
+}
+
+function renderBroadcastAccountListHtml(state: ManagerSnapshot, query = ""): string {
+  syncBroadcastSelectionWithAccounts(state);
+  const channels = getBroadcastChannels(state)
+    .map((group) => ({
+      ...group,
+      accounts: group.accounts.filter((acc) => broadcastAccountMatchesQuery(state, acc, query)),
+    }))
+    .filter((group) => group.accounts.length > 0);
+  const sending = broadcastUi.sending;
+  if (channels.length === 0) {
+    const q = query.trim();
+    return `<div class="broadcast-side-empty">${tHtml(q ? "未找到匹配的已登录账号" : "暂无已登录渠道账号，请先完成对应渠道登录。")}</div>`;
+  }
+  return channels
+    .map((group) => {
+      const prov = state.providers.find((p) => p.id === group.providerId);
+      const rows = group.accounts
+        .map((acc) => {
+          const key = broadcastAccountKey(acc);
+          const checked = broadcastUi.selectedKeys.has(key);
+          const av = resolveAccountAvatarUrl(acc);
+          const avatarHtml = av
+            ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />`
+            : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
+          return `
+                  <label class="broadcast-account-row" data-broadcast-account-key="${escapeHtml(key)}">
+                    <input type="checkbox" class="broadcast-account-cb" data-broadcast-account-key="${escapeHtml(key)}" ${checked ? "checked" : ""} ${sending ? "disabled" : ""} />
+                    <span class="broadcast-account-avatar ${av ? "has-photo" : ""}">${avatarHtml}</span>
+                    <span class="broadcast-account-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
+                    ${prov ? `<span class="wx-brand-tag broadcast-account-tag">${escapeHtml(localizeProviderShortName(prov))}</span>` : ""}
+                  </label>`;
+        })
+        .join("");
+      return `
+              <div class="broadcast-channel-group">
+                <div class="broadcast-channel-label">${escapeHtml(group.label)}</div>
+                ${rows}
+              </div>`;
+    })
+    .join("");
+}
+
+function renderBroadcastComposeHtml(state: ManagerSnapshot): string {
+  const selectedAccounts = getBroadcastSelectedAccounts(state);
+  const allEligible = getBroadcastEligibleAccounts(state);
+  const sending = broadcastUi.sending;
+  const prog = broadcastUi.progress;
+  return `
+        <div class="broadcast-side-compose wx-broadcast-compose">
+          <div class="broadcast-side-compose-top">
+            <button id="broadcast-select-all-btn" class="broadcast-select-all-btn" type="button" ${sending || allEligible.length === 0 ? "disabled" : ""}>${tHtml("一键全选")}</button>
+            ${
+              prog
+                ? `<span class="broadcast-side-progress">${escapeHtml(
+                    sending
+                      ? t("正在派发：{0} / {1}（成功 {2}，失败 {3}）", String(prog.done), String(prog.total), String(prog.succeeded), String(prog.failed))
+                      : t("已完成：成功 {0} 个，失败 {1} 个", String(prog.succeeded), String(prog.failed))
+                  )}</span>`
+                : ""
+            }
+          </div>
+          <textarea id="broadcast-prompt-input" class="broadcast-prompt-input modal-input" rows="2" placeholder="${tHtml("输入要群发的内容…")}" ${sending ? "disabled" : ""}>${escapeHtml(broadcastUi.prompt)}</textarea>
+          ${
+            prog && prog.errors.length > 0
+              ? `<div class="update-error-box broadcast-side-errors">${escapeHtml(prog.errors.join("\n"))}</div>`
+              : ""
+          }
+          <div class="broadcast-side-send-row">
+            <button id="broadcast-send-btn" class="sd-wood-knob-btn is-primary broadcast-send-btn" type="button" ${sending || selectedAccounts.length === 0 ? "disabled" : ""}>
+              ${
+                sending && prog
+                  ? tHtml("发送中 ({0}/{1})…", String(prog.done), String(prog.total))
+                  : tHtml("发送")
+              }
+            </button>
+          </div>
+        </div>`;
+}
+
+function renderDesktopBroadcastMiddleColumn(state: ManagerSnapshot): string {
+  const eligibleCount = getBroadcastEligibleAccounts(state).length;
+  const selectedCount = getBroadcastSelectedAccounts(state).length;
+  return `
+    <section class="middle-column wx-middle-col wx-middle-col--broadcast">
+      <div class="wx-search-bar" data-wx-drag="1">
+        <div class="wx-search-box">
+          <span class="wx-search-icon">${ICON_SEARCH}</span>
+          <input id="desktop-search-input" class="wx-search-input" type="text" placeholder="${tHtml("搜索账号或渠道…")}" value="${escapeHtml(desktopSearchQuery)}" autocomplete="off" />
+          ${desktopSearchQuery ? `<button id="desktop-search-clear" class="wx-search-clear" title="${tHtml("清除搜索")}" type="button">×</button>` : ""}
+        </div>
+      </div>
+      ${renderConflictsHtml(state)}
+      <div class="wx-broadcast-panel">
+        <div class="wx-broadcast-head-card">
+          <div>
+            <div class="wx-pools-title">${tHtml("一键群发")}</div>
+            <div class="wx-pools-sub">${tHtml("已选 {0} / {1} 个已登录协议账号", selectedCount, eligibleCount)}</div>
+          </div>
+          <span class="wx-broadcast-head-icon">${ICON_BROADCAST}</span>
+        </div>
+        <div class="broadcast-side-label">${tHtml("发送渠道")}</div>
+        <div class="broadcast-account-scroll wx-broadcast-scroll">${renderBroadcastAccountListHtml(state, desktopSearchQuery)}</div>
+        ${renderBroadcastComposeHtml(state)}
+      </div>
+      <div id="wx-list-resizer" class="wx-col-resizer wx-list-resizer" title="${tHtml("拖拽缩放账号列表宽度（双击恢复默认，拖至最左收起）")}"></div>
+    </section>
+  `;
+}
+
 async function runBroadcastSend(targets: AccountRecord[], content: string): Promise<void> {
   if (broadcastUi.sending || targets.length === 0 || !snapshot) return;
   const progress: BroadcastProgress = { total: targets.length, done: 0, succeeded: 0, failed: 0, errors: [] };
@@ -1019,42 +1162,7 @@ async function runBroadcastSend(targets: AccountRecord[], content: string): Prom
 
 function renderBroadcastSidePanel(state: ManagerSnapshot): string {
   if (!broadcastUi.panelOpen) return "";
-  syncBroadcastSelectionWithAccounts(state);
-  const channels = getBroadcastChannels(state);
-  const selectedAccounts = getBroadcastSelectedAccounts(state);
-  const allEligible = getBroadcastEligibleAccounts(state);
-  const sending = broadcastUi.sending;
-  const prog = broadcastUi.progress;
-  const listHtml =
-    channels.length === 0
-      ? `<div class="broadcast-side-empty">${tHtml("暂无已登录渠道账号，请先完成对应渠道登录。")}</div>`
-      : channels
-          .map((group) => {
-            const prov = state.providers.find((p) => p.id === group.providerId);
-            const rows = group.accounts
-              .map((acc) => {
-                const key = broadcastAccountKey(acc);
-                const checked = broadcastUi.selectedKeys.has(key);
-                const av = resolveAccountAvatarUrl(acc);
-                const avatarHtml = av
-                  ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" data-avatar-fallback="${escapeHtml(computeAvatarText(acc))}" />`
-                  : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
-                return `
-                  <label class="broadcast-account-row" data-broadcast-account-key="${escapeHtml(key)}">
-                    <input type="checkbox" class="broadcast-account-cb" data-broadcast-account-key="${escapeHtml(key)}" ${checked ? "checked" : ""} ${sending ? "disabled" : ""} />
-                    <span class="broadcast-account-avatar ${av ? "has-photo" : ""}">${avatarHtml}</span>
-                    <span class="broadcast-account-name">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
-                    ${prov ? `<span class="wx-brand-tag broadcast-account-tag">${escapeHtml(localizeProviderShortName(prov))}</span>` : ""}
-                  </label>`;
-              })
-              .join("");
-            return `
-              <div class="broadcast-channel-group">
-                <div class="broadcast-channel-label">${escapeHtml(group.label)}</div>
-                ${rows}
-              </div>`;
-          })
-          .join("");
+  if (!isMobilePlatform(state.platform)) return "";
   return `
     <div class="broadcast-side-backdrop" id="broadcast-side-backdrop" data-close-broadcast-panel="1" aria-hidden="true"></div>
     <aside class="broadcast-side-panel" id="broadcast-side-panel" role="dialog" aria-label="${tHtml("一键群发")}">
@@ -1064,36 +1172,8 @@ function renderBroadcastSidePanel(state: ManagerSnapshot): string {
           <button class="broadcast-side-close wx-drawer-close" id="broadcast-side-close" type="button" aria-label="${tHtml("关闭")}">×</button>
         </div>
         <div class="broadcast-side-label">${tHtml("发送渠道")}</div>
-        <div class="broadcast-account-scroll">${listHtml}</div>
-        <div class="broadcast-side-compose">
-          <div class="broadcast-side-compose-top">
-            <button id="broadcast-select-all-btn" class="broadcast-select-all-btn" type="button" ${sending || allEligible.length === 0 ? "disabled" : ""}>${tHtml("一键全选")}</button>
-            ${
-              prog
-                ? `<span class="broadcast-side-progress">${escapeHtml(
-                    sending
-                      ? t("正在派发：{0} / {1}（成功 {2}，失败 {3}）", String(prog.done), String(prog.total), String(prog.succeeded), String(prog.failed))
-                      : t("已完成：成功 {0} 个，失败 {1} 个", String(prog.succeeded), String(prog.failed))
-                  )}</span>`
-                : ""
-            }
-          </div>
-          <textarea id="broadcast-prompt-input" class="broadcast-prompt-input modal-input" rows="2" placeholder="${tHtml("输入要群发的内容…")}" ${sending ? "disabled" : ""}>${escapeHtml(broadcastUi.prompt)}</textarea>
-          ${
-            prog && prog.errors.length > 0
-              ? `<div class="update-error-box broadcast-side-errors">${escapeHtml(prog.errors.join("\n"))}</div>`
-              : ""
-          }
-          <div class="broadcast-side-send-row">
-            <button id="broadcast-send-btn" class="sd-wood-knob-btn is-primary broadcast-send-btn" type="button" ${sending || selectedAccounts.length === 0 ? "disabled" : ""}>
-              ${
-                sending && prog
-                  ? tHtml("发送中 ({0}/{1})…", String(prog.done), String(prog.total))
-                  : tHtml("发送")
-              }
-            </button>
-          </div>
-        </div>
+        <div class="broadcast-account-scroll">${renderBroadcastAccountListHtml(state)}</div>
+        ${renderBroadcastComposeHtml(state)}
     </aside>
   `;
 }
@@ -3973,7 +4053,7 @@ function setChatPlatformFilter(next: string): void {
 }
 
 const mobileCollapsedGroups = new Set<string>(loadStringSetStorage(MOBILE_COLLAPSED_GROUPS_KEY));
-type DesktopTab = "chats" | "contacts" | "pools" | "notes" | "office" | "matrix" | (string & {});
+type DesktopTab = "chats" | "contacts" | "pools" | "notes" | "broadcast" | "office" | "matrix" | (string & {});
 let desktopTab: DesktopTab = "chats";
 let officePage = 0;
 let matrixRefreshingQuota = false;
@@ -4085,6 +4165,9 @@ function saveDesktopSplitSocialState(): void {
 function changeDesktopTab(next: DesktopTab): void {
   const prev = desktopTab;
   desktopTab = next;
+  if (next === "broadcast" && snapshot) {
+    syncBroadcastSelectionWithAccounts(snapshot);
+  }
   if (prev !== next && snapshot) {
     findDesktopExtensionTab(prev)?.onDeselect?.(buildDesktopExtensionContext(snapshot));
   }
@@ -5824,7 +5907,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
-          <button id="topbar-broadcast-btn" class="lg-topbar-chip broadcast-topbar-chip ${broadcastUi.panelOpen ? "active sd-terracotta-btn" : ""}" title="${tHtml("一键群发")}" type="button">${ICON_BROADCAST}<span>${tHtml("一键群发")}</span></button>
+          <button class="lg-topbar-chip broadcast-topbar-chip ${desktopTab === "broadcast" ? "active sd-terracotta-btn" : ""}" data-desktop-tab="broadcast" title="${tHtml("一键群发")}" type="button">${ICON_BROADCAST}<span>${tHtml("一键群发")}</span></button>
           ${extTabsHtml}
           ${renderFloatingTopbarButtonHtml()}
           ${renderWelfareTopbarChip()}
@@ -7112,6 +7195,9 @@ function renderDesktopDispatch(state: ManagerSnapshot): string {
 }
 
 function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInfo): string {
+  if (desktopTab === "broadcast") {
+    return renderDesktopBroadcastMiddleColumn(state);
+  }
   const extTab = findDesktopExtensionTab(desktopTab);
   const extCtx = extTab ? buildDesktopExtensionContext(state) : null;
   let bodyHtml = "";
@@ -23409,7 +23495,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelectorAll<HTMLElement>("[data-open-broadcast-panel]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      toggleBroadcastPanel(true);
+      openDesktopBroadcastTab();
       render();
     });
   });
@@ -27679,11 +27765,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       modal.autoApprove = (ev.currentTarget as HTMLInputElement).checked;
     }
   });
-  document.querySelector("#topbar-broadcast-btn")?.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    toggleBroadcastPanel();
-    render();
-  });
   document.querySelector("#broadcast-side-close")?.addEventListener("click", () => {
     toggleBroadcastPanel(false);
     render();
@@ -27727,6 +27808,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (targets.length === 0) return;
     const content = broadcastUi.prompt.trim() || BROADCAST_DEFAULT_PROMPT;
     await runBroadcastSend(targets, content);
+  });
+  document.querySelectorAll<HTMLElement>(".wx-broadcast-scroll, .broadcast-side-panel .broadcast-account-scroll").forEach((el) => {
+    el.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.stopPropagation();
+      },
+      { passive: true }
+    );
   });
   document.querySelector<HTMLSelectElement>("#modal-translation-engine")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
