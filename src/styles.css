@@ -12043,15 +12043,17 @@ body.wx-col-resizing * {
   flex: 0 0 auto;
 }
 
-.note-vis-popover.note-vis-popover--anchored {
+.note-vis-popover.note-vis-popover--anchored,
+.note-vis-popover.note-vis-popover--portal {
   position: fixed;
   top: 0;
   left: 0;
   right: auto;
   bottom: auto;
-  z-index: 120;
+  z-index: 1000;
   max-height: min(320px, calc(100vh - 24px));
   overflow: hidden;
+  pointer-events: auto;
 }
 
 .note-editor-head-ops,

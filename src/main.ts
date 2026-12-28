@@ -242,7 +242,25 @@ function renderNoteVisibilityEditorHtml(
 ): string {
   const allowed = nModal.allowedAccountIdsDraft ?? [];
   const meta = noteVisibilityTriggerMeta(nModal.visibilityDraft, allowed.length);
-  const popOpen = nModal.visibilityPopoverOpen;
+  const aiNoteOff = !state.settings.aiNoteAccessEnabled;
+  const gateHint = aiNoteOff
+    ? `<span class="note-vis-gate-hint">${tHtml("需先开启允许AI读写")}</span>`
+    : "";
+  const visDisabled = nModal.saving || aiNoteOff;
+  return `<div class="note-vis-wrap" style="position:relative;margin-left:auto;display:flex;align-items:center;gap:8px;">
+      ${gateHint}
+      <button type="button" id="note-vis-trigger-btn" class="note-vis-capsule note-vis-capsule--${meta.tone}" title="${tHtml("可见范围")}" ${visDisabled ? "disabled" : ""}>
+        <span aria-hidden="true">${meta.icon}</span>
+        <span>${tHtml(meta.label)}</span>
+      </button>
+    </div>`;
+}
+
+function renderNoteVisibilityPopoverHtml(
+  state: ManagerSnapshot,
+  nModal: Extract<ModalMode, { kind: "note-editor" }>
+): string {
+  const allowed = nModal.allowedAccountIdsDraft ?? [];
   const providers = state.providers.filter((p) => p.enabled);
   const accounts = state.accounts.filter(
     (a) => a.authState !== "logged_out" && providers.some((p) => p.id === a.providerId)
@@ -295,27 +313,60 @@ function renderNoteVisibilityEditorHtml(
           ${emptySelectedWarn}
         </div>`
       : "";
-  const aiNoteOff = !state.settings.aiNoteAccessEnabled;
-  const popover = popOpen && !aiNoteOff
-    ? `<div class="note-vis-popover note-vis-popover--compact" id="note-vis-popover" role="dialog">
+  return `<div class="note-vis-popover note-vis-popover--compact note-vis-popover--portal" id="note-vis-popover" role="dialog">
         <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "all" ? "is-active" : ""}" data-note-vis-mode="all">${tHtml("全部 AI 可见")}</button>
         <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "selected" ? "is-active" : ""}" data-note-vis-mode="selected">${tHtml("指定账号（多选）")}</button>
         <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "private" ? "is-active" : ""}" data-note-vis-mode="private">${tHtml("仅自己可见")}</button>
         ${accountsPanel}
-      </div>`
-    : "";
-  const gateHint = aiNoteOff
-    ? `<span class="note-vis-gate-hint">${tHtml("需先开启允许AI读写")}</span>`
-    : "";
-  const visDisabled = nModal.saving || aiNoteOff;
-  return `<div class="note-vis-wrap" style="position:relative;margin-left:auto;display:flex;align-items:center;gap:8px;">
-      ${gateHint}
-      <button type="button" id="note-vis-trigger-btn" class="note-vis-capsule note-vis-capsule--${meta.tone}" title="${tHtml("可见范围")}" ${visDisabled ? "disabled" : ""}>
-        <span aria-hidden="true">${meta.icon}</span>
-        <span>${tHtml(meta.label)}</span>
-      </button>
-      ${popover}
-    </div>`;
+      </div>`;
+}
+
+let noteVisPopoverDismissCleanup: (() => void) | null = null;
+
+function teardownNoteVisPopoverDismiss(): void {
+  noteVisPopoverDismissCleanup?.();
+  noteVisPopoverDismissCleanup = null;
+}
+
+function removeNoteEditorVisibilityPopoverPortal(): void {
+  document.getElementById("note-vis-popover")?.remove();
+  teardownNoteVisPopoverDismiss();
+}
+
+function setupNoteVisPopoverDismiss(): void {
+  teardownNoteVisPopoverDismiss();
+  const onPointerDown = (ev: PointerEvent) => {
+    const t = ev.target;
+    if (!(t instanceof Node)) return;
+    if (document.getElementById("note-vis-popover")?.contains(t)) return;
+    if (document.getElementById("note-vis-trigger-btn")?.contains(t)) return;
+    if (modal.kind !== "note-editor" || !modal.visibilityPopoverOpen) return;
+    modal.visibilityPopoverOpen = false;
+    removeNoteEditorVisibilityPopoverPortal();
+    render();
+  };
+  document.addEventListener("pointerdown", onPointerDown, true);
+  noteVisPopoverDismissCleanup = () => document.removeEventListener("pointerdown", onPointerDown, true);
+}
+
+function syncNoteEditorVisibilityPopoverPortal(state: ManagerSnapshot): void {
+  const shouldShow =
+    modal.kind === "note-editor" &&
+    modal.visibilityPopoverOpen &&
+    state.settings.aiNoteAccessEnabled;
+  if (!shouldShow) {
+    removeNoteEditorVisibilityPopoverPortal();
+    return;
+  }
+  if (modal.kind !== "note-editor") return;
+  const html = renderNoteVisibilityPopoverHtml(state, modal);
+  const existing = document.getElementById("note-vis-popover");
+  if (existing) {
+    existing.outerHTML = html;
+  } else {
+    document.body.insertAdjacentHTML("beforeend", html);
+  }
+  setupNoteVisPopoverDismiss();
 }
 
 function scheduleNoteEditorVisibilityPopoverLayout(): void {
@@ -326,16 +377,19 @@ function scheduleNoteEditorVisibilityPopoverLayout(): void {
 }
 
 function positionNoteEditorVisibilityPopover(): void {
-  const card = document.querySelector<HTMLElement>(".note-editor-card");
   const btn = document.querySelector<HTMLElement>("#note-vis-trigger-btn");
   const pop = document.querySelector<HTMLElement>("#note-vis-popover");
-  if (!card || !btn || !pop) return;
+  if (!btn || !pop) return;
 
-  const pad = 10;
+  const gap = 8;
   const width = 252;
-  const cardRect = card.getBoundingClientRect();
+  const vPad = 12;
   const btnRect = btn.getBoundingClientRect();
   const accountScroll = pop.querySelector<HTMLElement>(".note-vis-account-scroll");
+  const viewBottom = window.innerHeight - vPad;
+  const viewTop = vPad;
+  const viewLeft = vPad;
+  const viewRight = window.innerWidth - vPad;
 
   pop.classList.add("note-vis-popover--anchored");
   pop.style.width = `${width}px`;
@@ -347,35 +401,33 @@ function positionNoteEditorVisibilityPopover(): void {
   };
 
   let left = btnRect.right - width;
-  left = Math.max(cardRect.left + pad, Math.min(left, cardRect.right - width - pad));
+  left = Math.max(viewLeft, Math.min(left, viewRight - width));
 
-  let top = btnRect.bottom + pad;
+  let top = btnRect.bottom + gap;
   place(top, left);
   let popH = pop.getBoundingClientRect().height;
-  const cardBottom = cardRect.bottom - pad;
-  const cardTop = cardRect.top + pad;
 
-  if (top + popH > cardBottom) {
-    const aboveTop = btnRect.top - pad - popH;
-    if (aboveTop >= cardTop) {
+  if (top + popH > viewBottom) {
+    const aboveTop = btnRect.top - gap - popH;
+    if (aboveTop >= viewTop) {
       top = aboveTop;
       place(top, left);
       popH = pop.getBoundingClientRect().height;
     }
   }
 
-  if (top + popH > cardBottom && accountScroll) {
-    const overflow = top + popH - cardBottom;
+  if (top + popH > viewBottom && accountScroll) {
+    const overflow = top + popH - viewBottom;
     const base = accountScroll.getBoundingClientRect().height;
     const next = Math.max(56, base - overflow);
     accountScroll.style.maxHeight = `${Math.round(next)}px`;
     popH = pop.getBoundingClientRect().height;
-    if (top + popH > cardBottom) {
-      top = Math.max(cardTop, cardBottom - popH);
+    if (top + popH > viewBottom) {
+      top = Math.max(viewTop, viewBottom - popH);
       place(top, left);
     }
-  } else if (top < cardTop) {
-    top = cardTop;
+  } else if (top < viewTop) {
+    top = viewTop;
     place(top, left);
   }
 }
@@ -9632,6 +9684,9 @@ async function setModal(
   if (prevKind === "cue-auth" && next.kind !== "cue-auth") {
     cueStageBusy = false;
     cueDirectSending = false;
+  }
+  if (prevKind === "note-editor" && next.kind !== "note-editor") {
+    removeNoteEditorVisibilityPopoverPortal();
   }
   if (next.kind !== prevKind) {
     if (prevKind === "settings" && modal.kind === "settings" && next.kind !== "settings") {
@@ -30666,7 +30721,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
-  scheduleNoteEditorVisibilityPopoverLayout();
+  if (modal.kind === "note-editor") {
+    syncNoteEditorVisibilityPopoverPortal(state);
+    document.querySelector<HTMLElement>(".note-vis-account-scroll")?.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.stopPropagation();
+      },
+      { passive: true }
+    );
+    scheduleNoteEditorVisibilityPopoverLayout();
+  } else {
+    removeNoteEditorVisibilityPopoverPortal();
+  }
 
   document.querySelectorAll<HTMLElement>("[data-delete-custom-provider]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
