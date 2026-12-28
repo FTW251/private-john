@@ -11,6 +11,7 @@ import {
   type WalkFacing,
 } from "./office-atlas";
 import {
+  applyGamePlayerNavOverrides,
   findNavPath,
   MANAGER_OFFICES,
   NAV_CELL,
@@ -18,6 +19,7 @@ import {
   NAV_W,
   type FacingDir,
   type NavGrid,
+  type PlacedFurniture,
 } from "./office-layout";
 import type { OfficeAgentInput } from "./office";
 import type { OfficeCharacterCardTarget } from "./office-character-card";
@@ -29,7 +31,7 @@ export const OFFICE_EXIT_RECT = { x: 440, y: 502, w: 80, h: 28 } as const;
 export const CITY_RETURN_RECT = { x: 418, y: 198, w: 124, h: 48 } as const;
 export const CITY_SPAWN = { x: 480, y: 240 } as const;
 
-const DOOR_OPEN_DIST = 32;
+const DOOR_OPEN_DIST = 48;
 const DOOR_CLOSE_DIST = 40;
 const DOOR_ANIM_MS = 220;
 const DOOR_CLOSE_DELAY_MS = 350;
@@ -176,7 +178,6 @@ const MANAGER_DOOR_DEFS = MANAGER_OFFICES.map((m) => ({
 }));
 
 function applyManagerDoorPassage(grid: NavGrid, door: ManagerDoorState): void {
-  if (door.open < 0.35) return;
   const x0 = door.cx - 14;
   const x1 = door.cx + 14;
   const y0 = 198;
@@ -221,6 +222,7 @@ export class OfficeGameController {
   private petals: Array<{ x: number; y: number; vy: number; phase: number }> = [];
   private callbacks: GameProximityCallbacks | null = null;
   private agents: OfficeAgentInput[] = [];
+  private layoutItems: readonly PlacedFurniture[] = [];
 
   constructor() {
     const muse = MANAGER_OFFICES[1];
@@ -291,6 +293,10 @@ export class OfficeGameController {
     this.officeGridBase = grid;
   }
 
+  setLayoutItems(items: readonly PlacedFurniture[]): void {
+    this.layoutItems = items;
+  }
+
   activate(): void {
     this.active = true;
     const muse = MANAGER_OFFICES[1];
@@ -334,6 +340,7 @@ export class OfficeGameController {
       this.navWorking.cost.set(base.cost);
     }
     if (this.player.scene === "office") {
+      applyGamePlayerNavOverrides(this.navWorking, this.layoutItems);
       for (const door of this.doors) {
         applyManagerDoorPassage(this.navWorking, door);
       }
@@ -487,7 +494,8 @@ export class OfficeGameController {
     const py = this.player.y;
     for (const door of this.doors) {
       const dist = Math.hypot(px - door.cx, py - door.cy);
-      if (dist <= DOOR_OPEN_DIST) {
+      const onPathNearDoor = this.player.path.length > 0 && dist <= DOOR_OPEN_DIST + 20;
+      if (dist <= DOOR_OPEN_DIST || onPathNearDoor) {
         door.openTarget = 1;
         door.closeScheduledAt = 0;
         if (door.open < 1) {

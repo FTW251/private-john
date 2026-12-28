@@ -271,7 +271,7 @@ function renderNoteVisibilityEditorHtml(
           return `<label class="note-vis-account-row"><input type="checkbox" data-note-vis-account="${escapeHtml(key)}" ${checked ? "checked" : ""} ${nModal.saving ? "disabled" : ""} /><span class="wx-brand-tag">${escapeHtml(provLabel)}</span><span>${escapeHtml(localizeAccountAlias(a.alias))}</span></label>`;
         })
         .join("");
-      return `<div class="note-vis-prov-group"><div class="wx-pools-sub" style="margin:4px 0 2px;">${escapeHtml(provLabel)}</div>${rows}</div>`;
+      return `<div class="note-vis-prov-group"><div class="note-vis-prov-label">${escapeHtml(provLabel)}</div>${rows}</div>`;
     })
     .join("");
   const emptySelectedWarn =
@@ -281,30 +281,100 @@ function renderNoteVisibilityEditorHtml(
   const accountsPanel =
     nModal.visibilityDraft === "selected"
       ? `<div class="note-vis-accounts">
-          <input class="modal-input" id="note-vis-account-search" placeholder="${tHtml("搜索账号…")}" value="${escapeHtml(nModal.visibilityAccountQuery ?? "")}" ${nModal.saving ? "disabled" : ""} />
-          <div class="sync-inline-row" style="margin:6px 0;">
+          <input class="modal-input note-vis-search" id="note-vis-account-search" placeholder="${tHtml("搜索账号…")}" value="${escapeHtml(nModal.visibilityAccountQuery ?? "")}" ${nModal.saving ? "disabled" : ""} />
+          <div class="note-vis-account-toolbar sync-inline-row">
             <button type="button" class="mini-link-btn" data-note-vis-select-all="1" ${nModal.saving ? "disabled" : ""}>${tHtml("全选")}</button>
             <button type="button" class="mini-link-btn" data-note-vis-clear-all="1" ${nModal.saving ? "disabled" : ""}>${tHtml("清空")}</button>
           </div>
-          ${accountRows || `<div class="modal-hint">${tHtml("暂无已登录账号")}</div>`}
+          <div class="note-vis-account-scroll">
+            ${accountRows || `<div class="modal-hint note-vis-scroll-empty">${tHtml("暂无已登录账号")}</div>`}
+          </div>
           ${emptySelectedWarn}
         </div>`
       : "";
-  const popover = popOpen
-    ? `<div class="note-vis-popover" id="note-vis-popover" role="dialog">
+  const aiNoteOff = !state.settings.aiNoteAccessEnabled;
+  const popover = popOpen && !aiNoteOff
+    ? `<div class="note-vis-popover note-vis-popover--compact" id="note-vis-popover" role="dialog">
         <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "all" ? "is-active" : ""}" data-note-vis-mode="all">${tHtml("全部 AI 可见")}</button>
         <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "selected" ? "is-active" : ""}" data-note-vis-mode="selected">${tHtml("指定账号（多选）")}</button>
         <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "private" ? "is-active" : ""}" data-note-vis-mode="private">${tHtml("仅自己可见")}</button>
         ${accountsPanel}
       </div>`
     : "";
-  return `<div class="note-vis-wrap" style="position:relative;margin-left:auto;">
-      <button type="button" id="note-vis-trigger-btn" class="note-vis-capsule note-vis-capsule--${meta.tone}" title="${tHtml("可见范围")}" ${nModal.saving ? "disabled" : ""}>
+  const gateHint = aiNoteOff
+    ? `<span class="note-vis-gate-hint">${tHtml("需先开启允许AI读写")}</span>`
+    : "";
+  const visDisabled = nModal.saving || aiNoteOff;
+  return `<div class="note-vis-wrap" style="position:relative;margin-left:auto;display:flex;align-items:center;gap:8px;">
+      ${gateHint}
+      <button type="button" id="note-vis-trigger-btn" class="note-vis-capsule note-vis-capsule--${meta.tone}" title="${tHtml("可见范围")}" ${visDisabled ? "disabled" : ""}>
         <span aria-hidden="true">${meta.icon}</span>
         <span>${tHtml(meta.label)}</span>
       </button>
       ${popover}
     </div>`;
+}
+
+function scheduleNoteEditorVisibilityPopoverLayout(): void {
+  if (modal.kind !== "note-editor" || !modal.visibilityPopoverOpen) return;
+  requestAnimationFrame(() => {
+    positionNoteEditorVisibilityPopover();
+  });
+}
+
+function positionNoteEditorVisibilityPopover(): void {
+  const card = document.querySelector<HTMLElement>(".note-editor-card");
+  const btn = document.querySelector<HTMLElement>("#note-vis-trigger-btn");
+  const pop = document.querySelector<HTMLElement>("#note-vis-popover");
+  if (!card || !btn || !pop) return;
+
+  const pad = 10;
+  const width = 252;
+  const cardRect = card.getBoundingClientRect();
+  const btnRect = btn.getBoundingClientRect();
+  const accountScroll = pop.querySelector<HTMLElement>(".note-vis-account-scroll");
+
+  pop.classList.add("note-vis-popover--anchored");
+  pop.style.width = `${width}px`;
+  if (accountScroll) accountScroll.style.maxHeight = "";
+
+  const place = (top: number, left: number) => {
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+  };
+
+  let left = btnRect.right - width;
+  left = Math.max(cardRect.left + pad, Math.min(left, cardRect.right - width - pad));
+
+  let top = btnRect.bottom + pad;
+  place(top, left);
+  let popH = pop.getBoundingClientRect().height;
+  const cardBottom = cardRect.bottom - pad;
+  const cardTop = cardRect.top + pad;
+
+  if (top + popH > cardBottom) {
+    const aboveTop = btnRect.top - pad - popH;
+    if (aboveTop >= cardTop) {
+      top = aboveTop;
+      place(top, left);
+      popH = pop.getBoundingClientRect().height;
+    }
+  }
+
+  if (top + popH > cardBottom && accountScroll) {
+    const overflow = top + popH - cardBottom;
+    const base = accountScroll.getBoundingClientRect().height;
+    const next = Math.max(56, base - overflow);
+    accountScroll.style.maxHeight = `${Math.round(next)}px`;
+    popH = pop.getBoundingClientRect().height;
+    if (top + popH > cardBottom) {
+      top = Math.max(cardTop, cardBottom - popH);
+      place(top, left);
+    }
+  } else if (top < cardTop) {
+    top = cardTop;
+    place(top, left);
+  }
 }
 
 type BatchCookieItemDraft = {
@@ -13369,6 +13439,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <button id="note-preview-toggle-btn" class="mini-btn" type="button">${nModal.previewMode ? t("编辑模式") : t("Markdown 预览")}</button>
             </div>
           </div>
+          <div class="note-editor-body">
           ${
             nModal.previewMode
               ? `${previewMetaHtml}<div class="note-preview-box md-rendered">${renderMessageTextWithMentions(nModal.contentDraft || t("（暂无正文）"), [])}</div>`
@@ -13386,6 +13457,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             ${canInsertChat ? `<button id="note-insert-chat-btn" class="mini-btn primary-text" type="button" ${!nModal.contentDraft.trim() ? "disabled" : ""}>${tHtml("发给当前对话")}</button>` : ""}
             ${activeGrp && viewMode === "groups" ? `<button id="note-push-group-ctx-btn" class="mini-btn" type="button" ${saving || !nModal.contentDraft.trim() ? "disabled" : ""}>${tHtml("写入群共享上下文")}</button>` : ""}
             ${!isNew ? `<button id="note-delete-btn" class="mini-btn danger" type="button" ${saving ? "disabled" : ""}>${tHtml("删除")}</button>` : ""}
+          </div>
           </div>
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
@@ -18501,6 +18573,7 @@ function render(): void {
     "note-title-input",
     "note-tags-input",
     "note-content-input",
+    "note-vis-account-search",
     "note-picker-search-input",
     "notes-mobile-search-input",
     "ext-agent-name-input",
@@ -30128,7 +30201,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   };
   document.querySelector("#note-vis-trigger-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    if (modal.kind !== "note-editor" || modal.saving) return;
+    if (modal.kind !== "note-editor" || modal.saving || !state.settings.aiNoteAccessEnabled) return;
     modal.visibilityPopoverOpen = !modal.visibilityPopoverOpen;
     render();
   });
@@ -30390,6 +30463,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
     }
   });
+
+  scheduleNoteEditorVisibilityPopoverLayout();
 
   document.querySelectorAll<HTMLElement>("[data-delete-custom-provider]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {

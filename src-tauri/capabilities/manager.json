@@ -91,6 +91,7 @@
     "allow-save-prompt-template",
     "allow-delete-prompt-template",
     "allow-upsert-note",
+    "allow-set-note-visibility",
     "allow-delete-note",
     "allow-export-note-markdown",
     "allow-set-ai-note-access",
