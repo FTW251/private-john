@@ -1,4 +1,5 @@
 use crate::browser_bridge::{constant_time_eq, generate_bridge_token};
+use crate::note_agent;
 use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, DesktopToolRisk};
 use crate::session_manager::SessionManager;
 use crate::storage::{
@@ -1001,7 +1002,8 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
         "type": "object",
         "properties": {
           "query": { "type": "string", "description": "可选，关键词过滤（匹配标题、内容、标签）。" },
-          "limit": { "type": "number", "description": "可选，返回数量上限（默认 20，最大 100）。" }
+          "limit": { "type": "number", "description": "可选，返回数量上限（默认 20，最大 100）。" },
+          "caller_account_id": { "type": "string", "description": "可选，发起调用的 AI 账号标识（providerId:uuid），用于可见范围鉴权。" }
         }
       }
     }),
@@ -1698,6 +1700,11 @@ async fn execute_diehao_mcp_tool_with_exclude(
     }
     "diehao_list_notes" => {
       let snap = mgr.get_snapshot().await;
+      let caller = args
+        .get("caller_account_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
       let q = args
         .get("query")
         .and_then(|v| v.as_str())
@@ -1711,6 +1718,7 @@ async fn execute_diehao_mcp_tool_with_exclude(
       let items: Vec<Value> = snap
         .notes
         .iter()
+        .filter(|n| note_agent::can_account_read_note(n, caller))
         .filter(|n| {
           if let Some(ref kw) = q {
             n.title.to_lowercase().contains(kw)
@@ -1759,7 +1767,17 @@ async fn execute_diehao_mcp_tool_with_exclude(
         .unwrap_or_default();
       let pinned = args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
       let snap = mgr
-        .upsert_note(app, id, &title, &content, tags, pinned, Some("本地 MCP"))
+        .upsert_note(
+          app,
+          id,
+          &title,
+          &content,
+          tags,
+          pinned,
+          Some("本地 MCP"),
+          None,
+          None,
+        )
         .await?;
       let latest = snap.notes.first().map(|n| {
         json!({

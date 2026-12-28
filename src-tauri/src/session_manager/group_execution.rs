@@ -1490,6 +1490,7 @@ impl SessionManager {
                 app,
                 group_id,
                 msg_id,
+                member_key,
                 reply_text,
                 raw_user_content,
                 allow_read_followup,

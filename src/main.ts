@@ -176,6 +176,8 @@ import type {
   LotteryJoinResult,
   LotteryWinItem,
   ManagerSnapshot,
+  NoteRecord,
+  NoteVisibility,
   MyWinsPayload,
   TurnstilePublicConfig,
   NotificationClickTarget,
@@ -205,6 +207,105 @@ import type {
   UpdateCheckResult,
   UpdateProgressEvent,
 } from "./types";
+import {
+  accountKeyFromAccount,
+  noteVisibilityBadgeHtml,
+  noteVisibilityTriggerMeta,
+} from "./note-visibility";
+
+function noteEditorModalFromNote(
+  note: NoteRecord | null,
+  previewMode = false
+): Extract<ModalMode, { kind: "note-editor" }> {
+  return {
+    kind: "note-editor",
+    noteId: note?.id ?? null,
+    titleDraft: note?.title ?? "",
+    contentDraft: note?.content ?? "",
+    tagsDraft: (note?.tags ?? []).join(", "),
+    pinnedDraft: note?.pinned ?? false,
+    sourceLabelDraft: note?.sourceLabel ?? null,
+    visibilityDraft: note?.visibility ?? "all",
+    allowedAccountIdsDraft: [...(note?.allowedAccountIds ?? [])],
+    visibilityPopoverOpen: false,
+    visibilityAccountQuery: "",
+    previewMode,
+  };
+}
+
+function renderNoteVisibilityEditorHtml(
+  state: ManagerSnapshot,
+  nModal: Extract<ModalMode, { kind: "note-editor" }>
+): string {
+  const allowed = nModal.allowedAccountIdsDraft ?? [];
+  const meta = noteVisibilityTriggerMeta(nModal.visibilityDraft, allowed.length);
+  const popOpen = nModal.visibilityPopoverOpen;
+  const providers = state.providers.filter((p) => p.enabled);
+  const accounts = state.accounts.filter(
+    (a) => a.authState !== "logged_out" && providers.some((p) => p.id === a.providerId)
+  );
+  const q = (nModal.visibilityAccountQuery ?? "").trim().toLowerCase();
+  const filteredAcc = q
+    ? accounts.filter((a) => {
+        const alias = localizeAccountAlias(a.alias).toLowerCase();
+        const key = accountKeyFromAccount(a).toLowerCase();
+        const prov = (state.providers.find((p) => p.id === a.providerId)?.shortName ?? "").toLowerCase();
+        return alias.includes(q) || key.includes(q) || prov.includes(q);
+      })
+    : accounts;
+  const byProv = new Map<string, AccountRecord[]>();
+  for (const a of filteredAcc) {
+    const list = byProv.get(a.providerId) ?? [];
+    list.push(a);
+    byProv.set(a.providerId, list);
+  }
+  const selectedSet = new Set(allowed);
+  const accountRows = [...byProv.entries()]
+    .map(([pid, accs]) => {
+      const prov = state.providers.find((p) => p.id === pid);
+      const provLabel = prov ? localizeProviderShortName(prov) : pid;
+      const rows = accs
+        .map((a) => {
+          const key = accountKeyFromAccount(a);
+          const checked = selectedSet.has(key);
+          return `<label class="note-vis-account-row"><input type="checkbox" data-note-vis-account="${escapeHtml(key)}" ${checked ? "checked" : ""} ${nModal.saving ? "disabled" : ""} /><span class="wx-brand-tag">${escapeHtml(provLabel)}</span><span>${escapeHtml(localizeAccountAlias(a.alias))}</span></label>`;
+        })
+        .join("");
+      return `<div class="note-vis-prov-group"><div class="wx-pools-sub" style="margin:4px 0 2px;">${escapeHtml(provLabel)}</div>${rows}</div>`;
+    })
+    .join("");
+  const emptySelectedWarn =
+    nModal.visibilityDraft === "selected" && allowed.length === 0
+      ? `<div class="note-vis-warn">${tHtml("未勾选账号，当前仅自己可见")}</div>`
+      : "";
+  const accountsPanel =
+    nModal.visibilityDraft === "selected"
+      ? `<div class="note-vis-accounts">
+          <input class="modal-input" id="note-vis-account-search" placeholder="${tHtml("搜索账号…")}" value="${escapeHtml(nModal.visibilityAccountQuery ?? "")}" ${nModal.saving ? "disabled" : ""} />
+          <div class="sync-inline-row" style="margin:6px 0;">
+            <button type="button" class="mini-link-btn" data-note-vis-select-all="1" ${nModal.saving ? "disabled" : ""}>${tHtml("全选")}</button>
+            <button type="button" class="mini-link-btn" data-note-vis-clear-all="1" ${nModal.saving ? "disabled" : ""}>${tHtml("清空")}</button>
+          </div>
+          ${accountRows || `<div class="modal-hint">${tHtml("暂无已登录账号")}</div>`}
+          ${emptySelectedWarn}
+        </div>`
+      : "";
+  const popover = popOpen
+    ? `<div class="note-vis-popover" id="note-vis-popover" role="dialog">
+        <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "all" ? "is-active" : ""}" data-note-vis-mode="all">${tHtml("全部 AI 可见")}</button>
+        <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "selected" ? "is-active" : ""}" data-note-vis-mode="selected">${tHtml("指定账号（多选）")}</button>
+        <button type="button" class="note-vis-radio ${nModal.visibilityDraft === "private" ? "is-active" : ""}" data-note-vis-mode="private">${tHtml("仅自己可见")}</button>
+        ${accountsPanel}
+      </div>`
+    : "";
+  return `<div class="note-vis-wrap" style="position:relative;margin-left:auto;">
+      <button type="button" id="note-vis-trigger-btn" class="note-vis-capsule note-vis-capsule--${meta.tone}" title="${tHtml("可见范围")}" ${nModal.saving ? "disabled" : ""}>
+        <span aria-hidden="true">${meta.icon}</span>
+        <span>${tHtml(meta.label)}</span>
+      </button>
+      ${popover}
+    </div>`;
+}
 
 type BatchCookieItemDraft = {
   alias: string;
@@ -772,6 +873,10 @@ type ModalMode =
       tagsDraft: string;
       pinnedDraft: boolean;
       sourceLabelDraft: string | null;
+      visibilityDraft: NoteVisibility;
+      allowedAccountIdsDraft: string[];
+      visibilityPopoverOpen?: boolean;
+      visibilityAccountQuery?: string;
       previewMode: boolean;
       error?: string;
       saving?: boolean;
@@ -6273,7 +6378,7 @@ function renderDesktopNotesTab(state: ManagerSnapshot, query: string): string {
                   return `
                     <div class="wx-note-card ${n.pinned ? "is-pinned" : ""}" data-open-note-id="${escapeHtml(n.id)}">
                       <div class="wx-note-card-top">
-                        <span class="wx-note-title">${n.pinned ? `<span class="wx-note-pin" title="${tHtml("已置顶")}">★</span>` : ""}${escapeHtml(n.title)}</span>
+                        <span class="wx-note-title">${n.pinned ? `<span class="wx-note-pin" title="${tHtml("已置顶")}">★</span>` : ""}${escapeHtml(n.title)}${noteVisibilityBadgeHtml(n.visibility, (n.allowedAccountIds ?? []).length)}</span>
                         <span class="wx-note-time">${escapeHtml(formatShortTime(n.updatedAtMs))}</span>
                       </div>
                       ${preview ? `<div class="wx-note-preview">${escapeHtml(preview)}</div>` : ""}
@@ -13205,7 +13310,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                     <div class="tpl-item-main">
                       <div class="tpl-item-head">
                         ${n.pinned ? `<span class="wx-note-pin">★</span>` : ""}
-                        <span class="tpl-title">${escapeHtml(n.title)}</span>
+                        <span class="tpl-title">${escapeHtml(n.title)}${noteVisibilityBadgeHtml(n.visibility, (n.allowedAccountIds ?? []).length)}</span>
                         <span class="wx-chat-time">${escapeHtml(formatShortTime(n.updatedAtMs))}</span>
                       </div>
                       <div class="tpl-preview">${escapeHtml(n.content.replace(/\s+/g, " ").trim().slice(0, 100))}</div>
@@ -13259,6 +13364,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 : t("编辑笔记")
             )}</div>
             <div class="note-editor-head-ops">
+              ${renderNoteVisibilityEditorHtml(state, nModal)}
               <button id="note-pin-toggle-btn" class="mini-btn ${nModal.pinnedDraft ? "primary-text" : ""}" type="button" ${saving ? "disabled" : ""}>${nModal.pinnedDraft ? t("★ 已置顶") : t("☆ 置顶")}</button>
               <button id="note-preview-toggle-btn" class="mini-btn" type="button">${nModal.previewMode ? t("编辑模式") : t("Markdown 预览")}</button>
             </div>
@@ -13317,7 +13423,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                     <div class="tpl-item-main">
                       <div class="tpl-item-head">
                         ${n.pinned ? `<span class="wx-note-pin">★</span>` : ""}
-                        <span class="tpl-title">${escapeHtml(n.title)}</span>
+                        <span class="tpl-title">${escapeHtml(n.title)}${noteVisibilityBadgeHtml(n.visibility, (n.allowedAccountIds ?? []).length)}</span>
                       </div>
                       <div class="tpl-preview">${escapeHtml(n.content.replace(/\s+/g, " ").trim().slice(0, 100))}</div>
                     </div>
@@ -19241,16 +19347,7 @@ function bindGroupMessageRegionEvents(
         }
         return;
       }
-      void setModal({
-        kind: "note-editor",
-        noteId: note.id,
-        titleDraft: note.title,
-        contentDraft: note.content,
-        tagsDraft: (note.tags ?? []).join(", "),
-        pinnedDraft: note.pinned,
-        sourceLabelDraft: note.sourceLabel ?? null,
-        previewMode: true,
-      });
+      void setModal(noteEditorModalFromNote(note, true));
     });
   });
 
@@ -20218,16 +20315,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
     if (desktopTab === "notes") {
       desktopQuickMenuOpen = false;
-      void setModal({
-        kind: "note-editor",
-        noteId: null,
-        titleDraft: "",
-        contentDraft: "",
-        tagsDraft: "",
-        pinnedDraft: false,
-        sourceLabelDraft: null,
-        previewMode: false,
-      });
+      void setModal(noteEditorModalFromNote(null, false));
       return;
     }
     if (desktopTab === "pools") {
@@ -20289,16 +20377,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (action === "create-group") {
         await openCreateGroupModal(state);
       } else if (action === "new-note") {
-        await setModal({
-          kind: "note-editor",
-          noteId: null,
-          titleDraft: "",
-          contentDraft: "",
-          tagsDraft: "",
-          pinnedDraft: false,
-          sourceLabelDraft: null,
-          previewMode: false,
-        });
+        await setModal(noteEditorModalFromNote(null, false));
       } else if (action === "custom-provider") {
         await setModal({
           kind: "custom-provider",
@@ -29973,32 +30052,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     void setModal({ kind: "notes-mobile", query: "" });
   });
   document.querySelector("#notes-new-btn")?.addEventListener("click", () => {
-    void setModal({
-      kind: "note-editor",
-      noteId: null,
-      titleDraft: "",
-      contentDraft: "",
-      tagsDraft: "",
-      pinnedDraft: false,
-      sourceLabelDraft: null,
-      previewMode: false,
-    });
+    void setModal(noteEditorModalFromNote(null, false));
   });
   document.querySelectorAll<HTMLElement>("[data-open-note-id]").forEach((el) => {
     el.addEventListener("click", () => {
       const nid = el.dataset.openNoteId;
       const note = (state.notes ?? []).find((n) => n.id === nid);
       if (!note) return;
-      void setModal({
-        kind: "note-editor",
-        noteId: note.id,
-        titleDraft: note.title,
-        contentDraft: note.content,
-        tagsDraft: (note.tags ?? []).join(", "),
-        pinnedDraft: note.pinned,
-        sourceLabelDraft: note.sourceLabel ?? null,
-        previewMode: true,
-      });
+      void setModal(noteEditorModalFromNote(note, true));
     });
   });
   document.querySelector<HTMLInputElement>("#notes-mobile-search-input")?.addEventListener("input", (ev) => {
@@ -30048,6 +30109,84 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const pushBtn = document.querySelector<HTMLButtonElement>("#note-push-group-ctx-btn");
       if (pushBtn) pushBtn.disabled = Boolean(modal.saving) || isEmpty;
     }
+  });
+  const persistNoteEditorVisibility = async (
+    cur: Extract<ModalMode, { kind: "note-editor" }>
+  ): Promise<void> => {
+    if (!cur.noteId || cur.saving) return;
+    const allowed =
+      cur.visibilityDraft === "selected" ? [...cur.allowedAccountIdsDraft] : [];
+    try {
+      snapshot = await invoke<ManagerSnapshot>("set_note_visibility", {
+        noteId: cur.noteId,
+        visibility: cur.visibilityDraft,
+        allowedAccountIds: allowed,
+      });
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    }
+  };
+  document.querySelector("#note-vis-trigger-btn")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (modal.kind !== "note-editor" || modal.saving) return;
+    modal.visibilityPopoverOpen = !modal.visibilityPopoverOpen;
+    render();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-note-vis-mode]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (modal.kind !== "note-editor" || modal.saving) return;
+      const mode = btn.dataset.noteVisMode as NoteVisibility | undefined;
+      if (!mode) return;
+      const cur = modal;
+      cur.visibilityDraft = mode;
+      if (mode !== "selected") {
+        cur.allowedAccountIdsDraft = [];
+      }
+      render();
+      await persistNoteEditorVisibility(cur);
+      if (modal === cur) render();
+    });
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-note-vis-account]").forEach((input) => {
+    input.addEventListener("change", async () => {
+      if (modal.kind !== "note-editor" || modal.saving) return;
+      const key = input.dataset.noteVisAccount;
+      if (!key) return;
+      const cur = modal;
+      if (cur.visibilityDraft !== "selected") cur.visibilityDraft = "selected";
+      const set = new Set(cur.allowedAccountIdsDraft);
+      if (input.checked) set.add(key);
+      else set.delete(key);
+      cur.allowedAccountIdsDraft = [...set];
+      render();
+      await persistNoteEditorVisibility(cur);
+      if (modal === cur) render();
+    });
+  });
+  document.querySelector("[data-note-vis-select-all]")?.addEventListener("click", async () => {
+    if (modal.kind !== "note-editor" || modal.saving) return;
+    const cur = modal;
+    cur.visibilityDraft = "selected";
+    cur.allowedAccountIdsDraft = state.accounts
+      .filter((a) => a.authState !== "logged_out")
+      .map((a) => accountKeyFromAccount(a));
+    render();
+    await persistNoteEditorVisibility(cur);
+    if (modal === cur) render();
+  });
+  document.querySelector("[data-note-vis-clear-all]")?.addEventListener("click", async () => {
+    if (modal.kind !== "note-editor" || modal.saving) return;
+    const cur = modal;
+    cur.visibilityDraft = "selected";
+    cur.allowedAccountIdsDraft = [];
+    render();
+    await persistNoteEditorVisibility(cur);
+    if (modal === cur) render();
+  });
+  document.querySelector<HTMLInputElement>("#note-vis-account-search")?.addEventListener("input", (ev) => {
+    if (modal.kind !== "note-editor") return;
+    modal.visibilityAccountQuery = (ev.currentTarget as HTMLInputElement).value;
+    render();
   });
   document.querySelector("#note-pin-toggle-btn")?.addEventListener("click", () => {
     if (modal.kind !== "note-editor" || modal.saving) return;
@@ -30111,16 +30250,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
         return;
       }
-      void setModal({
-        kind: "note-editor",
-        noteId: note.id,
-        titleDraft: note.title,
-        contentDraft: note.content,
-        tagsDraft: (note.tags ?? []).join(", "),
-        pinnedDraft: note.pinned,
-        sourceLabelDraft: note.sourceLabel ?? null,
-        previewMode: true,
-      });
+      void setModal(noteEditorModalFromNote(note, true));
     });
   });
   document.querySelectorAll<HTMLButtonElement>("[data-ai-note-approve], [data-ai-note-reject]").forEach((btn) => {
@@ -30246,6 +30376,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         tags,
         pinned: cur.pinnedDraft,
         sourceLabel: cur.sourceLabelDraft,
+        visibility: cur.visibilityDraft,
+        allowedAccountIds:
+          cur.visibilityDraft === "selected" ? [...cur.allowedAccountIdsDraft] : [],
       });
       await setModal({ kind: "none" });
     } catch (err) {

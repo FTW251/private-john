@@ -1084,7 +1084,17 @@ impl SessionManager {
     }
 
     let snap = self
-      .upsert_note(app, note_id, title, content, tags, false, source_label)
+      .upsert_note(
+        app,
+        note_id,
+        title,
+        content,
+        tags,
+        false,
+        source_label,
+        None,
+        None,
+      )
       .await?;
     let resolved = note_agent::resolve_target_note(&snap.notes, note_id, Some(title))
       .or_else(|| snap.notes.first())
@@ -1097,6 +1107,7 @@ impl SessionManager {
   pub(crate) async fn build_bridge_note_prompt_section(
     &self,
     provider_id: &ProviderId,
+    account_uuid: &str,
   ) -> Option<String> {
     if provider_id.is_hark() {
       return None;
@@ -1105,13 +1116,23 @@ impl SessionManager {
     if !locked.store.settings.ai_note_access_enabled {
       return None;
     }
-    Some(note_agent::build_note_index_prompt(&locked.store.notes))
+    let key = AccountKey {
+      provider_id: provider_id.clone(),
+      uuid: account_uuid.to_string(),
+    };
+    let caller = note_agent::format_caller_account_id(&key);
+    Some(note_agent::build_note_index_prompt(
+      &locked.store.notes,
+      Some(caller.as_str()),
+    ))
   }
 
   #[cfg(desktop)]
   pub(crate) async fn apply_bridge_note_actions(
     &self,
     app: &AppHandle,
+    provider_id: &ProviderId,
+    account_uuid: &str,
     raw_reply: &str,
     orig_prompt: &str,
     source_label: &str,
@@ -1126,11 +1147,17 @@ impl SessionManager {
       if !locked.store.settings.ai_note_access_enabled {
         return (Vec::new(), None);
       }
+      let key = AccountKey {
+        provider_id: provider_id.clone(),
+        uuid: account_uuid.to_string(),
+      };
+      let caller = Some(note_agent::format_caller_account_id(&key));
       let (records, read_payloads, store_mutated) = Self::apply_parsed_note_actions_locked(
         &mut locked.store,
         parsed,
         source_label,
         allow_read_followup,
+        caller.as_deref(),
       );
       if store_mutated {
         locked.persist_or_notify(MessageWrites::Unchanged);

@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::storage::{AiNoteActionKind, NoteRecord};
+use crate::storage::{AccountKey, AiNoteActionKind, NoteRecord, NoteVisibility};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedNoteAction {
@@ -12,8 +12,32 @@ pub struct ParsedNoteAction {
   pub pinned: Option<bool>,
 }
 
-pub fn build_note_index_prompt(notes: &[NoteRecord]) -> String {
-  let mut sorted: Vec<&NoteRecord> = notes.iter().collect();
+pub fn format_caller_account_id(key: &AccountKey) -> String {
+  format!("{}:{}", key.provider_id.as_str(), key.uuid)
+}
+
+pub fn can_account_read_note(note: &NoteRecord, caller_account_id: Option<&str>) -> bool {
+  match note.visibility {
+    NoteVisibility::All => true,
+    NoteVisibility::Private => false,
+    NoteVisibility::Selected => {
+      let Some(caller) = caller_account_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+      };
+      let allow_list = &note.allowed_account_ids;
+      if allow_list.is_empty() {
+        return false;
+      }
+      allow_list.iter().any(|id| id == caller)
+    }
+  }
+}
+
+pub fn build_note_index_prompt(notes: &[NoteRecord], caller_account_id: Option<&str>) -> String {
+  let mut sorted: Vec<&NoteRecord> = notes
+    .iter()
+    .filter(|n| can_account_read_note(n, caller_account_id))
+    .collect();
   sorted.sort_by(|a, b| {
     b.pinned
       .cmp(&a.pinned)
@@ -219,9 +243,22 @@ pub fn resolve_target_note<'a>(
   note_id: Option<&str>,
   title: Option<&str>,
 ) -> Option<&'a NoteRecord> {
+  resolve_target_note_for_caller(notes, note_id, title, None)
+}
+
+pub fn resolve_target_note_for_caller<'a>(
+  notes: &'a [NoteRecord],
+  note_id: Option<&str>,
+  title: Option<&str>,
+  caller_account_id: Option<&str>,
+) -> Option<&'a NoteRecord> {
   if let Some(raw_id) = note_id.map(str::trim).filter(|s| !s.is_empty()) {
     if let Some(exact) = notes.iter().find(|n| n.id.eq_ignore_ascii_case(raw_id)) {
-      return Some(exact);
+      return if can_account_read_note(exact, caller_account_id) {
+        Some(exact)
+      } else {
+        None
+      };
     }
     let mut ambiguous_prefix = false;
     if raw_id.len() >= 6 {
@@ -231,7 +268,12 @@ pub fn resolve_target_note<'a>(
         .filter(|n| n.id.to_ascii_lowercase().starts_with(&lower))
         .collect();
       if prefix_matches.len() == 1 {
-        return Some(prefix_matches[0]);
+        let hit = prefix_matches[0];
+        return if can_account_read_note(hit, caller_account_id) {
+          Some(hit)
+        } else {
+          None
+        };
       }
       if prefix_matches.len() > 1 {
         ambiguous_prefix = true;
@@ -249,7 +291,12 @@ pub fn resolve_target_note<'a>(
       .filter(|n| n.title.trim().to_lowercase() == lower_title)
       .collect();
     if title_matches.len() == 1 {
-      return Some(title_matches[0]);
+      let hit = title_matches[0];
+      return if can_account_read_note(hit, caller_account_id) {
+        Some(hit)
+      } else {
+        None
+      };
     }
   }
 
@@ -297,6 +344,8 @@ mod tests {
       tags: vec!["架构".to_string()],
       pinned,
       source_label: None,
+      visibility: NoteVisibility::All,
+      allowed_account_ids: Vec::new(),
       created_at_ms: 100,
       updated_at_ms: updated,
     }
@@ -304,7 +353,7 @@ mod tests {
 
   #[test]
   fn build_index_empty_and_non_empty() {
-    let empty = build_note_index_prompt(&[]);
+    let empty = build_note_index_prompt(&[], None);
     assert!(empty.contains("（当前笔记本为空）"));
     assert!(empty.contains("```note_action"));
 
@@ -312,7 +361,7 @@ mod tests {
       sample_note("11111111-aaaa-bbbb-cccc-000000000001", "普通笔记", "普通正文", false, 300),
       sample_note("22222222-aaaa-bbbb-cccc-000000000002", "置顶笔记", "置顶内容\n第二行", true, 200),
     ];
-    let idx = build_note_index_prompt(&notes);
+    let idx = build_note_index_prompt(&notes, None);
     let pin_pos = idx.find("置顶笔记").unwrap();
     let norm_pos = idx.find("普通笔记").unwrap();
     assert!(pin_pos < norm_pos);
@@ -367,6 +416,25 @@ mod tests {
 
     let bad = "```note_action\n{not json}\n```";
     assert!(parse_note_actions(bad).is_empty());
+  }
+
+  #[test]
+  fn can_account_read_note_respects_visibility() {
+    let mut private_note = sample_note("p1", "私密", "x", false, 1);
+    private_note.visibility = NoteVisibility::Private;
+    assert!(!can_account_read_note(&private_note, Some("cue:abc")));
+    assert!(!can_account_read_note(&private_note, None));
+
+    let mut selected = sample_note("s1", "指定", "x", false, 1);
+    selected.visibility = NoteVisibility::Selected;
+    selected.allowed_account_ids = vec!["muse:u1".to_string()];
+    assert!(can_account_read_note(&selected, Some("muse:u1")));
+    assert!(!can_account_read_note(&selected, Some("muse:u2")));
+    assert!(!can_account_read_note(&selected, None));
+
+    let all_note = sample_note("a1", "公开", "x", false, 1);
+    assert!(can_account_read_note(&all_note, None));
+    assert!(can_account_read_note(&all_note, Some("any:id")));
   }
 
   #[test]

@@ -1946,10 +1946,16 @@ async fn upsert_note(
   tags: Vec<String>,
   pinned: bool,
   source_label: Option<String>,
+  visibility: Option<String>,
+  allowed_account_ids: Option<Vec<String>>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以保存笔记".to_string());
   }
+  let vis = visibility
+    .as_deref()
+    .map(parse_note_visibility)
+    .transpose()?;
   mgr
     .upsert_note(
       &app,
@@ -1959,7 +1965,36 @@ async fn upsert_note(
       tags,
       pinned,
       source_label.as_deref(),
+      vis,
+      allowed_account_ids,
     )
+    .await
+}
+
+fn parse_note_visibility(raw: &str) -> Result<crate::storage::NoteVisibility, String> {
+  match raw.trim().to_ascii_lowercase().as_str() {
+    "all" => Ok(crate::storage::NoteVisibility::All),
+    "selected" => Ok(crate::storage::NoteVisibility::Selected),
+    "private" => Ok(crate::storage::NoteVisibility::Private),
+    other => Err(format!("无效的笔记可见范围: {other}")),
+  }
+}
+
+#[tauri::command]
+async fn set_note_visibility(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  note_id: String,
+  visibility: String,
+  allowed_account_ids: Vec<String>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以修改笔记可见范围".to_string());
+  }
+  let vis = parse_note_visibility(&visibility)?;
+  mgr
+    .set_note_visibility(&app, &note_id, vis, allowed_account_ids)
     .await
 }
 
@@ -4685,6 +4720,7 @@ pub fn run() {
       save_prompt_template,
       delete_prompt_template,
       upsert_note,
+      set_note_visibility,
       delete_note,
       export_note_markdown,
       set_ai_note_access,

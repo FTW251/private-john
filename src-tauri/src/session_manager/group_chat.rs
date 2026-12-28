@@ -4258,7 +4258,11 @@ impl SessionManager {
         None
       };
     let note_section = if locked.store.settings.ai_note_access_enabled {
-      Some(note_agent::build_note_index_prompt(&locked.store.notes))
+      let caller = note_agent::format_caller_account_id(member_key);
+      Some(note_agent::build_note_index_prompt(
+        &locked.store.notes,
+        Some(caller.as_str()),
+      ))
     } else {
       None
     };

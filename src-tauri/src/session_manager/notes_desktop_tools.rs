@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::TranslateTextResult;
+use crate::storage::{NoteVisibility, TranslateTextResult};
 use serde_json::Value;
 
 enum TranslateCandidate {
@@ -60,6 +60,8 @@ impl SessionManager {
     raw_tags: Vec<String>,
     pinned: bool,
     raw_source_label: Option<&str>,
+    visibility: Option<NoteVisibility>,
+    allowed_account_ids: Option<Vec<String>>,
   ) -> Result<ManagerSnapshot, String> {
     let trimmed_title: String = raw_title.trim().chars().take(120).collect();
     let content: String = raw_content.trim_end().chars().take(50_000).collect();
@@ -94,6 +96,14 @@ impl SessionManager {
       .map(|s| s.chars().take(80).collect::<String>());
     let clean_id = raw_id.map(str::trim).filter(|s| !s.is_empty());
     let now = now_ms();
+    let vis = visibility.unwrap_or(NoteVisibility::All);
+    let mut allowed: Vec<String> = allowed_account_ids.unwrap_or_default();
+    allowed.retain(|id| !id.trim().is_empty());
+    allowed.sort();
+    allowed.dedup();
+    if allowed.len() > 50 {
+      allowed.truncate(50);
+    }
 
     let snap = {
       let mut locked = self.inner.lock().await;
@@ -106,6 +116,10 @@ impl SessionManager {
           if source_label.is_some() {
             existing.source_label = source_label;
           }
+          if visibility.is_some() {
+            existing.visibility = vis.clone();
+            existing.allowed_account_ids = allowed.clone();
+          }
           existing.updated_at_ms = now;
         } else {
           locked.store.notes.push(NoteRecord {
@@ -115,6 +129,8 @@ impl SessionManager {
             tags,
             pinned,
             source_label,
+            visibility: vis.clone(),
+            allowed_account_ids: allowed.clone(),
             created_at_ms: now,
             updated_at_ms: now,
           });
@@ -127,6 +143,8 @@ impl SessionManager {
           tags,
           pinned,
           source_label,
+          visibility: vis.clone(),
+          allowed_account_ids: allowed.clone(),
           created_at_ms: now,
           updated_at_ms: now,
         });
@@ -159,6 +177,47 @@ impl SessionManager {
           crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
         );
       }
+      Self::snapshot_from_locked(&locked)
+    };
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
+  pub async fn set_note_visibility(
+    &self,
+    app: &AppHandle,
+    note_id: &str,
+    visibility: NoteVisibility,
+    allowed_account_ids: Vec<String>,
+  ) -> Result<ManagerSnapshot, String> {
+    let clean_id = note_id.trim();
+    let mut allowed: Vec<String> = allowed_account_ids;
+    allowed.retain(|id| !id.trim().is_empty());
+    allowed.sort();
+    allowed.dedup();
+    if allowed.len() > 50 {
+      allowed.truncate(50);
+    }
+    let snap = {
+      let mut locked = self.inner.lock().await;
+      let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == clean_id) else {
+        return Err("未找到该笔记".to_string());
+      };
+      existing.visibility = visibility;
+      existing.allowed_account_ids = allowed;
+      existing.updated_at_ms = now_ms();
+      locked.persist_metadata()?;
+      self.mark_store_dirty();
+      let note = existing.clone();
+      let note_id = note.id.clone();
+      Self::spawn_self_hosted_event_push(
+        app,
+        &locked.store.settings.webdav,
+        &self.self_hosted_rt,
+        "note_upsert",
+        note_id,
+        crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
+      );
       Self::snapshot_from_locked(&locked)
     };
     self.emit_snapshot(app, &snap);
@@ -294,6 +353,7 @@ impl SessionManager {
     parsed: Vec<note_agent::ParsedNoteAction>,
     source_label: &str,
     allow_read_followup: bool,
+    caller_account_id: Option<&str>,
   ) -> (Vec<AiNoteActionRecord>, Vec<(String, String, String)>, bool) {
     let now = now_ms();
     let clean_source = source_label
@@ -366,6 +426,8 @@ impl SessionManager {
             tags: tags.clone(),
             pinned,
             source_label: source_opt.clone(),
+            visibility: NoteVisibility::All,
+            allowed_account_ids: Vec::new(),
             created_at_ms: now,
             updated_at_ms: now,
           });
@@ -393,10 +455,11 @@ impl SessionManager {
             .chars()
             .take(50_000)
             .collect::<String>();
-          let target_id = note_agent::resolve_target_note(
+          let target_id = note_agent::resolve_target_note_for_caller(
             &store.notes,
             act.note_id.as_deref(),
             act.title.as_deref(),
+            caller_account_id,
           )
           .map(|n| n.id.clone());
           let Some(tid) = target_id else {
@@ -466,10 +529,11 @@ impl SessionManager {
             .chars()
             .take(50_000)
             .collect::<String>();
-          let target = note_agent::resolve_target_note(
+          let target = note_agent::resolve_target_note_for_caller(
             &store.notes,
             act.note_id.as_deref(),
             act.title.as_deref(),
+            caller_account_id,
           )
           .cloned();
           let Some(existing) = target else {
@@ -519,10 +583,11 @@ impl SessionManager {
           });
         }
         AiNoteActionKind::Delete => {
-          let target = note_agent::resolve_target_note(
+          let target = note_agent::resolve_target_note_for_caller(
             &store.notes,
             act.note_id.as_deref(),
             act.title.as_deref(),
+            caller_account_id,
           )
           .cloned();
           let Some(existing) = target else {
@@ -556,10 +621,11 @@ impl SessionManager {
           });
         }
         AiNoteActionKind::Read => {
-          let target = note_agent::resolve_target_note(
+          let target = note_agent::resolve_target_note_for_caller(
             &store.notes,
             act.note_id.as_deref(),
             act.title.as_deref(),
+            caller_account_id,
           )
           .cloned();
           let Some(existing) = target else {
@@ -639,8 +705,14 @@ impl SessionManager {
         .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
         .map(|a| format!("AI 单聊 · {}", a.alias))
         .unwrap_or_else(|| "AI 单聊".to_string());
-      let (records, read_payloads, store_mutated) =
-        Self::apply_parsed_note_actions_locked(&mut locked.store, parsed, &source_label, allow_read_followup);
+      let caller = Some(note_agent::format_caller_account_id(key));
+      let (records, read_payloads, store_mutated) = Self::apply_parsed_note_actions_locked(
+        &mut locked.store,
+        parsed,
+        &source_label,
+        allow_read_followup,
+        caller.as_deref(),
+      );
       if records.is_empty() {
         return None;
       }
@@ -670,6 +742,7 @@ impl SessionManager {
     app: &AppHandle,
     group_id: &str,
     msg_id: &str,
+    member_key: &AccountKey,
     raw_reply: &str,
     orig_user_msg: &str,
     allow_read_followup: bool,
@@ -691,8 +764,14 @@ impl SessionManager {
         .find(|g| g.id == group_id)
         .map(|g| format!("群聊 · {}", g.name))
         .unwrap_or_else(|| "AI 群聊".to_string());
-      let (records, read_payloads, store_mutated) =
-        Self::apply_parsed_note_actions_locked(&mut locked.store, parsed, &source_label, allow_read_followup);
+      let caller = Some(note_agent::format_caller_account_id(member_key));
+      let (records, read_payloads, store_mutated) = Self::apply_parsed_note_actions_locked(
+        &mut locked.store,
+        parsed,
+        &source_label,
+        allow_read_followup,
+        caller.as_deref(),
+      );
       if records.is_empty() {
         return None;
       }

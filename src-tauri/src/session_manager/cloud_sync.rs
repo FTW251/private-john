@@ -3752,7 +3752,9 @@ impl SessionManager {
             let mut ctx_prompt =
               Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages, base_p);
             if locked.store.settings.ai_note_access_enabled {
-              let note_prefix = note_agent::build_note_index_prompt(&locked.store.notes);
+              let caller = note_agent::format_caller_account_id(&key);
+              let note_prefix =
+                note_agent::build_note_index_prompt(&locked.store.notes, Some(caller.as_str()));
               let base_user = ctx_prompt.take().unwrap_or_else(|| base_p.to_string());
               ctx_prompt = Some(format!("{note_prefix}\n\n{base_user}"));
             }

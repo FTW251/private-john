@@ -92,6 +92,7 @@ const APP_COMMANDS: &[&str] = &[
   "save_prompt_template",
   "delete_prompt_template",
   "upsert_note",
+  "set_note_visibility",
   "delete_note",
   "export_note_markdown",
   "set_ai_note_access",

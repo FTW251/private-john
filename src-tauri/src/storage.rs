@@ -1707,6 +1707,15 @@ impl GroupChatRecord {
   }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteVisibility {
+  #[default]
+  All,
+  Selected,
+  Private,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRecord {
@@ -1720,6 +1729,10 @@ pub struct NoteRecord {
   pub pinned: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub source_label: Option<String>,
+  #[serde(default)]
+  pub visibility: NoteVisibility,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub allowed_account_ids: Vec<String>,
   #[serde(default)]
   pub created_at_ms: u64,
   #[serde(default)]

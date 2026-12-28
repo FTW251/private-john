@@ -744,6 +744,8 @@ export interface GroupChatRecord {
   automation?: GroupAutomationConfig;
 }
 
+export type NoteVisibility = "all" | "selected" | "private";
+
 export interface NoteRecord {
   id: string;
   title: string;
@@ -751,6 +753,8 @@ export interface NoteRecord {
   tags?: string[];
   pinned: boolean;
   sourceLabel?: string | null;
+  visibility?: NoteVisibility;
+  allowedAccountIds?: string[];
   createdAtMs: number;
   updatedAtMs: number;
 }
