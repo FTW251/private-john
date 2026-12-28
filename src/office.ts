@@ -3399,6 +3399,7 @@ class OfficeAtlasEngine {
 
   // ---------- 名牌 + 气泡坐标同步（含同行双人并排轻推避让与气泡优先级退让） ----------
   private syncLabelPositions(): void {
+    if (this.gameMode && this.game.isOutdoors) return;
     const scaleX = this.displayW / SCENE_W;
     const scaleY = this.displayH / SCENE_H;
 
@@ -3620,6 +3621,7 @@ class OfficeAtlasEngine {
     if (!this.diyMode) {
       this.labelsEl.classList.toggle("is-game-dimmed", this.gameMode);
       const inCity = this.gameMode && this.game.isOutdoors;
+      this.labelsEl.hidden = inCity;
       this.managerA11yEl.hidden = inCity;
       this.syncLabelPositions();
       this.syncCharacterCardPosition();

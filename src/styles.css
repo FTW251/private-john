@@ -17500,15 +17500,15 @@ body.wx-split-dragging {
 .broadcast-side-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 18;
-  background: color-mix(in srgb, var(--bg-canvas) 12%, transparent);
+  z-index: 48;
+  background: color-mix(in srgb, var(--bg-app, #f6efe2) 28%, transparent);
 }
 
 .broadcast-side-panel {
   position: fixed;
   left: 12px;
   top: 58px;
-  z-index: 19;
+  z-index: 49;
   width: min(296px, calc(100vw - 24px));
   max-height: min(520px, calc(100vh - 72px));
   display: flex;
@@ -17516,8 +17516,9 @@ body.wx-split-dragging {
   padding: 12px 12px 10px;
   border-radius: 14px;
   border: 2px solid var(--border-wood);
-  background: linear-gradient(180deg, var(--bg-parchment, #f8f1e4) 0%, var(--bg-canvas) 100%);
+  background: linear-gradient(180deg, var(--bg-surface, #fffdf7) 0%, var(--bg-wood-sidebar, #e8d4b4) 100%);
   box-shadow: var(--shadow-card-ledge), 0 12px 36px color-mix(in srgb, #000 16%, transparent);
+  isolation: isolate;
 }
 
 .broadcast-side-head {
@@ -17559,7 +17560,7 @@ body.wx-split-dragging {
   margin-bottom: 8px;
   border-radius: 10px;
   border: 1px solid var(--border-soft);
-  background: color-mix(in srgb, var(--bg-canvas) 88%, #fff);
+  background: var(--bg-surface, #fffdf7);
   scrollbar-width: thin;
 }
 
