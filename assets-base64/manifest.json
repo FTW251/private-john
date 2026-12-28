@@ -412,5 +412,11 @@
   "b64": "assets-base64/src__assets__claude-manager-sprite.png.b64",
   "bytes": 2411235,
   "sha256": "4e71cfec129af571048f5877e390e8c9969385ec3745f4880cc99430b4717701"
+ },
+ {
+  "path": "src/assets/city-street-map.png",
+  "b64": "assets-base64/src__assets__city-street-map.png.b64",
+  "bytes": 910883,
+  "sha256": "cd682408a8c34662266bbf83e2b6df81710edf099342717f6ab2b07da44f47b1"
  }
 ]

@@ -527,6 +527,14 @@ class OfficeAtlasEngine {
       isManagerDisabled: (idx) => this.isManagerDisabled(idx),
     });
 
+    // SPEC §28：街道店铺/北出口 Toast（同时最多 1 条，新顶旧）与事件名广播（仅地图层表现，不写业务状态）
+    this.game.setStreetCallbacks({
+      toast: (msg, ms) => this.showToast(msg, ms),
+      event: (name) => {
+        window.dispatchEvent(new CustomEvent("office:street-event", { detail: { name } }));
+      },
+    });
+
     // 初始化 4 位主管专属动作周期（开场即展示全部 4 位主管的鲜活专属动作，错峰衔接）
     const now = performance.now();
     MANAGER_OFFICES.forEach((m, idx) => {
@@ -679,7 +687,7 @@ class OfficeAtlasEngine {
       const btn = this.managerHitEls[idx];
       if (!btn) return;
       const disabled = this.isManagerDisabled(idx);
-      const hiddenInCity = this.gameMode && this.game.player.scene === "city";
+      const hiddenInCity = this.gameMode && this.game.isOutdoors;
       btn.hidden = hiddenInCity;
       btn.classList.toggle("is-disabled", disabled);
       btn.setAttribute("aria-disabled", disabled ? "true" : "false");
@@ -754,7 +762,7 @@ class OfficeAtlasEngine {
       this.game.setOfficeNavGrid(this.navGrid);
       this.game.setLayoutItems(this.layoutItems);
       this.game.activate();
-      this.showToast("游戏模式：操控 Muse 探索办公室与城市外景");
+      this.showToast("游戏模式：操控 Muse 探索办公室与城市街道（E 进入店铺）");
     } else {
       this.game.deactivate();
       this.showToast("已切回观察模式");
@@ -802,7 +810,7 @@ class OfficeAtlasEngine {
     this.renderFrame(performance.now());
   }
 
-  private showToast(msg: string): void {
+  private showToast(msg: string, durationMs = 2400): void {
     this.diyToastEl.textContent = msg;
     this.diyToastEl.hidden = false;
     this.diyToastEl.classList.add("is-show");
@@ -810,7 +818,7 @@ class OfficeAtlasEngine {
     this.toastTimer = window.setTimeout(() => {
       this.diyToastEl.classList.remove("is-show");
       this.diyToastEl.hidden = true;
-    }, 2400);
+    }, durationMs);
   }
 
   private buildDiyUi(): void {
@@ -1010,7 +1018,7 @@ class OfficeAtlasEngine {
   }
 
   private pickManagerAt(sx: number, sy: number): number | null {
-    if (this.gameMode && this.game.player.scene === "city") return null;
+    if (this.gameMode && this.game.isOutdoors) return null;
     let bestIdx: number | null = null;
     let bestScore = Infinity;
     MANAGER_OFFICES.forEach((mgr, idx) => {
@@ -1125,6 +1133,7 @@ class OfficeAtlasEngine {
   }
 
   private pickAgentAt(sx: number, sy: number): string | null {
+    if (this.gameMode && this.game.isOutdoors) return null; // 室外地图坐标系不同，办公室员工不可被点选
     let bestKey: string | null = null;
     let bestScore = Infinity;
 
@@ -1243,6 +1252,10 @@ class OfficeAtlasEngine {
         const hitMgr = this.pickManagerAt(pt[0], pt[1]);
         if (hitMgr !== null && !(hitMgr === 1 && this.game.player.scene === "office")) {
           canvas.style.cursor = this.isManagerDisabled(hitMgr) ? "not-allowed" : "pointer";
+          return;
+        }
+        if (this.game.isStreetShopAt(pt[0], pt[1])) {
+          canvas.style.cursor = "pointer";
           return;
         }
         const hitAgent = this.pickAgentAt(pt[0], pt[1]);
@@ -1491,6 +1504,20 @@ class OfficeAtlasEngine {
           this.toggleDiyMode(false);
         }
       }
+    });
+
+    // SPEC §28.5：游戏模式下在街道按 E 触发店铺事件（输入框内不响应；长按不重复触发）
+    window.addEventListener("keydown", (ev) => {
+      if (!this.gameMode || this.diyMode || !this.hostEl?.isConnected) return;
+      if (ev.key !== "e" && ev.key !== "E") return;
+      if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return;
+      }
+      if (this.game.player.scene !== "street") return;
+      ev.preventDefault();
+      this.game.pressInteract(performance.now());
     });
 
     const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
@@ -2964,9 +2991,14 @@ class OfficeAtlasEngine {
   private renderWorldTo(ctx: CanvasRenderingContext2D, now: number, excludeFurnitureId?: string): void {
     ctx.imageSmoothingEnabled = false;
 
-    const inCity = this.gameMode && this.game.player.scene === "city";
+    const inCity = this.gameMode && this.game.isOutdoors;
 
-    // 1. 静态底图（办公室 / 城市外景）
+    // 1. 静态底图（办公室 / 城市外景 / SPEC §28 城市街道）
+    if (inCity && this.game.player.scene === "street") {
+      this.game.drawStreetScene(ctx, now, this.reducedMotion);
+      this.game.drawOverlays(ctx, now);
+      return;
+    }
     if (inCity) {
       this.game.drawCityBackground(ctx);
     } else {
@@ -3587,7 +3619,7 @@ class OfficeAtlasEngine {
     this.renderFrame(now);
     if (!this.diyMode) {
       this.labelsEl.classList.toggle("is-game-dimmed", this.gameMode);
-      const inCity = this.gameMode && this.game.player.scene === "city";
+      const inCity = this.gameMode && this.game.isOutdoors;
       this.managerA11yEl.hidden = inCity;
       this.syncLabelPositions();
       this.syncCharacterCardPosition();

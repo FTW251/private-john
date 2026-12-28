@@ -6,6 +6,7 @@
 //   140ms/帧位移绑定、静止锁 col1 交汇帧、bobY=-2px 与阴影呼吸、<=180ms 坐站无缝切换、加载失败静默回退旧精灵）
 
 import cityExteriorUrl from "./assets/city-exterior.png";
+import cityStreetUrl from "./assets/city-street-map.png";
 import museSpriteUrl from "./assets/claude-manager-sprite.png";
 import {
   officeAtlas,
@@ -32,10 +33,25 @@ import {
   type NavGrid,
   type PlacedFurniture,
 } from "./office-layout";
+import {
+  pickShopAtMapPoint,
+  STREET_FADE_MS,
+  STREET_NORTH_UNBUILT_TOAST,
+  STREET_SPAWN_FROM_NORTH,
+  STREET_SPAWN_FROM_SOUTH,
+  STREET_EXIT_COOLDOWN_MS,
+  STREET_TOAST_MS,
+  StreetRuntime,
+  streetCellCenter,
+  streetCellOf,
+  type StreetCallbacks,
+  type StreetPlayerView,
+} from "./city-street";
 import type { OfficeAgentInput } from "./office";
 import type { OfficeCharacterCardTarget } from "./office-character-card";
 
-export type GameScene = "office" | "city";
+/** office 办公室 / city 旧城市外景（街道图加载失败时的回退地图） / street SPEC §28 城市街道 city_street */
+export type GameScene = "office" | "city" | "street";
 export type DoorState = "closed" | "opening" | "open" | "closing";
 export type DoorFrameIndex = 0 | 1 | 2;
 
@@ -43,6 +59,8 @@ export const CITY_WALK_SPEED_PX = 76;
 export const OFFICE_EXIT_RECT = { x: 440, y: 502, w: 80, h: 28 } as const;
 export const CITY_RETURN_RECT = { x: 418, y: 198, w: 124, h: 48 } as const;
 export const CITY_SPAWN = { x: 480, y: 240 } as const;
+/** 办公室 EXIT 默认前往的室外地图；街道图加载失败时自动回退 'city' 外景 */
+export const OFFICE_EXIT_TARGET: GameScene = "street";
 
 // SPEC §27.3 门状态机与寻路同步精密常量
 export const DOOR_ANIM_DURATION_MS = 240;
@@ -374,6 +392,11 @@ export class OfficeGameController {
   private pendingScene: GameScene | null = null;
   private cityImage: HTMLImageElement | null = null;
   private cityReady = false;
+  private readonly street = new StreetRuntime();
+  private streetImage: HTMLImageElement | null = null;
+  private streetReady = false;
+  private fadeMs = FADE_MS;
+  private pendingStreetFrom: "south" | "north" = "south";
   private museSpriteImg: HTMLImageElement | null = null;
   private museSpriteReady = false;
   private museSpriteFailed = false;
@@ -423,6 +446,7 @@ export class OfficeGameController {
       manualCloseLockUntil: 0,
     }));
     void this.loadCityImage();
+    void this.loadStreetImage();
     this.preloadMuseSprite(museSpriteUrl);
   }
 
@@ -439,6 +463,57 @@ export class OfficeGameController {
       this.cityImage = img;
       this.cityReady = false;
     }
+  }
+
+  /** SPEC §28.1：预加载街道整图；加载失败不白屏不弹窗，办公室出口自动回退旧外景 */
+  private async loadStreetImage(): Promise<void> {
+    if (typeof Image === "undefined") return;
+    const img = new Image();
+    img.decoding = "async";
+    img.src = cityStreetUrl;
+    try {
+      await img.decode();
+      this.streetImage = img;
+      this.streetReady = true;
+    } catch {
+      this.streetImage = null;
+      this.streetReady = false;
+    }
+  }
+
+  get isStreetReady(): boolean {
+    return this.streetReady && Boolean(this.streetImage);
+  }
+
+  /** 当前是否处于室外地图（旧外景或街道）——此时办公室角色/管理者/门均不参与交互 */
+  get isOutdoors(): boolean {
+    return this.player.scene !== "office";
+  }
+
+  get streetRuntime(): StreetRuntime {
+    return this.street;
+  }
+
+  setStreetCallbacks(cb: StreetCallbacks): void {
+    this.street.callbacks = cb;
+  }
+
+  /** SPEC §28.5：玩家按 E 触发店铺事件（仅主角；寻路中不打断，200ms 内排队一次） */
+  pressInteract(now = performance.now()): void {
+    if (!this.active || this.player.scene !== "street" || this.fadeDir !== 0) return;
+    const shop = this.street.pressInteract(now, this.streetView());
+    if (shop) this.player.facing = shop.facing;
+  }
+
+  /** 悬停/点击命中店铺立面（地图像素 = 视口坐标 + 相机偏移） */
+  isStreetShopAt(sx: number, sy: number): boolean {
+    if (this.player.scene !== "street") return false;
+    return pickShopAtMapPoint(sx + this.street.camX, sy + this.street.camY) !== null;
+  }
+
+  private streetView(): StreetPlayerView {
+    const p = this.player;
+    return { x: p.x, y: p.y, facing: p.facing, hasPath: p.path.length > 0 };
   }
 
   /** 预加载主角精灵 PNG；加载失败静默回退旧精灵，不白屏不报错弹窗 */
@@ -592,6 +667,7 @@ export class OfficeGameController {
       if (!this.cityGrid) this.cityGrid = buildCityNavGrid();
       return this.cityGrid;
     }
+    if (this.player.scene === "street") return null; // 街道使用独立 32×32 白名单网格（city-street.ts）
     return this.ensureOfficeNavGrids();
   }
 
@@ -835,6 +911,11 @@ export class OfficeGameController {
 
     if (this.player.standMode !== "idle") return;
 
+    if (this.player.scene === "street") {
+      this.handleStreetClick(sx, sy, now);
+      return;
+    }
+
     const liveGrid = this.getActiveLiveNavGrid();
     if (!liveGrid) return;
 
@@ -913,6 +994,44 @@ export class OfficeGameController {
     }
   }
 
+  /** SPEC §28.2/§28.5：街道点击——店铺立面/门格 = 走到门前并触发；其余 = 4 向 A* 走到最近可达格 */
+  private handleStreetClick(sx: number, sy: number, now: number): void {
+    const p = this.player;
+    const mx = sx + this.street.camX;
+    const my = sy + this.street.camY;
+    this.street.pendingShopId = null;
+
+    const shop = pickShopAtMapPoint(mx, my);
+    if (shop) {
+      const fired = this.street.clickShop(shop, now, this.streetView());
+      if (fired) {
+        p.facing = fired.facing;
+        p.path = [];
+        p.goalMarker = null;
+        return;
+      }
+      // 不在触发范围：走到门格（门格被道具阻挡时自动改选最近可达格）
+      const door = streetCellCenter(shop.doorTile.col, shop.doorTile.row);
+      if (this.planStreetWalk(door.x, door.y)) this.street.pendingShopId = shop.id;
+      return;
+    }
+    this.planStreetWalk(mx, my);
+  }
+
+  private planStreetWalk(goalX: number, goalY: number): boolean {
+    const p = this.player;
+    const active = p.path.length > 0 ? p.path[0] : null;
+    const plan = this.street.planPath(p.x, p.y, active, goalX, goalY);
+    if (!plan) return false;
+    p.waitingDoorId = null;
+    p.pendingSitAtDesk = false;
+    p.path = plan.path;
+    p.goalMarker = { x: plan.goal.x, y: plan.goal.y };
+    p.markerPhase = 0;
+    if (plan.path.length > 0) this.setInitialFacingToward(plan.path[0][0], plan.path[0][1]);
+    return true;
+  }
+
   private beginSitDown(reducedMotion: boolean): void {
     const p = this.player;
     p.path = [];
@@ -975,6 +1094,7 @@ export class OfficeGameController {
     this.tickStandTransition(now, dt, reducedMotion);
     this.tickDoors(now, extraActors);
     this.tickWalk(now, dt, reducedMotion);
+    this.tickStreet(now, dt, reducedMotion);
     this.tickSceneTriggers();
     this.tickProximity(now);
     this.tickRandomEvents(now);
@@ -983,14 +1103,22 @@ export class OfficeGameController {
 
   private tickFade(_now: number, dt: number): void {
     if (this.fadeDir === 0) return;
-    const step = dt / (FADE_MS / 1000);
+    const step = dt / (this.fadeMs / 1000);
     this.fade += step * this.fadeDir;
     if (this.fade >= 1 && this.fadeDir > 0) {
       this.fade = 1;
       if (this.pendingScene) {
         this.player.scene = this.pendingScene;
         this.pendingScene = null;
-        if (this.player.scene === "city") {
+        if (this.player.scene === "street") {
+          const from = this.pendingStreetFrom;
+          const spawn = from === "south" ? STREET_SPAWN_FROM_SOUTH : STREET_SPAWN_FROM_NORTH;
+          const c = streetCellCenter(spawn.col, spawn.row);
+          this.player.x = c.x;
+          this.player.y = c.y;
+          this.player.facing = spawn.facing;
+          this.street.enter(performance.now(), from, SCENE_W, SCENE_H);
+        } else if (this.player.scene === "city") {
           this.player.x = CITY_SPAWN.x;
           this.player.y = CITY_SPAWN.y;
           this.player.facing = "down";
@@ -1017,8 +1145,9 @@ export class OfficeGameController {
     }
   }
 
-  private beginSceneSwitch(next: GameScene): void {
+  private beginSceneSwitch(next: GameScene, fadeMs = FADE_MS): void {
     if (this.fadeDir !== 0) return;
+    this.fadeMs = fadeMs;
     this.pendingScene = next;
     this.fadeDir = 1;
     this.player.path = [];
@@ -1040,9 +1169,15 @@ export class OfficeGameController {
         p.standMode === "idle" &&
         !p.isSeated
       ) {
-        this.beginSceneSwitch("city");
+        // SPEC §28.1 异常回退：街道图未就绪/加载失败时回退旧外景，不白屏不弹窗
+        if (OFFICE_EXIT_TARGET === "street" && this.isStreetReady) {
+          this.pendingStreetFrom = "south";
+          this.beginSceneSwitch("street", STREET_FADE_MS);
+        } else {
+          this.beginSceneSwitch("city");
+        }
       }
-    } else {
+    } else if (p.scene === "city") {
       const r = CITY_RETURN_RECT;
       const cx = r.x + r.w / 2;
       const cy = r.y + r.h / 2;
@@ -1050,6 +1185,46 @@ export class OfficeGameController {
         this.beginSceneSwitch("office");
       }
     }
+  }
+
+  /** SPEC §28：街道每帧逻辑（相机 / 出口 / 店铺提示与触发 / 广场 ambient），全部随既有 30 FPS 主循环 */
+  private tickStreet(now: number, dt: number, reducedMotion: boolean): void {
+    const p = this.player;
+    if (p.scene !== "street") return;
+    const rt = this.street;
+    rt.updateCamera(p.x, p.y, SCENE_W, SCENE_H, dt);
+    const interactive = this.fadeDir === 0;
+    const view = this.streetView();
+
+    if (interactive) {
+      const exit = rt.checkExit(now, view);
+      if (exit === "north") {
+        // 下一地图未建：暖木 Toast + 退回 row 1，不卡死、不穿图；出口冷却 1000ms
+        rt.exitCooldownUntil.north = now + STREET_EXIT_COOLDOWN_MS;
+        const col = Math.min(18, Math.max(13, streetCellOf(p.x, p.y).col));
+        const back = streetCellCenter(col, 1);
+        p.x = back.x;
+        p.y = back.y;
+        p.facing = "down";
+        p.path = [];
+        p.goalMarker = null;
+        p.speed = 0;
+        p.stridePhase = MUSE_IDLE_COL;
+        p.frameIndex = MUSE_IDLE_COL;
+        rt.pendingShopId = null;
+        rt.snapCamera(p.x, p.y, SCENE_W, SCENE_H);
+        rt.callbacks.toast?.(STREET_NORTH_UNBUILT_TOAST, STREET_TOAST_MS);
+        return;
+      }
+      if (exit === "south") {
+        rt.exitCooldownUntil.south = now + STREET_EXIT_COOLDOWN_MS;
+        this.beginSceneSwitch("office", STREET_FADE_MS);
+        return;
+      }
+    }
+
+    const fired = rt.tick(now, dt, view, reducedMotion, interactive);
+    if (fired) p.facing = fired.facing;
   }
 
   /** 查找主角前方 lookaheadPx 距离内路径将经过的门（用于距门 1 格提前自动开门） */
@@ -1198,7 +1373,7 @@ export class OfficeGameController {
       return;
     }
 
-    const maxSpeed = p.scene === "city" ? CITY_WALK_SPEED_PX : WALK_SPEED_PX;
+    const maxSpeed = p.scene !== "office" ? CITY_WALK_SPEED_PX : WALK_SPEED_PX;
     const [tx, ty] = p.path[0];
     const dx = tx - p.x;
     const dy = ty - p.y;
@@ -1260,6 +1435,7 @@ export class OfficeGameController {
     const cb = this.callbacks;
     if (!cb || this.fadeDir !== 0) return;
     const p = this.player;
+    if (p.scene !== "office") return; // 室外坐标系与办公室不同，禁止误触办公室角色卡片
     if (p.isSeated || p.standMode !== "idle") return;
 
     let nearestKey: string | null = null;
@@ -1326,6 +1502,7 @@ export class OfficeGameController {
     if (this.event && now < this.event.until) return;
     if (this.event && now >= this.event.until) this.event = null;
     if (now < this.nextEventAt || this.fadeDir !== 0) return;
+    if (this.player.scene === "street") return; // 街道事件由 SPEC §28 店铺/广场触发表驱动
 
     const p = this.player;
     const indoor = p.scene === "office";
@@ -1381,6 +1558,33 @@ export class OfficeGameController {
     ctx.fillStyle = "#4a3624";
     ctx.fillRect(80, 40, 800, 200);
     return false;
+  }
+
+  /**
+   * SPEC §28.7：绘制街道世界层（相机平移 → 底图 → 地面提示 → 主角 → 树冠 0.85 → 店门提示胶囊/花瓣）。
+   * 主角铭牌、目标点与转场淡入淡出由 drawOverlays 继续绘制。
+   */
+  drawStreetScene(ctx: CanvasRenderingContext2D, now: number, reducedMotion: boolean): void {
+    const rt = this.street;
+    const cx = Math.round(rt.camX);
+    const cy = Math.round(rt.camY);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = "#1b130e";
+    ctx.fillRect(0, 0, SCENE_W, SCENE_H);
+    ctx.translate(-cx, -cy);
+    rt.drawBackground(ctx, this.isStreetReady ? this.streetImage : null);
+    rt.drawGroundFx(ctx, now);
+    this.drawPlayer(ctx, now, reducedMotion);
+    rt.drawOverhead(
+      ctx,
+      this.isStreetReady ? this.streetImage : null,
+      this.player.x,
+      this.player.y,
+      MUSE_SPRITE_DISPLAY_H,
+    );
+    rt.drawTopFx(ctx, now);
+    ctx.restore();
   }
 
   /** 返回当前非闭合门洞的 X 区间，供玻璃隔断前景跳过不覆盖开启中的门洞 */
@@ -1618,10 +1822,17 @@ export class OfficeGameController {
     if (!this.active) return;
     const p = this.player;
 
+    const street = p.scene === "street";
     if (p.scene === "office") {
       this.drawExitMat(ctx);
-    } else {
+    } else if (p.scene === "city") {
       this.drawCityReturnMat(ctx);
+    }
+
+    // 街道为大地图，目标点/铭牌使用地图坐标，需套用与世界层一致的相机平移
+    if (street) {
+      ctx.save();
+      ctx.translate(-Math.round(this.street.camX), -Math.round(this.street.camY));
     }
 
     if (p.goalMarker) {
@@ -1639,6 +1850,8 @@ export class OfficeGameController {
 
     // 主角头顶铭牌绘制在顶层（不被家具/玻璃墙遮挡，锚点上移 58px 整数像素对齐）
     this.drawPlayerNameplate(ctx);
+
+    if (street) ctx.restore();
 
     if (this.event?.label) {
       ctx.save();
