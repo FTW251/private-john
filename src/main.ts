@@ -3553,8 +3553,7 @@ const inFlightGroupApprovals = new Set<string>();
 let snapshotEventSeq = 0;
 
 let snapshot: ManagerSnapshot | null = null;
-// Group-chat collaboration is removed in this build: keep the dead code, cut every entry.
-// NOTE: this only strips the frontend copy of the snapshot; persisted backend data is untouched.
+// Multi-AI group chat: set false to hide UI entries and strip group state from snapshots.
 const GROUP_CHAT_ENABLED = true;
 function stripGroupChatState<T extends ManagerSnapshot>(snap: T): T {
   if (!GROUP_CHAT_ENABLED && snap) {
