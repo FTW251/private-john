@@ -214,6 +214,7 @@ import {
   accountKeyFromAccount,
   noteVisibilityBadgeHtml,
   noteVisibilityTriggerMeta,
+  NOTE_VIS_POPOVER_WIDTH,
 } from "./note-visibility";
 
 function noteEditorModalFromNote(
@@ -382,7 +383,7 @@ function positionNoteEditorVisibilityPopover(): void {
   if (!btn || !pop) return;
 
   const gap = 8;
-  const width = 252;
+  const width = NOTE_VIS_POPOVER_WIDTH;
   const vPad = 12;
   const btnRect = btn.getBoundingClientRect();
   const accountScroll = pop.querySelector<HTMLElement>(".note-vis-account-scroll");
@@ -1071,7 +1072,10 @@ function renderBroadcastComposeHtml(state: ManagerSnapshot): string {
   return `
         <div class="broadcast-side-compose wx-broadcast-compose">
           <div class="broadcast-side-compose-top">
-            <button id="broadcast-select-all-btn" class="broadcast-select-all-btn" type="button" ${sending || allEligible.length === 0 ? "disabled" : ""}>${tHtml("一键全选")}</button>
+            <div class="broadcast-compose-quick-btns">
+              <button id="broadcast-select-all-btn" class="broadcast-select-all-btn" type="button" ${sending || allEligible.length === 0 ? "disabled" : ""}>${tHtml("一键全选")}</button>
+              <button id="broadcast-clear-all-btn" class="broadcast-select-all-btn" type="button" ${sending || broadcastUi.selectedKeys.size === 0 ? "disabled" : ""}>${tHtml("一键取消")}</button>
+            </div>
             ${
               prog
                 ? `<span class="broadcast-side-progress">${escapeHtml(
@@ -27796,6 +27800,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     saveBroadcastSelectedKeys();
     render();
   });
+  document.querySelector("#broadcast-clear-all-btn")?.addEventListener("click", () => {
+    if (broadcastUi.sending || !snapshot) return;
+    broadcastUi.selectedKeys.clear();
+    broadcastUi.progress = null;
+    saveBroadcastSelectedKeys();
+    render();
+  });
   document.querySelector<HTMLTextAreaElement>("#broadcast-prompt-input")?.addEventListener("input", (ev) => {
     broadcastUi.prompt = (ev.currentTarget as HTMLTextAreaElement).value;
     try {
@@ -30534,16 +30545,31 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     cur: Extract<ModalMode, { kind: "note-editor" }>
   ): Promise<void> => {
     if (!cur.noteId || cur.saving) return;
+    const rollbackNote = snapshot?.notes?.find((n) => n.id === cur.noteId);
     const allowed =
       cur.visibilityDraft === "selected" ? [...cur.allowedAccountIdsDraft] : [];
     try {
-      snapshot = await invoke<ManagerSnapshot>("set_note_visibility", {
+      const nextSnap = await invoke<ManagerSnapshot>("set_note_visibility", {
         noteId: cur.noteId,
         visibility: cur.visibilityDraft,
         allowedAccountIds: allowed,
       });
+      snapshot = nextSnap;
+      syncViewModeFromSnapshot(snapshot);
+      const saved = snapshot.notes?.find((n) => n.id === cur.noteId);
+      if (saved && modal === cur && modal.kind === "note-editor") {
+        cur.visibilityDraft = saved.visibility ?? "all";
+        cur.allowedAccountIdsDraft = [...(saved.allowedAccountIds ?? [])];
+        cur.error = undefined;
+      }
     } catch (err) {
-      if (modal === cur) cur.error = String(err);
+      if (rollbackNote && modal === cur && modal.kind === "note-editor") {
+        cur.visibilityDraft = rollbackNote.visibility ?? "all";
+        cur.allowedAccountIdsDraft = [...(rollbackNote.allowedAccountIds ?? [])];
+        cur.error = String(err);
+      } else if (modal === cur) {
+        cur.error = String(err);
+      }
     }
   };
   document.querySelector("#note-vis-trigger-btn")?.addEventListener("click", (ev) => {
