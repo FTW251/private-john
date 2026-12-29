@@ -238,18 +238,12 @@ function noteEditorModalFromNote(
 }
 
 function renderNoteVisibilityEditorHtml(
-  state: ManagerSnapshot,
   nModal: Extract<ModalMode, { kind: "note-editor" }>
 ): string {
   const allowed = nModal.allowedAccountIdsDraft ?? [];
   const meta = noteVisibilityTriggerMeta(nModal.visibilityDraft, allowed.length);
-  const aiNoteOff = !state.settings.aiNoteAccessEnabled;
-  const gateHint = aiNoteOff
-    ? `<span class="note-vis-gate-hint">${tHtml("需先开启允许AI读写")}</span>`
-    : "";
-  const visDisabled = nModal.saving || aiNoteOff;
+  const visDisabled = nModal.saving;
   return `<div class="note-vis-wrap" style="position:relative;margin-left:auto;display:flex;align-items:center;gap:8px;">
-      ${gateHint}
       <button type="button" id="note-vis-trigger-btn" class="note-vis-capsule note-vis-capsule--${meta.tone}" title="${tHtml("可见范围")}" ${visDisabled ? "disabled" : ""}>
         <span aria-hidden="true">${meta.icon}</span>
         <span>${tHtml(meta.label)}</span>
@@ -351,10 +345,7 @@ function setupNoteVisPopoverDismiss(): void {
 }
 
 function syncNoteEditorVisibilityPopoverPortal(state: ManagerSnapshot): void {
-  const shouldShow =
-    modal.kind === "note-editor" &&
-    modal.visibilityPopoverOpen &&
-    state.settings.aiNoteAccessEnabled;
+  const shouldShow = modal.kind === "note-editor" && modal.visibilityPopoverOpen;
   if (!shouldShow) {
     removeNoteEditorVisibilityPopoverPortal();
     return;
@@ -13818,7 +13809,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 : t("编辑笔记")
             )}</div>
             <div class="note-editor-head-ops">
-              ${renderNoteVisibilityEditorHtml(state, nModal)}
+              ${renderNoteVisibilityEditorHtml(nModal)}
               <button id="note-pin-toggle-btn" class="mini-btn ${nModal.pinnedDraft ? "primary-text" : ""}" type="button" ${saving ? "disabled" : ""}>${nModal.pinnedDraft ? t("★ 已置顶") : t("☆ 置顶")}</button>
               <button id="note-preview-toggle-btn" class="mini-btn" type="button">${nModal.previewMode ? t("编辑模式") : t("Markdown 预览")}</button>
             </div>
@@ -30574,64 +30565,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   };
   document.querySelector("#note-vis-trigger-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    if (modal.kind !== "note-editor" || modal.saving || !state.settings.aiNoteAccessEnabled) return;
+    if (modal.kind !== "note-editor" || modal.saving) return;
     modal.visibilityPopoverOpen = !modal.visibilityPopoverOpen;
-    render();
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-note-vis-mode]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (modal.kind !== "note-editor" || modal.saving) return;
-      const mode = btn.dataset.noteVisMode as NoteVisibility | undefined;
-      if (!mode) return;
-      const cur = modal;
-      cur.visibilityDraft = mode;
-      if (mode !== "selected") {
-        cur.allowedAccountIdsDraft = [];
-      }
-      render();
-      await persistNoteEditorVisibility(cur);
-      if (modal === cur) render();
-    });
-  });
-  document.querySelectorAll<HTMLInputElement>("[data-note-vis-account]").forEach((input) => {
-    input.addEventListener("change", async () => {
-      if (modal.kind !== "note-editor" || modal.saving) return;
-      const key = input.dataset.noteVisAccount;
-      if (!key) return;
-      const cur = modal;
-      if (cur.visibilityDraft !== "selected") cur.visibilityDraft = "selected";
-      const set = new Set(cur.allowedAccountIdsDraft);
-      if (input.checked) set.add(key);
-      else set.delete(key);
-      cur.allowedAccountIdsDraft = [...set];
-      render();
-      await persistNoteEditorVisibility(cur);
-      if (modal === cur) render();
-    });
-  });
-  document.querySelector("[data-note-vis-select-all]")?.addEventListener("click", async () => {
-    if (modal.kind !== "note-editor" || modal.saving) return;
-    const cur = modal;
-    cur.visibilityDraft = "selected";
-    cur.allowedAccountIdsDraft = state.accounts
-      .filter((a) => a.authState !== "logged_out")
-      .map((a) => accountKeyFromAccount(a));
-    render();
-    await persistNoteEditorVisibility(cur);
-    if (modal === cur) render();
-  });
-  document.querySelector("[data-note-vis-clear-all]")?.addEventListener("click", async () => {
-    if (modal.kind !== "note-editor" || modal.saving) return;
-    const cur = modal;
-    cur.visibilityDraft = "selected";
-    cur.allowedAccountIdsDraft = [];
-    render();
-    await persistNoteEditorVisibility(cur);
-    if (modal === cur) render();
-  });
-  document.querySelector<HTMLInputElement>("#note-vis-account-search")?.addEventListener("input", (ev) => {
-    if (modal.kind !== "note-editor") return;
-    modal.visibilityAccountQuery = (ev.currentTarget as HTMLInputElement).value;
     render();
   });
   document.querySelector("#note-pin-toggle-btn")?.addEventListener("click", () => {
@@ -30839,6 +30774,65 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   if (modal.kind === "note-editor") {
     syncNoteEditorVisibilityPopoverPortal(state);
+    document.querySelectorAll<HTMLButtonElement>("#note-vis-popover [data-note-vis-mode]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (modal.kind !== "note-editor" || modal.saving) return;
+        const mode = btn.dataset.noteVisMode as NoteVisibility | undefined;
+        if (!mode) return;
+        const cur = modal;
+        cur.visibilityDraft = mode;
+        if (mode !== "selected") {
+          cur.allowedAccountIdsDraft = [];
+        }
+        render();
+        await persistNoteEditorVisibility(cur);
+        if (modal === cur) render();
+      });
+    });
+    document.querySelectorAll<HTMLInputElement>("#note-vis-popover [data-note-vis-account]").forEach((input) => {
+      input.addEventListener("change", async () => {
+        if (modal.kind !== "note-editor" || modal.saving) return;
+        const key = input.dataset.noteVisAccount;
+        if (!key) return;
+        const cur = modal;
+        if (cur.visibilityDraft !== "selected") cur.visibilityDraft = "selected";
+        const set = new Set(cur.allowedAccountIdsDraft);
+        if (input.checked) set.add(key);
+        else set.delete(key);
+        cur.allowedAccountIdsDraft = [...set];
+        render();
+        await persistNoteEditorVisibility(cur);
+        if (modal === cur) render();
+      });
+    });
+    document.querySelector("#note-vis-popover [data-note-vis-select-all]")?.addEventListener("click", async () => {
+      if (modal.kind !== "note-editor" || modal.saving) return;
+      const cur = modal;
+      cur.visibilityDraft = "selected";
+      cur.allowedAccountIdsDraft = state.accounts
+        .filter((a) => a.authState !== "logged_out")
+        .map((a) => accountKeyFromAccount(a));
+      render();
+      await persistNoteEditorVisibility(cur);
+      if (modal === cur) render();
+    });
+    document.querySelector("#note-vis-popover [data-note-vis-clear-all]")?.addEventListener("click", async () => {
+      if (modal.kind !== "note-editor" || modal.saving) return;
+      const cur = modal;
+      cur.visibilityDraft = "selected";
+      cur.allowedAccountIdsDraft = [];
+      render();
+      await persistNoteEditorVisibility(cur);
+      if (modal === cur) render();
+    });
+    document.querySelector<HTMLInputElement>("#note-vis-popover #note-vis-account-search")?.addEventListener(
+      "input",
+      (ev) => {
+        if (modal.kind !== "note-editor") return;
+        modal.visibilityAccountQuery = (ev.currentTarget as HTMLInputElement).value;
+        render();
+      }
+    );
     document.querySelector<HTMLElement>(".note-vis-account-scroll")?.addEventListener(
       "wheel",
       (ev) => {
