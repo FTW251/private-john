@@ -63,3 +63,4 @@ export function noteVisibilityBadgeHtml(
   }
   const n = allowedCount > 0 ? allowedCount : 0;
   return `<span class="note-vis-badge note-vis-badge--selected" title="指定账号可见">指定 ${n}</span>`;
+}
