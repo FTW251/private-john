@@ -500,9 +500,6 @@ impl SessionManager {
     name: String,
     members: Vec<AccountKey>,
   ) -> Result<ManagerSnapshot, String> {
-    // 群聊协同已下线：入口断开，旧实现保留为死代码以兼容旧存档结构（见 swarm-out/backend-group-removal.md）。
-    let _ = (&app, &name, &members);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let clean_name = name.trim();
     if clean_name.is_empty() {
       return Err("群聊名称不能为空".to_string());
@@ -1831,12 +1828,6 @@ impl SessionManager {
     template_id: Option<String>,
     linked_task_card_id: Option<String>,
   ) -> Result<(ManagerSnapshot, String), String> {
-    // 群聊协同已下线：所有群发入口（Tauri/MCP/IM/重试接力）最终都经此处，统一拒绝；旧实现保留为死代码。
-    let _ = (
-      &app, &group_id, &content, &target_members, &auto_channels, &sender_name_override,
-      &attachments, &reply_to_id, &template_id, &linked_task_card_id,
-    );
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let trimmed = content.trim().to_string();
       let atts = attachments.unwrap_or_default();
       if atts.len() > 6 {
@@ -2790,9 +2781,6 @@ impl SessionManager {
     resume_commander: bool,
     force_retry: bool,
   ) -> Result<ManagerSnapshot, String> {
-    // 群聊协同已下线：重试/指挥官续跑入口断开，旧实现保留为死代码。
-    let _ = (&app, &group_id, &msg_id, &resume_commander, &force_retry);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     if resume_commander {
         return self.continue_group_commander(app, &group_id, &msg_id).await;
       }
@@ -3023,9 +3011,6 @@ impl SessionManager {
     group_id: String,
     msg_id: String,
   ) -> Result<ManagerSnapshot, String> {
-    // 群聊协同已下线：与中央闸门对齐，防内部误调；旧实现保留为死代码。
-    let _ = (app, group_id, msg_id);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let is_dot_reply = {
       let locked = self.inner.lock().await;
       locked.store.group_chats.iter().find(|group| group.id == group_id)

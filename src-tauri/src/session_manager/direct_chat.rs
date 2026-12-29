@@ -4804,9 +4804,6 @@ impl SessionManager {
     decision: String,
     input_text: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
-    // 群聊协同已下线：群审批入口断开（含后台自动审批 watcher 的调用），旧实现保留为死代码。
-    let _ = (&app, &group_id, &msg_id, &decision, &input_text);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let clean_decision = decision.trim().to_string();
     if clean_decision.is_empty() {
       return Err("审批决策参数不能为空".to_string());

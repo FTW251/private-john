@@ -33094,7 +33094,6 @@ async function saveImChannelFromSettings(
   noticeMsg: string,
   closeEditor: boolean
 ): Promise<void> {
-  // 群聊协同已下线：所有保存路径统一把旧群绑定清洗为单聊。
   if (!GROUP_CHAT_ENABLED && cfg.targetKind === "group") {
     cfg = { ...cfg, targetKind: "direct", targetGroupId: null };
   }

@@ -470,9 +470,6 @@ impl SessionManager {
     channel_id: &str,
     keyword: &str,
   ) -> Result<(String, String), String> {
-    // 群聊协同已下线：IM 通道不再接受群聊目标，旧实现保留为死代码。
-    let _ = (&app, &channel_id, &keyword);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let needle = keyword.trim().to_ascii_lowercase();
     let (gid, gname, snap) = {
       let mut locked = self.inner.lock().await;
@@ -659,9 +656,6 @@ impl SessionManager {
     group_id: &str,
     mode: GroupWorkflowMode,
   ) -> Result<(String, &'static str), String> {
-    // 群聊协同已下线：IM 不再切换群聊协作模式，旧实现保留为死代码。
-    let _ = (&app, &group_id, &mode);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let (gname, hops) = {
       let locked = self.inner.lock().await;
       let grp = locked
@@ -692,9 +686,6 @@ impl SessionManager {
     group_id: &str,
     selector: &str,
   ) -> Result<(String, String), String> {
-    // 群聊协同已下线：IM 不再指定群指挥官，旧实现保留为死代码。
-    let _ = (&app, &group_id, &selector);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let trimmed = selector.trim();
     if trimmed.is_empty() {
       return Err("请指定指挥官编号或名称，例如 `/commander 1`".to_string());
@@ -763,9 +754,6 @@ impl SessionManager {
     reply_mode: crate::storage::ImChannelReplyMode,
     mut cancel_rx: tokio::sync::oneshot::Receiver<()>,
   ) -> Result<String, String> {
-    // 群聊协同已下线：IM 入站不再派发到群聊，旧实现保留为死代码。
-    let _ = (&app, &group_id, &sender_label, &content, &target_members, &reply_mode, &cancel_rx);
-    return Err("群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请改用单聊/一键群发。".to_string());
     let (_, user_msg_id) = self
       .send_group_message_inner(
         app,
@@ -883,13 +871,6 @@ impl SessionManager {
     app: &AppHandle,
     mut channel: crate::storage::ImChannelConfig,
   ) -> Result<(ManagerSnapshot, Vec<crate::storage::ImChannelRuntimeStatus>), String> {
-    // 群聊协同已下线：不再接受群聊作为 IM 绑定目标（旧存档里的 group 绑定读入不受影响，保存时须改绑单聊账号）。
-    if channel.target_kind == crate::storage::ImChannelTargetKind::Group {
-      return Err(
-        "群聊协同已下线（disabled）：外部消息通道不能再绑定群聊，请改为绑定单个账号（单聊）。"
-          .to_string(),
-      );
-    }
     channel.name = channel.name.trim().to_string();
     if channel.name.is_empty() {
       channel.name = match channel.kind {
