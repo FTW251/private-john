@@ -12112,24 +12112,25 @@ body.wx-col-resizing * {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
+  padding: 6px 8px 6px 5px;
   border-radius: 7px;
   font-size: 12px;
   line-height: 1.25;
   cursor: pointer;
   border: none;
   background: transparent;
+  border-left: 3px solid transparent;
   width: 100%;
   max-width: 100%;
   text-align: left;
   color: var(--text-primary);
   white-space: normal;
   word-break: break-word;
+  box-sizing: border-box;
 }
 .note-vis-radio.is-active {
   background: var(--accent-sage-soft, #e3ede4);
-  border-left: 3px solid var(--accent-sage, #6b8e70);
-  padding-left: 5px;
+  border-left-color: var(--accent-sage, #6b8e70);
 }
 .note-vis-accounts {
   margin-top: 6px;
