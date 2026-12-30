@@ -678,6 +678,8 @@ pub struct LocalMcpServerConfig {
   pub port: u16,
   #[serde(default)]
   pub token: String,
+  #[serde(default = "default_true")]
+  pub require_write_confirmation: bool,
 }
 
 impl Default for LocalMcpServerConfig {
@@ -686,6 +688,7 @@ impl Default for LocalMcpServerConfig {
       enabled: false,
       port: default_local_mcp_port(),
       token: String::new(),
+      require_write_confirmation: true,
     }
   }
 }
@@ -699,8 +702,38 @@ pub struct LocalMcpStatus {
   pub port: u16,
   pub token: String,
   pub endpoint: String,
+  #[serde(default = "default_true")]
+  pub require_write_confirmation: bool,
+  #[serde(default)]
+  pub pending_confirmations: usize,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMcpWriteConfirmation {
+  pub confirmation_id: String,
+  pub tool_name: String,
+  pub risk_level: String,
+  pub title: String,
+  pub summary: String,
+  pub targets: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub content_preview: Option<String>,
+  pub created_at_ms: u64,
+  pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAuditLogEntry {
+  pub id: String,
+  pub timestamp_ms: u64,
+  pub tool_name: String,
+  pub is_write: bool,
+  pub outcome: String,
+  pub summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -857,6 +890,8 @@ pub struct AppSettings {
   pub muse_video_max_switches: u8,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub user_avatar_url: Option<String>,
+  #[serde(default = "default_true")]
+  pub search_fts_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -903,6 +938,7 @@ impl Default for AppSettings {
       muse_video_cooldown_hours: default_muse_video_cooldown_hours(),
       muse_video_max_switches: default_muse_video_max_switches(),
       user_avatar_url: None,
+      search_fts_enabled: true,
     }
   }
 }
@@ -2893,6 +2929,13 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         parsed_lm.token = parsed_lm.token.trim().to_string();
         settings.local_mcp = parsed_lm;
       }
+    }
+    if let Some(fts_val) = settings_obj
+      .get("searchFtsEnabled")
+      .or_else(|| settings_obj.get("search_fts_enabled"))
+      .and_then(|v| v.as_bool())
+    {
+      settings.search_fts_enabled = fts_val;
     }
     if let Some(gw_val) = settings_obj
       .get("localGateway")

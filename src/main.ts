@@ -186,6 +186,10 @@ import type {
   NotificationClickTarget,
   PromptTemplate,
   LocalMcpStatus,
+  McpAuditLogEntry,
+  PendingMcpWriteConfirmation,
+  SearchIndexStatus,
+  CrossAccountSearchResponse,
   LocalGatewayConfig,
   LocalGatewayPool,
   LocalGatewayPoolTestResult,
@@ -216,6 +220,61 @@ import {
   noteVisibilityTriggerMeta,
   NOTE_VIS_POPOVER_WIDTH,
 } from "./note-visibility";
+import {
+  renderCrossAccountSearchModalHtml,
+  renderMcpWriteConfirmationOverlay,
+  renderSettingsLocalMcpCard,
+  renderSettingsSearchFtsCard,
+} from "./mcp-search-helpers";
+
+let pendingMcpConfirmations: PendingMcpWriteConfirmation[] = [];
+let mcpConfirmBusyId: string | null = null;
+let mcpConfirmTickTimer: number | null = null;
+let crossSearchDebounceTimer: number | null = null;
+let crossSearchSeq = 0;
+
+function syncMcpConfirmTickTimer(): void {
+  if (mcpConfirmTickTimer !== null) {
+    window.clearInterval(mcpConfirmTickTimer);
+    mcpConfirmTickTimer = null;
+  }
+  if (pendingMcpConfirmations.length === 0) return;
+  mcpConfirmTickTimer = window.setInterval(() => {
+    const cur = pendingMcpConfirmations[0];
+    if (!cur) {
+      syncMcpConfirmTickTimer();
+      return;
+    }
+    const remain = Math.max(0, Math.ceil((cur.expiresAtMs - Date.now()) / 1000));
+    const timerEl = document.querySelector<HTMLElement>(".mcp-confirm-timer");
+    if (timerEl) {
+      timerEl.textContent = `剩余 ${remain}s`;
+    }
+  }, 1000);
+}
+
+function setPendingMcpConfirmations(next: PendingMcpWriteConfirmation[]): void {
+  pendingMcpConfirmations = Array.isArray(next) ? next : [];
+  syncMcpConfirmTickTimer();
+  syncDesktopOverlayActive();
+  rerenderPreservingScroll();
+}
+
+function buildRainbowMcpClientConfigJson(endpoint: string, token: string): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        "rainbow-desktop": {
+          type: "http",
+          url: endpoint,
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        },
+      },
+    },
+    null,
+    2
+  );
+}
 
 function noteEditorModalFromNote(
   note: NoteRecord | null,
@@ -1435,6 +1494,7 @@ type ModalMode =
       cuPerms?: DesktopPermissionStatus | null;
       localMcpEnabledDraft: boolean;
       localMcpPortDraft: number;
+      localMcpRequireWriteConfirmDraft: boolean;
       localMcpStatus?: LocalMcpStatus | null;
       mcpNameDraft: string;
       mcpTransportDraft: McpTransportKind;
@@ -1484,6 +1544,18 @@ type ModalMode =
       hiddenDraft: string[];
     }
   | { kind: "delete-group"; group: GroupChatRecord }
+  | {
+      kind: "cross-search";
+      query: string;
+      scope: "all" | "direct" | "group" | "note";
+      providerId: string;
+      accountUuid: string;
+      loading: boolean;
+      ftsBusy: boolean;
+      error?: string | null;
+      response: CrossAccountSearchResponse | null;
+      indexStatus: SearchIndexStatus | null;
+    }
   | { kind: "notes-mobile"; query: string }
   | {
       kind: "note-editor";
@@ -1543,6 +1615,18 @@ type ModalMode =
       bridgeStatus?: BrowserBridgeStatus | null;
       bridgeSaving?: boolean;
       bridgeMessage?: string | null;
+      localMcpEnabled: boolean;
+      localMcpPort: number;
+      localMcpRequireWriteConfirm: boolean;
+      localMcpShowToken: boolean;
+      localMcpStatus?: LocalMcpStatus | null;
+      localMcpAuditLog?: McpAuditLogEntry[];
+      localMcpSaving?: boolean;
+      localMcpMessage?: string | null;
+      searchFtsStatus?: SearchIndexStatus | null;
+      searchFtsBusy?: boolean;
+      searchFtsMessage?: string | null;
+      searchFtsError?: string | null;
       imStatuses?: ImChannelRuntimeStatus[];
       imEditing?: ImChannelConfig | null;
       imSaving?: boolean;
@@ -4602,6 +4686,7 @@ function computeDesktopOverlayShouldHide(): boolean {
     desktopTab === "matrix" ||
     desktopTab === "dispatch" ||
     modal.kind !== "none" ||
+    pendingMcpConfirmations.length > 0 ||
     hasActiveExtensionModal() ||
     Boolean(findDesktopExtensionTab(desktopTab)?.hidesNativeWebview) ||
     !isDesktopSplitLeftVisible() ||
@@ -4808,6 +4893,7 @@ const MODAL_INNER_SCROLL_SELECTORS = [
   ".note-editor-body",
   ".group-knowledge-body",
   ".settings-tab-body",
+  ".cs-results-list",
   ".welfare-modal-scroll",
 ];
 
@@ -6099,6 +6185,10 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           return `<button id="topbar-computer-control-btn" class="glass-icon-pill computer-control-pill ${activeClass}" title="${escapeHtml(tip)}" type="button">${ICON_COMPUTER_CONTROL}${badgeHtml}</button>`;
         })()}
         <button id="topbar-refresh-btn" class="glass-icon-pill ${topbarRefreshing ? "spinning" : ""}" title="${tHtml("立即刷新云端配置（福利活动 / 账号状态）")}" type="button" ${topbarRefreshing ? "disabled" : ""}>${ICON_REFRESH}</button>
+        <button id="topbar-cross-search-btn" class="glass-cmd-pill cs-topbar-btn ${modal.kind === "cross-search" ? "active" : ""}" title="${tHtml("跨账号本地搜索（Ctrl/Cmd+Shift+F）")}" type="button">
+          <span class="cs-topbar-icon">${ICON_SEARCH}</span>
+          <span>${tHtml("跨号搜索")}</span>
+        </button>
         <button id="glass-cmd-palette-btn" class="glass-cmd-pill" title="${tHtml("打开快速命令与搜索")}" type="button">
           <span>${tHtml("命令")}</span>
           <span class="glass-cmd-kbd">${kbdText}</span>
@@ -6517,8 +6607,11 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
     ? searchAllMessages(state, query).filter((h) => matchesChatFilterForHit(h, effectiveFilter))
     : [];
   const hitsHtml =
-    searchHits.length > 0
+    q
       ? `
+        ${
+          searchHits.length > 0
+            ? `
         <div class="wx-search-hits-section">
           <div class="wx-search-hits-title">${tHtml("聊天记录 ({0})", searchHits.length)}</div>
           ${searchHits
@@ -6539,6 +6632,15 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
               `;
             })
             .join("")}
+        </div>
+      `
+            : ""
+        }
+        <div class="wx-search-deep-bar">
+          <button class="wx-search-deep-btn" data-open-cross-search-query="${escapeHtml(query.trim())}" type="button">
+            ${ICON_SEARCH}
+            <span>${tHtml("在全部本地历史与笔记中跨账号搜索「{0}」", query.trim().slice(0, 18))}</span>
+          </button>
         </div>
       `
       : "";
@@ -10296,6 +10398,30 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   if (modal.kind === "update") {
     return renderUpdateModal();
   }
+  if (modal.kind === "cross-search") {
+    const csProviders = state.providers
+      .filter((p) => p.enabled)
+      .map((p) => ({ id: p.id, label: localizeProviderShortName(p) }));
+    const csAccounts = state.accounts.map((a) => ({
+      providerId: a.providerId,
+      uuid: a.uuid,
+      label: `${localizeAccountAlias(a.alias)} (${a.providerId})`,
+    }));
+    return renderCrossAccountSearchModalHtml({
+      query: modal.query,
+      scope: modal.scope,
+      providerId: modal.providerId,
+      accountUuid: modal.accountUuid,
+      loading: modal.loading,
+      ftsBusy: modal.ftsBusy,
+      error: modal.error,
+      response: modal.response,
+      indexStatus: modal.indexStatus,
+      ftsEnabledFallback: state.settings.searchFtsEnabled ?? true,
+      providers: csProviders,
+      accounts: csAccounts,
+    });
+  }
   if (modal.kind === "welfare") {
     const wfModal = modal;
     const lt = welfareState.lottery;
@@ -11677,6 +11803,25 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
 
     const integrationsTabHtml = !isMobile
       ? `
+      ${renderSettingsLocalMcpCard({
+        enabled: modal.localMcpEnabled,
+        port: modal.localMcpPort,
+        requireWriteConfirmation: modal.localMcpRequireWriteConfirm,
+        showToken: modal.localMcpShowToken,
+        saving: Boolean(saving || modal.localMcpSaving),
+        status: modal.localMcpStatus,
+        message: modal.localMcpMessage,
+        auditLog: modal.localMcpAuditLog,
+        t,
+      })}
+      ${renderSettingsSearchFtsCard({
+        status: modal.searchFtsStatus,
+        ftsEnabledFallback: state.settings.searchFtsEnabled ?? true,
+        busy: Boolean(saving || modal.searchFtsBusy),
+        message: modal.searchFtsMessage,
+        error: modal.searchFtsError,
+        t,
+      })}
       <div class="setting-field bridge-settings-card">
         <div class="setting-field-head">
           <span class="modal-desc">${tHtml("Chrome 浏览器伴侣（多账号操控 Chrome）")}</span>
@@ -12983,6 +13128,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <label class="modal-check-row">
           <input id="mcp-local-enabled" class="setting-checkbox" type="checkbox" ${bModal.localMcpEnabledDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
           <span>${tHtml("开启本地 HTTP MCP 服务（仅监听 127.0.0.1，支持外部 Agent 识别在线账号并调用多平台/笔记，不暴露 Cookie）")}</span>
+        </label>
+        <label class="modal-check-row">
+          <input id="mcp-local-confirm-write" class="setting-checkbox" type="checkbox" ${bModal.localMcpRequireWriteConfirmDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
+          <span>${tHtml("写操作前需弹窗人工确认（open_account / send_message / broadcast）")}</span>
         </label>
         <div class="cu-grid-row">
           <div class="cu-field cu-field-sm">
@@ -17409,6 +17558,7 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gatewa
     cuPerms: null,
     localMcpEnabledDraft: Boolean(lm?.enabled),
     localMcpPortDraft: lm?.port ?? 19732,
+    localMcpRequireWriteConfirmDraft: lm?.requireWriteConfirmation ?? true,
     localMcpStatus: null,
     mcpNameDraft: "",
     mcpTransportDraft: "stdio",
@@ -17447,6 +17597,7 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gatewa
         targetModal.localMcpStatus = mcpSt;
         targetModal.localMcpEnabledDraft = mcpSt.enabled;
         targetModal.localMcpPortDraft = mcpSt.port;
+        targetModal.localMcpRequireWriteConfirmDraft = mcpSt.requireWriteConfirmation ?? true;
         if (gwSt) {
           targetModal.gwStatus = gwSt;
           targetModal.gwEnabledDraft = gwSt.enabled;
@@ -19154,6 +19305,8 @@ function render(): void {
     "pool-sub-url-input",
     "pool-sub-filter-input",
     "cmd-palette-input",
+    "cross-search-input",
+    "settings-mcp-port",
     "account-username-input",
     "account-password-input",
     "account-password-confirm-input",
@@ -19244,6 +19397,7 @@ function render(): void {
           ${renderDownloadToast()}
           ${renderBroadcastSidePanel(snapshot)}
           ${renderModal(snapshot, provider)}
+          ${renderMcpWriteConfirmationOverlay(pendingMcpConfirmations, mcpConfirmBusyId)}
         </div>
       `;
     } else {
@@ -19279,6 +19433,7 @@ function render(): void {
           ${renderDownloadToast()}
           ${renderBroadcastSidePanel(snapshot)}
           ${renderModal(snapshot, provider)}
+          ${renderMcpWriteConfirmationOverlay(pendingMcpConfirmations, mcpConfirmBusyId)}
         </div>
       `;
     }
@@ -19365,6 +19520,7 @@ function render(): void {
         ${renderFloatingLayerHtml(snapshot)}
         ${renderBroadcastSidePanel(snapshot)}
         ${renderModal(snapshot, provider)}
+        ${renderMcpWriteConfirmationOverlay(pendingMcpConfirmations, mcpConfirmBusyId)}
       </div>
     `;
     applyDesktopSidebarDom(false);
@@ -23561,9 +23717,95 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     cycleThemeMode();
   });
 
+  const openCrossAccountSearchModal = async (initialQuery = "") => {
+    const opening: Extract<ModalMode, { kind: "cross-search" }> = {
+      kind: "cross-search",
+      query: initialQuery,
+      scope: "all",
+      providerId: "",
+      accountUuid: "",
+      loading: Boolean(initialQuery.trim()),
+      ftsBusy: false,
+      error: null,
+      response: null,
+      indexStatus: null,
+    };
+    await setModal(opening);
+    requestAnimationFrame(() => {
+      const inp = document.querySelector<HTMLInputElement>("#cross-search-input");
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    });
+    invoke<SearchIndexStatus>("get_search_index_status")
+      .then((st) => {
+        if (modal === opening && modal.kind === "cross-search") {
+          modal.indexStatus = st;
+          rerenderPreservingScroll();
+        }
+      })
+      .catch(() => {});
+    if (initialQuery.trim()) {
+      void runCrossAccountSearch(opening);
+    }
+  };
+
+  const runCrossAccountSearch = async (
+    targetModal: Extract<ModalMode, { kind: "cross-search" }>
+  ) => {
+    const seq = ++crossSearchSeq;
+    const q = targetModal.query.trim();
+    if (!q) {
+      targetModal.loading = false;
+      targetModal.error = null;
+      targetModal.response = null;
+      if (modal === targetModal) rerenderPreservingScroll();
+      return;
+    }
+    targetModal.loading = true;
+    targetModal.error = null;
+    if (modal === targetModal) rerenderPreservingScroll();
+    try {
+      const resp = await invoke<CrossAccountSearchResponse>("cross_account_search", {
+        query: q,
+        scope: targetModal.scope,
+        providerId: targetModal.providerId || null,
+        accountUuid: targetModal.accountUuid || null,
+        limit: 60,
+      });
+      if (seq !== crossSearchSeq || modal !== targetModal) return;
+      targetModal.response = resp;
+      targetModal.indexStatus = resp.indexStatus;
+      targetModal.loading = false;
+      targetModal.error = null;
+      rerenderPreservingScroll();
+    } catch (err) {
+      if (seq !== crossSearchSeq || modal !== targetModal) return;
+      targetModal.loading = false;
+      targetModal.error = String(err);
+      rerenderPreservingScroll();
+    }
+  };
+
+  document.querySelector("#topbar-cross-search-btn")?.addEventListener("click", () => {
+    if (modal.kind === "cross-search") {
+      void setModal({ kind: "none" });
+    } else {
+      void openCrossAccountSearchModal(desktopSearchQuery.trim());
+    }
+  });
+  document.querySelectorAll<HTMLElement>("[data-open-cross-search-query]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = btn.dataset.openCrossSearchQuery ?? "";
+      void openCrossAccountSearchModal(q);
+    });
+  });
+
   const openSettingsModal = async (initialTab: SettingsTab = "general") => {
     if (modal.kind !== "none") return;
     const bridgeCfg = state.settings.browserBridge;
+    const localMcpCfg = state.settings.localMcp;
     const openingModal: ModalMode = {
       kind: "settings",
       tab: initialTab,
@@ -23606,6 +23848,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       bridgeStatus: null,
       bridgeSaving: false,
       bridgeMessage: null,
+      localMcpEnabled: Boolean(localMcpCfg?.enabled),
+      localMcpPort: localMcpCfg?.port && localMcpCfg.port >= 1024 ? localMcpCfg.port : 19732,
+      localMcpRequireWriteConfirm: localMcpCfg?.requireWriteConfirmation ?? true,
+      localMcpShowToken: false,
+      localMcpStatus: null,
+      localMcpAuditLog: [],
+      localMcpSaving: false,
+      localMcpMessage: null,
+      searchFtsStatus: null,
+      searchFtsBusy: false,
+      searchFtsMessage: null,
+      searchFtsError: null,
       imStatuses: [],
       imEditing: null,
       imSaving: false,
@@ -23632,6 +23886,33 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       document.querySelector<HTMLElement>(`.settings-tabs [data-settings-tab="${initialTab}"]`)?.scrollIntoView({ block: "nearest", inline: "center" });
     });
     if (!isMobilePlatform(state.platform)) {
+      invoke<LocalMcpStatus>("get_local_mcp_status")
+        .then((st) => {
+          if (modal === openingModal && modal.kind === "settings") {
+            modal.localMcpStatus = st;
+            modal.localMcpEnabled = st.enabled;
+            modal.localMcpPort = st.port;
+            modal.localMcpRequireWriteConfirm = st.requireWriteConfirmation ?? true;
+            if (modal.tab === "integrations") rerenderPreservingScroll();
+          }
+        })
+        .catch(() => {});
+      invoke<McpAuditLogEntry[]>("list_mcp_audit_log")
+        .then((logs) => {
+          if (modal === openingModal && modal.kind === "settings") {
+            modal.localMcpAuditLog = logs;
+            if (modal.tab === "integrations") rerenderPreservingScroll();
+          }
+        })
+        .catch(() => {});
+      invoke<SearchIndexStatus>("get_search_index_status")
+        .then((st) => {
+          if (modal === openingModal && modal.kind === "settings") {
+            modal.searchFtsStatus = st;
+            if (modal.tab === "integrations") rerenderPreservingScroll();
+          }
+        })
+        .catch(() => {});
       invoke<BrowserBridgeStatus>("get_browser_bridge_status")
         .then((st) => {
           if (modal === openingModal && modal.kind === "settings") {
@@ -28326,6 +28607,391 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   bindImChannelEvents();
 
+  // --- Rainbow Local MCP Server Settings Card ---
+  document.querySelector<HTMLInputElement>("#settings-mcp-enabled")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.localMcpEnabled = (ev.currentTarget as HTMLInputElement).checked;
+      modal.localMcpMessage = null;
+      rerenderPreservingScroll();
+    }
+  });
+  document.querySelector<HTMLInputElement>("#settings-mcp-confirm-write")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.localMcpRequireWriteConfirm = (ev.currentTarget as HTMLInputElement).checked;
+      modal.localMcpMessage = null;
+    }
+  });
+  document.querySelector<HTMLInputElement>("#settings-mcp-port")?.addEventListener("input", (ev) => {
+    if (modal.kind === "settings") {
+      const val = Number((ev.currentTarget as HTMLInputElement).value);
+      if (Number.isFinite(val)) modal.localMcpPort = Math.round(val);
+    }
+  });
+  document.querySelector("#settings-mcp-toggle-token-btn")?.addEventListener("click", () => {
+    if (modal.kind === "settings") {
+      modal.localMcpShowToken = !modal.localMcpShowToken;
+      rerenderPreservingScroll();
+    }
+  });
+  document.querySelector("#settings-mcp-copy-token-btn")?.addEventListener("click", (ev) => {
+    if (modal.kind !== "settings") return;
+    const tok = modal.localMcpStatus?.token || "";
+    if (!tok) return;
+    void copyTextWithFlash(tok, ev.currentTarget as HTMLElement);
+    showInlineNotice(t("已复制本地 MCP Bearer Token"));
+  });
+  const applySettingsLocalMcp = async (regenerateToken: boolean) => {
+    const cur = modal;
+    if (cur.kind !== "settings" || cur.localMcpSaving) return;
+    cur.localMcpSaving = true;
+    cur.localMcpMessage = null;
+    cur.error = undefined;
+    rerenderPreservingScroll();
+    try {
+      const port = Math.max(1024, Math.min(65535, cur.localMcpPort || 19732));
+      const st = await invoke<LocalMcpStatus>("update_local_mcp_server", {
+        enabled: cur.localMcpEnabled,
+        port,
+        regenerateToken,
+        requireWriteConfirmation: cur.localMcpRequireWriteConfirm,
+      });
+      if (modal === cur) {
+        cur.localMcpStatus = st;
+        cur.localMcpEnabled = st.enabled;
+        cur.localMcpPort = st.port;
+        cur.localMcpRequireWriteConfirm = st.requireWriteConfirmation ?? true;
+        cur.localMcpMessage = regenerateToken
+          ? t("本地 MCP Bearer Token 已重置")
+          : st.running
+            ? t("本地 MCP 服务已运行在 {0}", st.endpoint)
+            : t("本地 MCP 服务配置已保存（当前关闭）");
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      cur.localMcpSaving = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  };
+  document.querySelector("#settings-mcp-apply-btn")?.addEventListener("click", () => {
+    void applySettingsLocalMcp(false);
+  });
+  document.querySelector("#settings-mcp-regen-token-btn")?.addEventListener("click", () => {
+    void applySettingsLocalMcp(true);
+  });
+  document.querySelector("#settings-mcp-copy-json-btn")?.addEventListener("click", (ev) => {
+    if (modal.kind !== "settings") return;
+    const st = modal.localMcpStatus;
+    const endpoint = st?.endpoint || `http://127.0.0.1:${modal.localMcpPort || 19732}/mcp`;
+    const token = st?.token || "";
+    const jsonSnippet = buildRainbowMcpClientConfigJson(endpoint, token);
+    void copyTextWithFlash(jsonSnippet, ev.currentTarget as HTMLElement);
+    showInlineNotice(t("已复制 Rainbow MCP 客户端配置 JSON"));
+  });
+
+  // --- Rainbow Settings Cross-Account Search FTS5 Card ---
+  document.querySelector<HTMLInputElement>("#settings-fts-enabled")?.addEventListener("change", async (ev) => {
+    const cur = modal;
+    if (cur.kind !== "settings" || cur.searchFtsBusy) return;
+    const enabled = (ev.currentTarget as HTMLInputElement).checked;
+    cur.searchFtsBusy = true;
+    cur.searchFtsError = null;
+    cur.searchFtsMessage = null;
+    rerenderPreservingScroll();
+    try {
+      const st = await invoke<SearchIndexStatus>("set_search_fts_enabled", {
+        enabled,
+        clearExisting: false,
+      });
+      if (modal === cur) {
+        cur.searchFtsStatus = st;
+        cur.searchFtsMessage = enabled
+          ? t("已开启 SQLite FTS5 索引并完成构建（共 {0} 条）", st.indexedDocs)
+          : t("已关闭 FTS5 索引（搜索将使用实时扫描，不写入索引文件）");
+      }
+    } catch (err) {
+      if (modal === cur) cur.searchFtsError = String(err);
+    } finally {
+      cur.searchFtsBusy = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  });
+  document.querySelector("#settings-fts-rebuild-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "settings" || cur.searchFtsBusy) return;
+    cur.searchFtsBusy = true;
+    cur.searchFtsError = null;
+    cur.searchFtsMessage = null;
+    rerenderPreservingScroll();
+    try {
+      const st = await invoke<SearchIndexStatus>("rebuild_search_index");
+      if (modal === cur) {
+        cur.searchFtsStatus = st;
+        cur.searchFtsMessage = t("已完成重建：共索引 {0} 条本地记录", st.indexedDocs);
+      }
+    } catch (err) {
+      if (modal === cur) cur.searchFtsError = String(err);
+    } finally {
+      cur.searchFtsBusy = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  });
+  document.querySelector("#settings-fts-clear-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "settings" || cur.searchFtsBusy) return;
+    cur.searchFtsBusy = true;
+    cur.searchFtsError = null;
+    cur.searchFtsMessage = null;
+    rerenderPreservingScroll();
+    try {
+      const st = await invoke<SearchIndexStatus>("clear_search_index");
+      if (modal === cur) {
+        cur.searchFtsStatus = st;
+        cur.searchFtsMessage = t("已彻底清除本地 FTS5 索引文件");
+      }
+    } catch (err) {
+      if (modal === cur) cur.searchFtsError = String(err);
+    } finally {
+      cur.searchFtsBusy = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  });
+  document.querySelector("#settings-open-cross-search-btn")?.addEventListener("click", () => {
+    void openCrossAccountSearchModal("");
+  });
+
+  // --- Cross-Account Search Modal Events ---
+  document.querySelector("#cs-close-btn")?.addEventListener("click", () => {
+    void setModal({ kind: "none" });
+  });
+  document.querySelector("#cross-search-modal-backdrop")?.addEventListener("click", (ev) => {
+    if (ev.target === ev.currentTarget && modal.kind === "cross-search") {
+      void setModal({ kind: "none" });
+    }
+  });
+  document.querySelector<HTMLInputElement>("#cross-search-input")?.addEventListener("input", (ev) => {
+    const cur = modal;
+    if (cur.kind !== "cross-search") return;
+    cur.query = (ev.currentTarget as HTMLInputElement).value;
+    if (crossSearchDebounceTimer !== null) {
+      window.clearTimeout(crossSearchDebounceTimer);
+      crossSearchDebounceTimer = null;
+    }
+    if (!cur.query.trim()) {
+      cur.response = null;
+      cur.loading = false;
+      cur.error = null;
+      rerenderPreservingScroll();
+      return;
+    }
+    crossSearchDebounceTimer = window.setTimeout(() => {
+      crossSearchDebounceTimer = null;
+      if (modal === cur && modal.kind === "cross-search") {
+        void runCrossAccountSearch(modal);
+      }
+    }, 160);
+  });
+  document.querySelector<HTMLInputElement>("#cross-search-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && modal.kind === "cross-search") {
+      ev.preventDefault();
+      if (crossSearchDebounceTimer !== null) {
+        window.clearTimeout(crossSearchDebounceTimer);
+        crossSearchDebounceTimer = null;
+      }
+      void runCrossAccountSearch(modal);
+    } else if (ev.key === "Escape" && modal.kind === "cross-search") {
+      ev.preventDefault();
+      void setModal({ kind: "none" });
+    }
+  });
+  document.querySelector("#cs-submit-btn")?.addEventListener("click", () => {
+    if (modal.kind === "cross-search") void runCrossAccountSearch(modal);
+  });
+  document.querySelector("#cs-clear-query-btn")?.addEventListener("click", () => {
+    if (modal.kind !== "cross-search") return;
+    modal.query = "";
+    modal.response = null;
+    modal.error = null;
+    rerenderPreservingScroll();
+    document.querySelector<HTMLInputElement>("#cross-search-input")?.focus();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-cs-sample]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (modal.kind !== "cross-search") return;
+      modal.query = btn.dataset.csSample ?? "";
+      void runCrossAccountSearch(modal);
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-cs-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (modal.kind !== "cross-search") return;
+      const next = btn.dataset.csScope as "all" | "direct" | "group" | "note" | undefined;
+      if (!next || modal.scope === next) return;
+      modal.scope = next;
+      if (modal.query.trim()) {
+        void runCrossAccountSearch(modal);
+      } else {
+        rerenderPreservingScroll();
+      }
+    });
+  });
+  document.querySelector<HTMLSelectElement>("#cs-provider-filter")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "cross-search") return;
+    modal.providerId = (ev.currentTarget as HTMLSelectElement).value;
+    modal.accountUuid = "";
+    if (modal.query.trim()) {
+      void runCrossAccountSearch(modal);
+    } else {
+      rerenderPreservingScroll();
+    }
+  });
+  document.querySelector<HTMLSelectElement>("#cs-account-filter")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "cross-search") return;
+    modal.accountUuid = (ev.currentTarget as HTMLSelectElement).value;
+    if (modal.query.trim()) {
+      void runCrossAccountSearch(modal);
+    } else {
+      rerenderPreservingScroll();
+    }
+  });
+  document.querySelector<HTMLInputElement>("#cs-fts-toggle-checkbox")?.addEventListener("change", async (ev) => {
+    const cur = modal;
+    if (cur.kind !== "cross-search" || cur.ftsBusy) return;
+    const enabled = (ev.currentTarget as HTMLInputElement).checked;
+    cur.ftsBusy = true;
+    cur.error = null;
+    rerenderPreservingScroll();
+    try {
+      const st = await invoke<SearchIndexStatus>("set_search_fts_enabled", {
+        enabled,
+        clearExisting: false,
+      });
+      if (modal === cur) {
+        cur.indexStatus = st;
+        showInlineNotice(enabled ? t("已启用 FTS5 本地索引") : t("已关闭 FTS5 索引"));
+        if (cur.query.trim()) {
+          void runCrossAccountSearch(cur);
+        }
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      cur.ftsBusy = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  });
+  document.querySelector("#cs-fts-rebuild-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "cross-search" || cur.ftsBusy) return;
+    cur.ftsBusy = true;
+    cur.error = null;
+    rerenderPreservingScroll();
+    try {
+      const st = await invoke<SearchIndexStatus>("rebuild_search_index");
+      if (modal === cur) {
+        cur.indexStatus = st;
+        showInlineNotice(t("已重建 FTS5 索引（{0} 条）", st.indexedDocs));
+        if (cur.query.trim()) void runCrossAccountSearch(cur);
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      cur.ftsBusy = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  });
+  document.querySelector("#cs-fts-clear-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "cross-search" || cur.ftsBusy) return;
+    cur.ftsBusy = true;
+    cur.error = null;
+    rerenderPreservingScroll();
+    try {
+      const st = await invoke<SearchIndexStatus>("clear_search_index");
+      if (modal === cur) {
+        cur.indexStatus = st;
+        showInlineNotice(t("已清除 FTS5 本地索引"));
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      cur.ftsBusy = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-cs-hit-kind]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kind = btn.dataset.csHitKind;
+      const pid = btn.dataset.csHitProvider as ProviderId | undefined;
+      const uuid = btn.dataset.csHitUuid;
+      const topicId = btn.dataset.csHitTopic;
+      const msgId = btn.dataset.csHitMsg;
+      if (!kind || !uuid) return;
+      if (kind === "note") {
+        const note = (snapshot?.notes ?? []).find((n) => n.id === uuid);
+        if (note) {
+          await setModal(noteEditorModalFromNote(note, true));
+        } else {
+          await setModal({ kind: "none" });
+          showInlineNotice(t("该笔记已被移除"));
+        }
+        return;
+      }
+      await setModal({ kind: "none" });
+      if (msgId) pendingScrollMessageId = msgId;
+      desktopSearchQuery = "";
+      if (kind === "group") {
+        desktopTab = "chats";
+        clearUnreadForTarget(unreadKeyForGroup(uuid));
+        await callCommand("select_group_chat", { groupId: uuid });
+        return;
+      }
+      if (kind === "direct" && pid) {
+        desktopTab = "chats";
+        clearUnreadForTarget(unreadKeyForAccount(pid, uuid));
+        directTopicsOpen = false;
+        if (topicId) {
+          try {
+            snapshot = await invoke<ManagerSnapshot>("switch_direct_chat_topic", {
+              providerId: pid,
+              uuid,
+              topicId,
+            });
+          } catch {}
+        }
+        await callCommand("switch_account", { providerId: pid, uuid });
+      }
+    });
+  });
+
+  // --- MCP Write Confirmation Overlay Actions ---
+  const handleMcpWriteConfirmDecision = async (confirmationId: string, approved: boolean) => {
+    if (!confirmationId || mcpConfirmBusyId) return;
+    mcpConfirmBusyId = confirmationId;
+    rerenderPreservingScroll();
+    try {
+      const remaining = await invoke<PendingMcpWriteConfirmation[]>(
+        "resolve_mcp_write_confirmation",
+        { confirmationId, approved }
+      );
+      mcpConfirmBusyId = null;
+      setPendingMcpConfirmations(remaining);
+      showInlineNotice(approved ? t("已允许执行本地 MCP 写操作") : t("已拒绝本地 MCP 写操作"));
+    } catch (err) {
+      mcpConfirmBusyId = null;
+      showInlineNotice(String(err));
+      rerenderPreservingScroll();
+    }
+  };
+  document.querySelector<HTMLButtonElement>("#mcp-confirm-allow-btn")?.addEventListener("click", (ev) => {
+    const cid = (ev.currentTarget as HTMLButtonElement).dataset.mcpConfirmId || "";
+    void handleMcpWriteConfirmDecision(cid, true);
+  });
+  document.querySelector<HTMLButtonElement>("#mcp-confirm-deny-btn")?.addEventListener("click", (ev) => {
+    const cid = (ev.currentTarget as HTMLButtonElement).dataset.mcpConfirmId || "";
+    void handleMcpWriteConfirmDecision(cid, false);
+  });
+
   document.querySelector<HTMLInputElement>("#modal-proto-capture-checkbox")?.addEventListener("change", async (ev) => {
     const enabled = (ev.currentTarget as HTMLInputElement).checked;
     await callCommand("set_protocol_capture_enabled", { enabled });
@@ -29495,6 +30161,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (modal.kind !== "brain") return;
     modal.localMcpEnabledDraft = (ev.currentTarget as HTMLInputElement).checked;
   });
+  document.querySelector<HTMLInputElement>("#mcp-local-confirm-write")?.addEventListener("change", (ev) => {
+    if (modal.kind !== "brain") return;
+    modal.localMcpRequireWriteConfirmDraft = (ev.currentTarget as HTMLInputElement).checked;
+  });
   document.querySelector<HTMLInputElement>("#mcp-local-port")?.addEventListener("input", (ev) => {
     if (modal.kind !== "brain") return;
     const val = Number((ev.currentTarget as HTMLInputElement).value);
@@ -29511,11 +30181,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         enabled: cur.localMcpEnabledDraft,
         port: Math.max(1024, Math.min(65535, cur.localMcpPortDraft || 19732)),
         regenerateToken,
+        requireWriteConfirmation: cur.localMcpRequireWriteConfirmDraft,
       });
       if (modal === cur) {
         cur.localMcpStatus = st;
         cur.localMcpEnabledDraft = st.enabled;
         cur.localMcpPortDraft = st.port;
+        cur.localMcpRequireWriteConfirmDraft = st.requireWriteConfirmation ?? true;
         showInlineNotice(regenerateToken ? t("本地 MCP 密钥已重置") : t("本地 MCP 服务配置已保存"));
       }
     } catch (err) {
@@ -29536,19 +30208,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const st = modal.localMcpStatus;
     const endpoint = st?.endpoint || `http://127.0.0.1:${modal.localMcpPortDraft || 19732}/mcp`;
     const token = st?.token || "";
-    const jsonSnippet = JSON.stringify(
-      {
-        mcpServers: {
-          "diehao-desktop": {
-            type: "http",
-            url: endpoint,
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          },
-        },
-      },
-      null,
-      2
-    );
+    const jsonSnippet = buildRainbowMcpClientConfigJson(endpoint, token);
     void copyTextWithFlash(jsonSnippet, ev.currentTarget as HTMLButtonElement);
     showInlineNotice(t("已复制 MCP 配置 JSON"));
   });
@@ -32073,6 +32733,13 @@ async function bootstrap(): Promise<void> {
       "listen:desktop-control-progress"
     ),
     withBootTimeout(
+      listen<PendingMcpWriteConfirmation[]>("mcp-write-confirmations-changed", (event) => {
+        setPendingMcpConfirmations(event.payload ?? []);
+      }),
+      3000,
+      "listen:mcp-write-confirmations-changed"
+    ),
+    withBootTimeout(
       listen<UpdateProgressEvent>("update-progress", (event) => {
     const evt = event.payload;
     updateState.progress = evt;
@@ -32104,6 +32771,14 @@ async function bootstrap(): Promise<void> {
       "listen:update-progress"
     ),
   ]);
+
+  if (snapshot && !isMobilePlatform(snapshot.platform)) {
+    invoke<PendingMcpWriteConfirmation[]>("list_pending_mcp_confirmations")
+      .then((list) => {
+        if (list.length > 0) setPendingMcpConfirmations(list);
+      })
+      .catch(() => {});
+  }
 
   document.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement | null;
@@ -32270,6 +32945,36 @@ async function bootstrap(): Promise<void> {
         } else {
           await setModal({ kind: "command-palette", query: "" });
           document.querySelector<HTMLInputElement>("#cmd-palette-input")?.focus();
+        }
+        return;
+      }
+      if (ev.shiftKey && ev.key.toLowerCase() === "f") {
+        ev.preventDefault();
+        if (modal.kind === "cross-search") {
+          await setModal({ kind: "none" });
+        } else {
+          const opening: Extract<ModalMode, { kind: "cross-search" }> = {
+            kind: "cross-search",
+            query: "",
+            scope: "all",
+            providerId: "",
+            accountUuid: "",
+            loading: false,
+            ftsBusy: false,
+            error: null,
+            response: null,
+            indexStatus: null,
+          };
+          await setModal(opening);
+          document.querySelector<HTMLInputElement>("#cross-search-input")?.focus();
+          invoke<SearchIndexStatus>("get_search_index_status")
+            .then((st) => {
+              if (modal === opening && modal.kind === "cross-search") {
+                modal.indexStatus = st;
+                rerenderPreservingScroll();
+              }
+            })
+            .catch(() => {});
         }
         return;
       }

@@ -4,17 +4,18 @@ use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, DesktopTool
 use crate::session_manager::SessionManager;
 use crate::storage::{
   default_local_mcp_port, AccountRecord, AuthState, ComputerUseApprovalMode, GroupReplyStatus,
-  LocalMcpServerConfig, LocalMcpStatus, McpDiscoveredToolInfo, McpServerConfig, McpTransportKind,
+  LocalMcpServerConfig, LocalMcpStatus, McpAuditLogEntry, McpDiscoveredToolInfo, McpServerConfig,
+  McpTransportKind, PendingMcpWriteConfirmation,
 };
 use base64::Engine as _;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -24,6 +25,8 @@ const MCP_DISCOVER_TIMEOUT: Duration = Duration::from_secs(25);
 const MCP_HTTP_DISCOVER_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(desktop)]
 const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const MCP_WRITE_CONFIRM_TIMEOUT_SECS: u64 = 120;
+const MCP_AUDIT_LOG_MAX: usize = 60;
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredMcpBinding {
@@ -1031,6 +1034,138 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
   list
 }
 
+pub fn rainbow_core_mcp_tools_to_mcp_list() -> Vec<Value> {
+  vec![
+    json!({
+      "name": "list_accounts",
+      "description": "列出 Rainbow 本地已管理的 AI 账号、平台、在线状态、分组、热池状态与脱敏额度摘要（不包含 Cookie、Token 或代理凭证）。",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "provider_id": { "type": "string", "description": "可选，按平台筛选（如 muse、hark、cue、xiaodou、dot、gemini、api、cli、external）。" },
+          "only_online": { "type": "boolean", "description": "可选，为 true 时仅返回未登出账号。" }
+        }
+      }
+    }),
+    json!({
+      "name": "get_quota",
+      "description": "查询指定账号或全部账号的额度详情（已用/剩余百分比、套餐配额明细与视频冷却状态，严格脱敏）。",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account_uuid": { "type": "string", "description": "可选，精确指定账号 UUID。" },
+          "alias": { "type": "string", "description": "可选，按账号别名匹配。" },
+          "provider_id": { "type": "string", "description": "可选，按平台筛选。" },
+          "only_low_or_limited": { "type": "boolean", "description": "可选，为 true 时仅返回低额（>=80% 已用）或已限额/冷却账号。" }
+        }
+      }
+    }),
+    json!({
+      "name": "account_health",
+      "description": "诊断账号健康度：登录态、Cookie 有效期状态、页面错误、热池/活跃状态、限额冷却及可选代理健康测速（不包含敏感凭证）。",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account_uuid": { "type": "string", "description": "可选，精确指定账号 UUID。" },
+          "alias": { "type": "string", "description": "可选，按账号别名匹配。" },
+          "provider_id": { "type": "string", "description": "可选，按平台筛选。" },
+          "only_issues": { "type": "boolean", "description": "可选，为 true 时仅返回存在告警、错误或离线的账号。" },
+          "check_proxy": { "type": "boolean", "description": "可选，为 true 时主动探测匹配平台账号的代理连通性与延迟。" }
+        }
+      }
+    }),
+    json!({
+      "name": "open_account",
+      "description": "【写操作·需确认】在 Rainbow 桌面客户端中切换并打开指定账号会话窗口。",
+      "annotations": { "readOnlyHint": false, "destructiveHint": false },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "account_uuid": { "type": "string", "description": "可选，精确指定账号 UUID。" },
+          "alias": { "type": "string", "description": "可选，按账号别名匹配。" },
+          "provider_id": { "type": "string", "description": "可选，按平台匹配（配合 alias 或自动选该平台最优账号）。" },
+          "focus_window": { "type": "boolean", "description": "可选，是否将 Rainbow 主窗口前置聚焦（默认 true）。" }
+        }
+      }
+    }),
+    json!({
+      "name": "send_message",
+      "description": "【写操作·需确认】向指定 AI 账号（或自动优选账号）发送消息并等待回复；wait_timeout_secs=0 可异步返回 task_id。",
+      "annotations": { "readOnlyHint": false, "destructiveHint": false },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "content": { "type": "string", "description": "要发送的消息正文（与 prompt 二选一必填）。" },
+          "prompt": { "type": "string", "description": "可选别名，同 content。" },
+          "account_uuid": { "type": "string", "description": "可选，精确指定账号 UUID。" },
+          "alias": { "type": "string", "description": "可选，按账号别名匹配。" },
+          "provider_id": { "type": "string", "description": "可选，指定平台（如 muse、hark、cue、xiaodou、dot、gemini、external）。" },
+          "attachment_paths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选，本地附件文件绝对路径列表（最多 6 个，单文件不超过 50MB）。"
+          },
+          "wait_timeout_secs": { "type": "number", "description": "可选，同步等待回复的超时秒数（默认 90，0 表示异步返回 task_id，最大 600）。" }
+        }
+      }
+    }),
+    json!({
+      "name": "broadcast",
+      "description": "【高影响写操作·需确认】向多个在线协议账号一键群发同一条消息，返回每个账号的提交状态与 task_id。",
+      "annotations": { "readOnlyHint": false, "destructiveHint": true },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "content": { "type": "string", "description": "群发消息正文（与 prompt 二选一必填）。" },
+          "prompt": { "type": "string", "description": "可选别名，同 content。" },
+          "targets": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选，目标账号列表（支持 account_uuid、provider_id:uuid 或账号别名）；留空时默认全部符合条件的在线协议账号。"
+          },
+          "provider_id": { "type": "string", "description": "可选，按平台限定群发范围。" },
+          "only_online": { "type": "boolean", "description": "可选，仅群发未登出账号（默认 true）。" },
+          "attachment_paths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选，本地附件文件绝对路径列表（最多 6 个）。"
+          }
+        }
+      }
+    }),
+  ]
+}
+
+pub fn is_rainbow_core_mcp_tool(name: &str) -> bool {
+  matches!(
+    name,
+    "list_accounts"
+      | "get_quota"
+      | "account_health"
+      | "open_account"
+      | "send_message"
+      | "broadcast"
+  )
+}
+
+pub fn is_mcp_write_tool(name: &str) -> bool {
+  matches!(
+    name,
+    "open_account"
+      | "send_message"
+      | "broadcast"
+      | "diehao_ask_account"
+      | "diehao_start_task"
+      | "diehao_send_group"
+      | "diehao_upsert_note"
+      | "diehao_studio_create_workflow"
+      | "diehao_studio_run_workflow"
+  )
+}
+
 fn now_epoch_ms() -> u64 {
   SystemTime::now()
     .duration_since(UNIX_EPOCH)
@@ -1045,13 +1180,201 @@ fn account_capabilities_for_provider(pid: &str) -> Vec<&'static str> {
     "cue" => vec!["text", "attachment"],
     "xiaodou" => vec!["text", "image_gen", "attachment"],
     "dot" => vec!["text", "image_gen", "attachment"],
+    "gemini" => vec!["text", "image_gen", "attachment"],
     "external" => vec!["text", "attachment"],
     _ => vec!["text"],
   }
 }
 
 fn supports_direct_chat_provider(pid: &str) -> bool {
-  matches!(pid, "muse" | "hark" | "cue" | "xiaodou" | "dot" | "external")
+  matches!(
+    pid,
+    "muse" | "hark" | "cue" | "xiaodou" | "dot" | "gemini" | "external"
+  )
+}
+
+fn clip_preview_text(raw: &str, max_chars: usize) -> String {
+  let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+  if flat.chars().count() > max_chars {
+    format!("{}…", flat.chars().take(max_chars).collect::<String>())
+  } else {
+    flat
+  }
+}
+
+fn account_matches_filters(
+  acc: &AccountRecord,
+  account_uuid: Option<&str>,
+  alias: Option<&str>,
+  provider_id: Option<&str>,
+) -> bool {
+  if let Some(uid) = account_uuid.map(str::trim).filter(|s| !s.is_empty()) {
+    if !acc.uuid.eq_ignore_ascii_case(uid) {
+      return false;
+    }
+  }
+  if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if !acc.provider_id.as_str().eq_ignore_ascii_case(pid) {
+      return false;
+    }
+  }
+  if let Some(name) = alias.map(str::trim).filter(|s| !s.is_empty()) {
+    let lower = name.to_lowercase();
+    if !acc.alias.to_lowercase().contains(&lower) {
+      return false;
+    }
+  }
+  true
+}
+
+pub fn build_account_quota_json(acc: &AccountRecord, provider_name: &str, now_ms: u64) -> Value {
+  let auth_state = match acc.auth_state {
+    AuthState::Authenticated => "logged_in",
+    AuthState::LoggedOut => "logged_out",
+    AuthState::Unknown => "unknown",
+  };
+  let video_cooldown_active = acc
+    .video_quota_cooldown_until_ms
+    .is_some_and(|until| until > now_ms);
+  let used_pct = acc.quota_percent;
+  let remaining_pct = used_pct.map(|u| 100u8.saturating_sub(u.min(100)));
+  let quota_status = if video_cooldown_active || used_pct.is_some_and(|u| u >= 100) {
+    "limited"
+  } else if used_pct.is_some_and(|u| u >= 80) {
+    "low"
+  } else if used_pct.is_some() || acc.quota_text.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+    "healthy"
+  } else {
+    "unknown"
+  };
+  let quota_detail = acc
+    .quota_detail
+    .as_ref()
+    .map(|d| serde_json::to_value(d).unwrap_or(Value::Null));
+  json!({
+    "provider_id": acc.provider_id.as_str(),
+    "provider_name": provider_name,
+    "account_uuid": acc.uuid,
+    "alias": acc.alias,
+    "group_name": acc.group_name,
+    "auth_state": auth_state,
+    "quota_status": quota_status,
+    "quota_text": acc.quota_text.clone().unwrap_or_default(),
+    "quota_used_percent": used_pct,
+    "quota_remaining_percent": remaining_pct,
+    "quota_detail": quota_detail,
+    "video_quota_cooldown_until_ms": acc.video_quota_cooldown_until_ms,
+    "video_cooldown_active": video_cooldown_active,
+  })
+}
+
+pub fn build_account_health_json(
+  acc: &AccountRecord,
+  provider_name: &str,
+  now_ms: u64,
+  is_active: bool,
+  is_warm: bool,
+  page_error: Option<&str>,
+  proxy_pool_name: Option<&str>,
+  proxy_health: Option<&crate::session_manager::AccountProxyHealthResult>,
+) -> Value {
+  let auth_state = match acc.auth_state {
+    AuthState::Authenticated => "logged_in",
+    AuthState::LoggedOut => "logged_out",
+    AuthState::Unknown => "unknown",
+  };
+  let video_cooldown_active = acc
+    .video_quota_cooldown_until_ms
+    .is_some_and(|until| until > now_ms);
+  let cookie_status = if acc.cookie_session_only {
+    "session_only"
+  } else if let Some(exp) = acc.cookie_expires_at_ms {
+    if exp <= now_ms {
+      "expired"
+    } else if exp.saturating_sub(now_ms) <= 3 * 24 * 3600 * 1000 {
+      "expiring_soon"
+    } else {
+      "valid"
+    }
+  } else {
+    "unknown"
+  };
+
+  let mut issues: Vec<&'static str> = Vec::new();
+  if acc.auth_state == AuthState::LoggedOut {
+    issues.push("logged_out");
+  }
+  if page_error.is_some() {
+    issues.push("page_error");
+  }
+  if cookie_status == "expired" {
+    issues.push("cookie_expired");
+  } else if cookie_status == "expiring_soon" {
+    issues.push("cookie_expiring_soon");
+  }
+  if video_cooldown_active || acc.quota_percent.is_some_and(|u| u >= 100) {
+    issues.push("quota_limited");
+  } else if acc.quota_percent.is_some_and(|u| u >= 80) {
+    issues.push("quota_low");
+  }
+  if let Some(ph) = proxy_health {
+    if ph.configured && !ph.ok {
+      issues.push("proxy_unhealthy");
+    }
+  }
+
+  let health_status = if acc.auth_state == AuthState::LoggedOut {
+    "offline"
+  } else if page_error.is_some()
+    || cookie_status == "expired"
+    || proxy_health.is_some_and(|ph| ph.configured && !ph.ok)
+  {
+    "error"
+  } else if !issues.is_empty() {
+    "warning"
+  } else {
+    "healthy"
+  };
+
+  let proxy_configured = acc
+    .proxy_url
+    .as_deref()
+    .is_some_and(|s| !s.trim().is_empty())
+    || acc.proxy_pool_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+
+  let proxy_health_val = proxy_health.map(|ph| {
+    json!({
+      "configured": ph.configured,
+      "ok": ph.ok,
+      "status": ph.status,
+      "latency_ms": ph.latency_ms,
+      "message": ph.message,
+      "route_label": ph.route_label,
+    })
+  });
+
+  json!({
+    "provider_id": acc.provider_id.as_str(),
+    "provider_name": provider_name,
+    "account_uuid": acc.uuid,
+    "alias": acc.alias,
+    "group_name": acc.group_name,
+    "health_status": health_status,
+    "issues": issues,
+    "auth_state": auth_state,
+    "auth_updated_at_ms": acc.auth_updated_at_ms,
+    "cookie_status": cookie_status,
+    "cookie_expires_at_ms": acc.cookie_expires_at_ms,
+    "is_active": is_active,
+    "is_warm": is_warm,
+    "lightweight_chat": acc.lightweight_chat,
+    "quota_used_percent": acc.quota_percent,
+    "video_cooldown_active": video_cooldown_active,
+    "page_error": page_error,
+    "proxy_configured": proxy_configured,
+    "proxy_pool_name": proxy_pool_name,
+    "proxy_health": proxy_health_val,
+  })
 }
 
 fn sanitize_account_for_mcp(acc: &AccountRecord, provider_name: &str) -> Value {
@@ -1071,6 +1394,7 @@ fn sanitize_account_for_mcp(acc: &AccountRecord, provider_name: &str) -> Value {
     "provider_name": provider_name,
     "account_uuid": acc.uuid,
     "alias": acc.alias,
+    "group_name": acc.group_name,
     "auth_state": auth_state,
     "quota_summary": quota_summary,
     "quota_percent": acc.quota_percent,
@@ -2077,6 +2401,9 @@ pub fn strip_brain_dispatch_blocks_for_display(text: &str) -> String {
   collapsed.trim().to_string()
 }
 
+type PendingWriteConfirmMap =
+  Arc<StdMutex<HashMap<String, (PendingMcpWriteConfirmation, oneshot::Sender<bool>)>>>;
+
 pub struct LocalMcpServerRuntime {
   config: StdMutex<LocalMcpServerConfig>,
   running: AtomicBool,
@@ -2085,6 +2412,8 @@ pub struct LocalMcpServerRuntime {
   server_handle: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
   lifecycle_lock: tokio::sync::Mutex<()>,
   mcp_tasks: LocalMcpTaskMap,
+  pending_confirmations: PendingWriteConfirmMap,
+  audit_log: Arc<StdMutex<VecDeque<McpAuditLogEntry>>>,
 }
 
 impl LocalMcpServerRuntime {
@@ -2103,6 +2432,8 @@ impl LocalMcpServerRuntime {
       server_handle: tokio::sync::Mutex::new(None),
       lifecycle_lock: tokio::sync::Mutex::new(()),
       mcp_tasks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+      pending_confirmations: Arc::new(StdMutex::new(HashMap::new())),
+      audit_log: Arc::new(StdMutex::new(VecDeque::with_capacity(MCP_AUDIT_LOG_MAX))),
     })
   }
 
@@ -2110,6 +2441,11 @@ impl LocalMcpServerRuntime {
     let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
     let port = if cfg.port >= 1024 { cfg.port } else { default_local_mcp_port() };
     let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
+    let pending_confirmations = self
+      .pending_confirmations
+      .lock()
+      .map(|g| g.len())
+      .unwrap_or(0);
     LocalMcpStatus {
       supported: true,
       enabled: cfg.enabled,
@@ -2117,7 +2453,149 @@ impl LocalMcpServerRuntime {
       port,
       token: cfg.token,
       endpoint: format!("http://127.0.0.1:{port}/mcp"),
+      require_write_confirmation: cfg.require_write_confirmation,
+      pending_confirmations,
       last_error,
+    }
+  }
+
+  pub fn require_write_confirmation(&self) -> bool {
+    self
+      .config
+      .lock()
+      .map(|g| g.require_write_confirmation)
+      .unwrap_or(true)
+  }
+
+  pub fn list_pending_confirmations(&self) -> Vec<PendingMcpWriteConfirmation> {
+    let mut list: Vec<PendingMcpWriteConfirmation> = self
+      .pending_confirmations
+      .lock()
+      .map(|g| g.values().map(|(item, _)| item.clone()).collect())
+      .unwrap_or_default();
+    list.sort_by_key(|item| item.created_at_ms);
+    list
+  }
+
+  pub fn list_audit_log(&self) -> Vec<McpAuditLogEntry> {
+    self
+      .audit_log
+      .lock()
+      .map(|g| g.iter().cloned().collect())
+      .unwrap_or_default()
+  }
+
+  pub fn record_audit(&self, tool_name: &str, is_write: bool, outcome: &str, summary: String) {
+    let entry = McpAuditLogEntry {
+      id: format!("mcp_log_{}", uuid::Uuid::new_v4().simple()),
+      timestamp_ms: now_epoch_ms(),
+      tool_name: tool_name.to_string(),
+      is_write,
+      outcome: outcome.to_string(),
+      summary,
+    };
+    if let Ok(mut guard) = self.audit_log.lock() {
+      guard.push_front(entry);
+      while guard.len() > MCP_AUDIT_LOG_MAX {
+        guard.pop_back();
+      }
+    }
+  }
+
+  fn emit_pending_confirmations(&self, app: &AppHandle) {
+    let list = self.list_pending_confirmations();
+    let _ = app.emit("mcp-write-confirmations-changed", &list);
+  }
+
+  pub fn resolve_write_confirmation(
+    &self,
+    app: &AppHandle,
+    confirmation_id: &str,
+    approved: bool,
+  ) -> Result<Vec<PendingMcpWriteConfirmation>, String> {
+    let cid = confirmation_id.trim();
+    if cid.is_empty() {
+      return Err("确认请求 ID 不能为空".to_string());
+    }
+    let removed = self
+      .pending_confirmations
+      .lock()
+      .map_err(|_| "确认队列状态异常".to_string())?
+      .remove(cid);
+    let Some((_, tx)) = removed else {
+      let remaining = self.list_pending_confirmations();
+      self.emit_pending_confirmations(app);
+      return Ok(remaining);
+    };
+    let _ = tx.send(approved);
+    let remaining = self.list_pending_confirmations();
+    let _ = app.emit("mcp-write-confirmations-changed", &remaining);
+    Ok(remaining)
+  }
+
+  pub async fn request_write_confirmation(
+    &self,
+    app: &AppHandle,
+    tool_name: &str,
+    risk_level: &str,
+    title: String,
+    summary: String,
+    targets: Vec<String>,
+    content_preview: Option<String>,
+  ) -> Result<(), String> {
+    if !self.require_write_confirmation() {
+      self.record_audit(tool_name, true, "auto", summary);
+      return Ok(());
+    }
+    let confirmation_id = format!("mcp_cfm_{}", uuid::Uuid::new_v4().simple());
+    let created_at_ms = now_epoch_ms();
+    let expires_at_ms = created_at_ms.saturating_add(MCP_WRITE_CONFIRM_TIMEOUT_SECS * 1000);
+    let item = PendingMcpWriteConfirmation {
+      confirmation_id: confirmation_id.clone(),
+      tool_name: tool_name.to_string(),
+      risk_level: risk_level.to_string(),
+      title,
+      summary: summary.clone(),
+      targets,
+      content_preview,
+      created_at_ms,
+      expires_at_ms,
+    };
+    let (tx, rx) = oneshot::channel::<bool>();
+    if let Ok(mut guard) = self.pending_confirmations.lock() {
+      guard.insert(confirmation_id.clone(), (item, tx));
+    }
+    self.emit_pending_confirmations(app);
+
+    let wait_res = tokio::time::timeout(
+      Duration::from_secs(MCP_WRITE_CONFIRM_TIMEOUT_SECS),
+      rx,
+    )
+    .await;
+
+    match wait_res {
+      Ok(Ok(true)) => {
+        self.record_audit(tool_name, true, "allowed", summary);
+        Ok(())
+      }
+      Ok(Ok(false)) => {
+        self.record_audit(tool_name, true, "denied", summary);
+        Err("用户已拒绝本次本地 MCP 写操作确认".to_string())
+      }
+      Ok(Err(_)) => {
+        self.record_audit(tool_name, true, "denied", format!("{summary}（确认通道关闭）"));
+        Err("本地 MCP 写操作确认已取消".to_string())
+      }
+      Err(_) => {
+        if let Ok(mut guard) = self.pending_confirmations.lock() {
+          guard.remove(&confirmation_id);
+        }
+        self.emit_pending_confirmations(app);
+        self.record_audit(tool_name, true, "timeout", summary);
+        Err(format!(
+          "等待 Rainbow 客户端人工确认超时（{MCP_WRITE_CONFIRM_TIMEOUT_SECS} 秒），写操作已自动取消"
+        ))
+      }
     }
   }
 
@@ -2125,6 +2603,11 @@ impl LocalMcpServerRuntime {
     if let Ok(mut stop_guard) = self.server_stop.lock() {
       if let Some(tx) = stop_guard.take() {
         let _ = tx.send(());
+      }
+    }
+    if let Ok(mut pending) = self.pending_confirmations.lock() {
+      for (_, (_, tx)) in pending.drain() {
+        let _ = tx.send(false);
       }
     }
     self.running.store(false, Ordering::SeqCst);
@@ -2184,10 +2667,11 @@ impl LocalMcpServerRuntime {
               Ok((stream, _)) => {
                 let app_conn = app.clone();
                 let mgr_conn = Arc::clone(&mgr);
+                let rt_conn = Arc::clone(&rt);
                 let tok = expected_token.clone();
                 let tasks_conn = Arc::clone(&tasks_ref);
                 tauri::async_runtime::spawn(async move {
-                  let _ = handle_local_mcp_http(stream, app_conn, mgr_conn, &tok, tasks_conn).await;
+                  let _ = handle_local_mcp_http(stream, app_conn, mgr_conn, rt_conn, &tok, tasks_conn).await;
                 });
               }
               Err(err) => {
@@ -2326,10 +2810,677 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
   Ok((req_line, headers, body))
 }
 
+async fn execute_rainbow_core_mcp_tool(
+  app: &AppHandle,
+  mgr: &Arc<SessionManager>,
+  runtime: &Arc<LocalMcpServerRuntime>,
+  tasks: &LocalMcpTaskMap,
+  tool_name: &str,
+  args: &Value,
+) -> Result<Value, String> {
+  match tool_name {
+    "list_accounts" => {
+      let snap = mgr.get_snapshot().await;
+      let provider_filter = args
+        .get("provider_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+      let only_online = args
+        .get("only_online")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+      let warm_set: HashSet<(&str, &str)> = snap
+        .warm_accounts
+        .iter()
+        .map(|k| (k.provider_id.as_str(), k.uuid.as_str()))
+        .collect();
+      let active_pair = snap
+        .active_account
+        .as_ref()
+        .map(|k| (k.provider_id.as_str(), k.uuid.as_str()));
+      let mut items: Vec<Value> = snap
+        .accounts
+        .iter()
+        .filter(|a| {
+          provider_filter
+            .map(|p| a.provider_id.as_str().eq_ignore_ascii_case(p))
+            .unwrap_or(true)
+        })
+        .filter(|a| !only_online || a.auth_state != AuthState::LoggedOut)
+        .map(|a| {
+          let pname = snap
+            .providers
+            .iter()
+            .find(|p| p.id == a.provider_id)
+            .map(|p| p.name.as_str())
+            .unwrap_or_else(|| a.provider_id.as_str());
+          let mut v = sanitize_account_for_mcp(a, pname);
+          if let Some(obj) = v.as_object_mut() {
+            let pair = (a.provider_id.as_str(), a.uuid.as_str());
+            obj.insert("is_active".to_string(), json!(active_pair == Some(pair)));
+            obj.insert("is_warm".to_string(), json!(warm_set.contains(&pair)));
+          }
+          v
+        })
+        .collect();
+      let include_ext = provider_filter
+        .map(|p| {
+          p.eq_ignore_ascii_case("api")
+            || p.eq_ignore_ascii_case("cli")
+            || p.eq_ignore_ascii_case("external")
+        })
+        .unwrap_or(true);
+      if include_ext {
+        for ext in &snap.external_agents {
+          let ext_key = ext.account_key();
+          if crate::storage::is_local_brain_channel_key(&ext_key) {
+            continue;
+          }
+          let pid = ext_key.provider_id.as_str();
+          if let Some(pf) = provider_filter {
+            if !pf.eq_ignore_ascii_case("external") && !pid.eq_ignore_ascii_case(pf) {
+              continue;
+            }
+          }
+          let pname = if ext.kind == crate::storage::ExternalAgentKind::OpenaiApi {
+            "API"
+          } else {
+            "CLI"
+          };
+          items.push(json!({
+            "provider_id": pid,
+            "provider_name": pname,
+            "account_uuid": ext.id,
+            "alias": ext.name,
+            "group_name": Value::Null,
+            "auth_state": "logged_in",
+            "quota_summary": "",
+            "quota_percent": Value::Null,
+            "quota_detail": Value::Null,
+            "supports_direct_chat": true,
+            "capabilities": vec!["text", "attachment"],
+            "is_active": false,
+            "is_warm": false,
+          }));
+        }
+      }
+      runtime.record_audit("list_accounts", false, "allowed", format!("返回 {} 个账号", items.len()));
+      Ok(json!({ "count": items.len(), "accounts": items }))
+    }
+    "get_quota" => {
+      let snap = mgr.get_snapshot().await;
+      let uid_arg = args.get("account_uuid").and_then(|v| v.as_str());
+      let alias_arg = args.get("alias").and_then(|v| v.as_str());
+      let pid_arg = args.get("provider_id").and_then(|v| v.as_str());
+      let only_low = args
+        .get("only_low_or_limited")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+      let now_ms = now_epoch_ms();
+      let mut healthy = 0usize;
+      let mut low = 0usize;
+      let mut limited = 0usize;
+      let mut unknown = 0usize;
+      let mut quotas: Vec<Value> = Vec::new();
+      for acc in &snap.accounts {
+        if !account_matches_filters(acc, uid_arg, alias_arg, pid_arg) {
+          continue;
+        }
+        let pname = snap
+          .providers
+          .iter()
+          .find(|p| p.id == acc.provider_id)
+          .map(|p| p.name.as_str())
+          .unwrap_or_else(|| acc.provider_id.as_str());
+        let item = build_account_quota_json(acc, pname, now_ms);
+        let status_str = item
+          .get("quota_status")
+          .and_then(|v| v.as_str())
+          .unwrap_or("unknown");
+        if only_low && status_str != "low" && status_str != "limited" {
+          continue;
+        }
+        match status_str {
+          "healthy" => healthy += 1,
+          "low" => low += 1,
+          "limited" => limited += 1,
+          _ => unknown += 1,
+        }
+        quotas.push(item);
+      }
+      runtime.record_audit("get_quota", false, "allowed", format!("查询 {} 个账号额度", quotas.len()));
+      Ok(json!({
+        "checked_at_ms": now_ms,
+        "count": quotas.len(),
+        "summary": {
+          "total": quotas.len(),
+          "healthy": healthy,
+          "low": low,
+          "limited": limited,
+          "unknown": unknown,
+        },
+        "quotas": quotas,
+      }))
+    }
+    "account_health" => {
+      let snap = mgr.get_snapshot().await;
+      let uid_arg = args.get("account_uuid").and_then(|v| v.as_str());
+      let alias_arg = args.get("alias").and_then(|v| v.as_str());
+      let pid_arg = args.get("provider_id").and_then(|v| v.as_str());
+      let only_issues = args
+        .get("only_issues")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+      let check_proxy = args
+        .get("check_proxy")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+      let matched: Vec<&AccountRecord> = snap
+        .accounts
+        .iter()
+        .filter(|acc| account_matches_filters(acc, uid_arg, alias_arg, pid_arg))
+        .collect();
+
+      let mut proxy_health_map: HashMap<(String, String), crate::session_manager::AccountProxyHealthResult> =
+        HashMap::new();
+      if check_proxy {
+        let mut distinct_providers: Vec<String> = Vec::new();
+        for acc in &matched {
+          let pid = acc.provider_id.as_str().to_string();
+          if !distinct_providers.contains(&pid) {
+            distinct_providers.push(pid);
+          }
+        }
+        for pid in distinct_providers {
+          if let Ok(results) = mgr.check_accounts_proxy_health(app, &pid).await {
+            for r in results {
+              proxy_health_map.insert((r.provider_id.as_str().to_string(), r.uuid.clone()), r);
+            }
+          }
+        }
+      }
+
+      let now_ms = now_epoch_ms();
+      let warm_set: HashSet<(&str, &str)> = snap
+        .warm_accounts
+        .iter()
+        .map(|k| (k.provider_id.as_str(), k.uuid.as_str()))
+        .collect();
+      let active_pair = snap
+        .active_account
+        .as_ref()
+        .map(|k| (k.provider_id.as_str(), k.uuid.as_str()));
+      let error_map: HashMap<(&str, &str), &str> = snap
+        .account_errors
+        .iter()
+        .map(|e| ((e.provider_id.as_str(), e.uuid.as_str()), e.message.as_str()))
+        .collect();
+      let pool_name_map: HashMap<&str, &str> = snap
+        .proxy_pools
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
+
+      let mut healthy = 0usize;
+      let mut warning = 0usize;
+      let mut error_cnt = 0usize;
+      let mut offline = 0usize;
+      let mut rows: Vec<Value> = Vec::new();
+      for acc in matched {
+        let pname = snap
+          .providers
+          .iter()
+          .find(|p| p.id == acc.provider_id)
+          .map(|p| p.name.as_str())
+          .unwrap_or_else(|| acc.provider_id.as_str());
+        let pair = (acc.provider_id.as_str(), acc.uuid.as_str());
+        let page_err = error_map.get(&pair).copied();
+        let pool_name = acc
+          .proxy_pool_id
+          .as_deref()
+          .and_then(|pid| pool_name_map.get(pid).copied());
+        let proxy_health = proxy_health_map.get(&(acc.provider_id.as_str().to_string(), acc.uuid.clone()));
+        let row = build_account_health_json(
+          acc,
+          pname,
+          now_ms,
+          active_pair == Some(pair),
+          warm_set.contains(&pair),
+          page_err,
+          pool_name,
+          proxy_health,
+        );
+        let st = row
+          .get("health_status")
+          .and_then(|v| v.as_str())
+          .unwrap_or("healthy");
+        if only_issues && st == "healthy" {
+          continue;
+        }
+        match st {
+          "healthy" => healthy += 1,
+          "warning" => warning += 1,
+          "error" => error_cnt += 1,
+          _ => offline += 1,
+        }
+        rows.push(row);
+      }
+      runtime.record_audit("account_health", false, "allowed", format!("健康检查 {} 个账号", rows.len()));
+      Ok(json!({
+        "checked_at_ms": now_ms,
+        "count": rows.len(),
+        "summary": {
+          "total": rows.len(),
+          "healthy": healthy,
+          "warning": warning,
+          "error": error_cnt,
+          "offline": offline,
+        },
+        "accounts": rows,
+      }))
+    }
+    "open_account" => {
+      let snap = mgr.get_snapshot().await;
+      let uid_arg = args.get("account_uuid").and_then(|v| v.as_str());
+      let alias_arg = args.get("alias").and_then(|v| v.as_str());
+      let pid_arg = args.get("provider_id").and_then(|v| v.as_str());
+      let focus_window = args
+        .get("focus_window")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+      let acc = resolve_target_account(&snap.accounts, uid_arg, alias_arg, pid_arg)?;
+      let pid = acc.provider_id.as_str().to_string();
+      let uuid = acc.uuid.clone();
+      let alias = acc.alias.clone();
+      let pname = snap
+        .providers
+        .iter()
+        .find(|p| p.id == acc.provider_id)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| pid.clone());
+
+      runtime
+        .request_write_confirmation(
+          app,
+          "open_account",
+          "write",
+          format!("打开账号「{alias}」"),
+          format!("外部 MCP 请求切换并打开 {pname} 账号「{alias}」"),
+          vec![format!("{pname} · {alias}")],
+          None,
+        )
+        .await?;
+
+      let _ = mgr.switch_account(app, &pid, &uuid).await?;
+      if focus_window {
+        if let Some(win) = app.get_window("main") {
+          let _ = win.unminimize();
+          let _ = win.show();
+          let _ = win.set_focus();
+        }
+      }
+      Ok(json!({
+        "ok": true,
+        "opened": {
+          "provider_id": pid,
+          "provider_name": pname,
+          "account_uuid": uuid,
+          "alias": alias,
+          "focused": focus_window,
+        }
+      }))
+    }
+    "send_message" => {
+      let content = args
+        .get("content")
+        .or_else(|| args.get("prompt"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少必填参数 content（或 prompt）".to_string())?;
+      let snap_before = mgr.get_snapshot().await;
+      let uid_arg = args.get("account_uuid").and_then(|v| v.as_str());
+      let alias_arg = args.get("alias").and_then(|v| v.as_str());
+      let pid_arg = args.get("provider_id").and_then(|v| v.as_str());
+      if uid_arg
+        .map(str::trim)
+        .is_some_and(|u| u == crate::storage::local_brain_channel_uuid())
+      {
+        return Err("不能递归调用内置大脑自身".to_string());
+      }
+      let (pid, target_uuid, target_alias, pname) = if let Some(ext) =
+        resolve_external_target_account(&snap_before.external_agents, uid_arg, alias_arg, pid_arg)
+      {
+        let ek = ext.account_key();
+        let pn = if ext.kind == crate::storage::ExternalAgentKind::OpenaiApi {
+          "API".to_string()
+        } else {
+          "CLI".to_string()
+        };
+        (ek.provider_id.as_str().to_string(), ext.id.clone(), ext.name.clone(), pn)
+      } else {
+        let acc = resolve_target_account(&snap_before.accounts, uid_arg, alias_arg, pid_arg)?;
+        let ak = crate::storage::AccountKey {
+          provider_id: acc.provider_id.clone(),
+          uuid: acc.uuid.clone(),
+        };
+        if crate::storage::is_local_brain_channel_key(&ak) {
+          return Err("不能递归调用内置大脑自身".to_string());
+        }
+        let pn = snap_before
+          .providers
+          .iter()
+          .find(|p| p.id == acc.provider_id)
+          .map(|p| p.name.clone())
+          .unwrap_or_else(|| acc.provider_id.as_str().to_string());
+        (acc.provider_id.as_str().to_string(), acc.uuid.clone(), acc.alias.clone(), pn)
+      };
+      let attachments = load_local_attachments_for_mcp(args)?;
+      let att_count = attachments.as_ref().map(|v| v.len()).unwrap_or(0);
+      let preview = if att_count > 0 {
+        format!("{}（含 {} 个本地附件）", clip_preview_text(content, 160), att_count)
+      } else {
+        clip_preview_text(content, 180)
+      };
+
+      runtime
+        .request_write_confirmation(
+          app,
+          "send_message",
+          "write",
+          format!("向「{target_alias}」发送消息"),
+          format!("外部 MCP 请求向 {pname} 账号「{target_alias}」发送消息"),
+          vec![format!("{pname} · {target_alias}")],
+          Some(preview),
+        )
+        .await?;
+
+      let prev_ids: HashSet<String> = snap_before
+        .cue_direct_chats
+        .iter()
+        .find(|c| {
+          c.provider_id
+            .as_ref()
+            .map(|p| p.as_str())
+            .unwrap_or("cue")
+            == pid
+            && c.account_uuid == target_uuid
+        })
+        .map(|c| c.messages.iter().map(|m| m.id.clone()).collect())
+        .unwrap_or_default();
+
+      let snap_after =
+        Box::pin(mgr.send_direct_message(app, &pid, &target_uuid, content, attachments)).await?;
+      let assistant_msg_id = snap_after
+        .cue_direct_chats
+        .iter()
+        .find(|c| {
+          c.provider_id
+            .as_ref()
+            .map(|p| p.as_str())
+            .unwrap_or("cue")
+            == pid
+            && c.account_uuid == target_uuid
+        })
+        .and_then(|c| {
+          c.messages
+            .iter()
+            .rev()
+            .find(|m| m.role != "user" && !prev_ids.contains(&m.id))
+            .or_else(|| c.messages.iter().rev().find(|m| m.role != "user"))
+            .map(|m| m.id.clone())
+        })
+        .ok_or_else(|| "消息已提交但未找到回复消息记录".to_string())?;
+
+      let task_id = format!("mcp_{}", uuid::Uuid::new_v4().simple());
+      let rec = LocalMcpTaskRecord {
+        task_id: task_id.clone(),
+        kind: "direct".to_string(),
+        provider_id: pid,
+        account_uuid: target_uuid,
+        account_alias: target_alias,
+        group_id: String::new(),
+        user_msg_id: String::new(),
+        assistant_msg_id,
+        created_at_ms: now_epoch_ms(),
+      };
+      store_mcp_task(tasks, rec.clone()).await;
+
+      let wait_secs = args
+        .get("wait_timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(90)
+        .min(600);
+      if wait_secs == 0 {
+        return Ok(json!({
+          "task_id": task_id,
+          "status": "submitted",
+          "account": {
+            "provider_id": rec.provider_id,
+            "account_uuid": rec.account_uuid,
+            "alias": rec.account_alias,
+          }
+        }));
+      }
+      let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+      loop {
+        let cur = snapshot_task_result(app, mgr, &rec).await;
+        if cur.get("done").and_then(|v| v.as_bool()).unwrap_or(false)
+          || tokio::time::Instant::now() >= deadline
+        {
+          return Ok(cur);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+      }
+    }
+    "broadcast" => {
+      let content = args
+        .get("content")
+        .or_else(|| args.get("prompt"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少必填参数 content（或 prompt）".to_string())?;
+      let provider_filter = args
+        .get("provider_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+      let only_online = args
+        .get("only_online")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+      let target_filters: Vec<String> = args
+        .get("targets")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+          arr
+            .iter()
+            .filter_map(|x| x.as_str().map(str::trim))
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect()
+        })
+        .unwrap_or_default();
+
+      let snap = mgr.get_snapshot().await;
+      let mut resolved: Vec<(String, String, String, String)> = Vec::new();
+      let mut seen: HashSet<(String, String)> = HashSet::new();
+
+      for acc in &snap.accounts {
+        let pid = acc.provider_id.as_str();
+        if !supports_direct_chat_provider(pid) {
+          continue;
+        }
+        let ak = crate::storage::AccountKey {
+          provider_id: acc.provider_id.clone(),
+          uuid: acc.uuid.clone(),
+        };
+        if crate::storage::is_local_brain_channel_key(&ak) {
+          continue;
+        }
+        if only_online && acc.auth_state == AuthState::LoggedOut {
+          continue;
+        }
+        if let Some(pf) = provider_filter {
+          if !pid.eq_ignore_ascii_case(pf) {
+            continue;
+          }
+        }
+        if !target_filters.is_empty() {
+          let full_key = format!("{pid}:{}", acc.uuid);
+          let matched = target_filters.iter().any(|tf| {
+            tf.eq_ignore_ascii_case(&acc.uuid)
+              || tf.eq_ignore_ascii_case(&full_key)
+              || tf.eq_ignore_ascii_case(&acc.alias)
+          });
+          if !matched {
+            continue;
+          }
+        }
+        let key_pair = (pid.to_string(), acc.uuid.clone());
+        if seen.insert(key_pair) {
+          let pname = snap
+            .providers
+            .iter()
+            .find(|p| p.id == acc.provider_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| pid.to_string());
+          resolved.push((pid.to_string(), acc.uuid.clone(), acc.alias.clone(), pname));
+        }
+      }
+
+      if resolved.is_empty() {
+        return Err("未匹配到可群发的在线协议账号".to_string());
+      }
+
+      let attachments = load_local_attachments_for_mcp(args)?;
+      let target_labels: Vec<String> = resolved
+        .iter()
+        .map(|(_, _, alias, pname)| format!("{pname} · {alias}"))
+        .collect();
+      let att_count = attachments.as_ref().map(|v| v.len()).unwrap_or(0);
+      let preview = if att_count > 0 {
+        format!("{}（含 {} 个本地附件）", clip_preview_text(content, 160), att_count)
+      } else {
+        clip_preview_text(content, 180)
+      };
+
+      runtime
+        .request_write_confirmation(
+          app,
+          "broadcast",
+          "high_write",
+          format!("一键群发至 {} 个账号", resolved.len()),
+          format!("外部 MCP 请求向 {} 个账号群发消息", resolved.len()),
+          target_labels,
+          Some(preview),
+        )
+        .await?;
+
+      let mut succeeded = 0usize;
+      let mut failed = 0usize;
+      let mut results: Vec<Value> = Vec::with_capacity(resolved.len());
+      for (pid, uuid, alias, pname) in resolved {
+        let prev_snap = mgr.get_snapshot().await;
+        let prev_ids: HashSet<String> = prev_snap
+          .cue_direct_chats
+          .iter()
+          .find(|c| {
+            c.provider_id
+              .as_ref()
+              .map(|p| p.as_str())
+              .unwrap_or("cue")
+              == pid
+              && c.account_uuid == uuid
+          })
+          .map(|c| c.messages.iter().map(|m| m.id.clone()).collect())
+          .unwrap_or_default();
+
+        match Box::pin(mgr.send_direct_message(app, &pid, &uuid, content, attachments.clone())).await
+        {
+          Ok(snap_after) => {
+            succeeded += 1;
+            let assistant_msg_id = snap_after
+              .cue_direct_chats
+              .iter()
+              .find(|c| {
+                c.provider_id
+                  .as_ref()
+                  .map(|p| p.as_str())
+                  .unwrap_or("cue")
+                  == pid
+                  && c.account_uuid == uuid
+              })
+              .and_then(|c| {
+                c.messages
+                  .iter()
+                  .rev()
+                  .find(|m| m.role != "user" && !prev_ids.contains(&m.id))
+                  .or_else(|| c.messages.iter().rev().find(|m| m.role != "user"))
+                  .map(|m| m.id.clone())
+              })
+              .unwrap_or_default();
+            let task_id = format!("mcp_{}", uuid::Uuid::new_v4().simple());
+            if !assistant_msg_id.is_empty() {
+              store_mcp_task(
+                tasks,
+                LocalMcpTaskRecord {
+                  task_id: task_id.clone(),
+                  kind: "direct".to_string(),
+                  provider_id: pid.clone(),
+                  account_uuid: uuid.clone(),
+                  account_alias: alias.clone(),
+                  group_id: String::new(),
+                  user_msg_id: String::new(),
+                  assistant_msg_id,
+                  created_at_ms: now_epoch_ms(),
+                },
+              )
+              .await;
+            }
+            results.push(json!({
+              "provider_id": pid,
+              "provider_name": pname,
+              "account_uuid": uuid,
+              "alias": alias,
+              "ok": true,
+              "task_id": task_id,
+              "error": Value::Null,
+            }));
+          }
+          Err(err) => {
+            failed += 1;
+            results.push(json!({
+              "provider_id": pid,
+              "provider_name": pname,
+              "account_uuid": uuid,
+              "alias": alias,
+              "ok": false,
+              "task_id": Value::Null,
+              "error": err,
+            }));
+          }
+        }
+      }
+      Ok(json!({
+        "total": succeeded + failed,
+        "succeeded": succeeded,
+        "failed": failed,
+        "results": results,
+      }))
+    }
+    other => Err(format!("未知的 Rainbow MCP 工具: {other}")),
+  }
+}
+
 async fn handle_local_mcp_http(
   mut stream: TcpStream,
   app: tauri::AppHandle,
   mgr: Arc<SessionManager>,
+  runtime: Arc<LocalMcpServerRuntime>,
   expected_token: &str,
   tasks: LocalMcpTaskMap,
 ) -> Result<(), String> {
@@ -2348,7 +3499,7 @@ async fn handle_local_mcp_http(
     let _ = write_http_response(
       &mut stream,
       "200 OK",
-      &json!({ "ok": true, "server": "diehao-desktop", "protocol": "mcp-jsonrpc-2.0" }).to_string(),
+      &json!({ "ok": true, "server": "rainbow-desktop", "protocol": "mcp-jsonrpc-2.0" }).to_string(),
     )
     .await;
     return Ok(());
@@ -2382,11 +3533,12 @@ async fn handle_local_mcp_http(
       "result": {
         "protocolVersion": "2024-11-05",
         "capabilities": { "tools": {} },
-        "serverInfo": { "name": "diehao-desktop", "version": env!("CARGO_PKG_VERSION") }
+        "serverInfo": { "name": "rainbow-desktop", "version": env!("CARGO_PKG_VERSION") }
       }
     }),
     "tools/list" => {
-      let mut all_tools = diehao_tools_to_mcp_list();
+      let mut all_tools = rainbow_core_mcp_tools_to_mcp_list();
+      all_tools.extend(diehao_tools_to_mcp_list());
       all_tools.extend(desktop_tools_to_mcp_list());
       json!({
         "jsonrpc": "2.0",
@@ -2397,8 +3549,8 @@ async fn handle_local_mcp_http(
     "tools/call" => {
       let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
       let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-      if tool_name.starts_with("diehao_") {
-        match execute_diehao_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
+      if is_rainbow_core_mcp_tool(tool_name) {
+        match execute_rainbow_core_mcp_tool(&app, &mgr, &runtime, &tasks, tool_name, &tool_args).await {
           Ok(val) => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -2415,6 +3567,58 @@ async fn handle_local_mcp_http(
               "isError": true
             }
           }),
+        }
+      } else if tool_name.starts_with("diehao_") {
+        let confirm_gate = if is_mcp_write_tool(tool_name) {
+          let preview = tool_args
+            .get("prompt")
+            .or_else(|| tool_args.get("content"))
+            .or_else(|| tool_args.get("title"))
+            .and_then(|v| v.as_str())
+            .map(|s| clip_preview_text(s, 160));
+          let summary = summarize_brain_orchestration_tool(tool_name, &tool_args);
+          runtime
+            .request_write_confirmation(
+              &app,
+              tool_name,
+              "write",
+              format!("执行本地 MCP 写工具：{tool_name}"),
+              summary,
+              vec![tool_name.to_string()],
+              preview,
+            )
+            .await
+        } else {
+          runtime.record_audit(tool_name, false, "allowed", format!("只读调用 {tool_name}"));
+          Ok(())
+        };
+        match confirm_gate {
+          Err(err) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+              "content": [{ "type": "text", "text": err }],
+              "isError": true
+            }
+          }),
+          Ok(()) => match execute_diehao_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
+            Ok(val) => json!({
+              "jsonrpc": "2.0",
+              "id": id,
+              "result": {
+                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string()) }],
+                "isError": false
+              }
+            }),
+            Err(err) => json!({
+              "jsonrpc": "2.0",
+              "id": id,
+              "result": {
+                "content": [{ "type": "text", "text": err }],
+                "isError": true
+              }
+            }),
+          },
         }
       } else {
         let cu_settings = mgr.get_computer_use_settings().await;
@@ -2713,5 +3917,88 @@ done
     assert!(!stripped.contains("diehao_list_accounts"));
     assert!(stripped.contains("我先查一下账号再派发任务："));
     assert!(stripped.contains("稍等片刻。"));
+  }
+
+  #[test]
+  fn rainbow_core_mcp_tools_cover_six_tools_and_write_classification() {
+    let tools = rainbow_core_mcp_tools_to_mcp_list();
+    assert_eq!(tools.len(), 6);
+    for expected in [
+      "list_accounts",
+      "get_quota",
+      "account_health",
+      "open_account",
+      "send_message",
+      "broadcast",
+    ] {
+      assert!(tools.iter().any(|t| t["name"] == expected), "missing {expected}");
+      assert!(is_rainbow_core_mcp_tool(expected));
+    }
+    assert!(!is_mcp_write_tool("list_accounts"));
+    assert!(!is_mcp_write_tool("get_quota"));
+    assert!(!is_mcp_write_tool("account_health"));
+    assert!(is_mcp_write_tool("open_account"));
+    assert!(is_mcp_write_tool("send_message"));
+    assert!(is_mcp_write_tool("broadcast"));
+
+    let cfg = LocalMcpServerConfig::default();
+    assert!(!cfg.enabled, "local MCP must default to disabled");
+    assert!(cfg.require_write_confirmation, "write confirmation must default to enabled");
+  }
+
+  #[test]
+  fn quota_and_health_json_strip_sensitive_credentials() {
+    let acc = AccountRecord {
+      provider_id: crate::providers::ProviderId::muse(),
+      uuid: "u-health-1".to_string(),
+      alias: "Muse主号".to_string(),
+      account_email: Some("hidden@example.com".to_string()),
+      group_name: Some("主力组".to_string()),
+      created_at_ms: 0,
+      auto_alias: false,
+      proxy_url: Some("http://admin:supersecret@127.0.0.1:7890".to_string()),
+      proxy_via_relay: false,
+      proxy_relay_url: None,
+      proxy_skip_system_proxy: false,
+      proxy_pool_id: Some("pool-1".to_string()),
+      proxy_pool_node_id: None,
+      proxy_session_nonce: Some("nonce-secret-999".to_string()),
+      timezone: None,
+      avatar_url: None,
+      quota_text: Some("余 15%".to_string()),
+      quota_percent: Some(85),
+      quota_detail: None,
+      auth_state: AuthState::Authenticated,
+      auth_updated_at_ms: 1_700_000_000_000,
+      cookie_expires_at_ms: Some(1_700_000_010_000),
+      cookie_session_only: false,
+      lightweight_chat: false,
+      cue_agents: vec![],
+      active_cue_agent_uid: None,
+      video_quota_cooldown_until_ms: None,
+    };
+    let q = build_account_quota_json(&acc, "Muse", 1_700_000_000_000);
+    assert_eq!(q["quota_status"], "low");
+    assert_eq!(q["quota_remaining_percent"], 15);
+    assert!(!q.to_string().contains("supersecret"));
+    assert!(!q.to_string().contains("nonce-secret"));
+
+    let h = build_account_health_json(
+      &acc,
+      "Muse",
+      1_700_000_000_000,
+      true,
+      true,
+      None,
+      Some("美西住宅池"),
+      None,
+    );
+    assert_eq!(h["health_status"], "warning");
+    assert_eq!(h["proxy_configured"], true);
+    assert_eq!(h["proxy_pool_name"], "美西住宅池");
+    let raw = h.to_string();
+    assert!(!raw.contains("supersecret"));
+    assert!(!raw.contains("nonce-secret"));
+    assert!(!raw.contains("hidden@example.com"));
   }
 }
