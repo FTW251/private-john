@@ -474,18 +474,22 @@ impl InnerState {
   }
 
   pub(crate) fn persist(&mut self) -> Result<(), String> {
+    self.search_index_dirty = true;
     self.storage.save(&mut self.store, MessageWrites::All)
   }
 
   pub(crate) fn persist_metadata(&mut self) -> Result<(), String> {
+    self.search_index_dirty = true;
     self.storage.save(&mut self.store, MessageWrites::Unchanged)
   }
 
   fn persist_message(&mut self, id: &str) -> Result<(), String> {
+    self.search_index_dirty = true;
     self.storage.save(&mut self.store, MessageWrites::Only(id))
   }
 
   fn persist_or_notify(&mut self, changes: MessageWrites<'_>) {
+    self.search_index_dirty = true;
     if let Err(error) = self.storage.save(&mut self.store, changes) {
       self.notice = Some(error);
     }
@@ -496,6 +500,7 @@ pub(crate) struct InnerState {
   storage: AccountStorage,
   pub(crate) app_data_dir: PathBuf,
   pub(crate) store: AccountsStoreFile,
+  pub(crate) search_index_dirty: bool,
   conflicts: Vec<ConflictItem>,
   selected_provider_id: ProviderId,
   active_slot: Option<ActiveSessionSlot>,
@@ -1178,6 +1183,7 @@ pub struct SessionManager {
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
   pub(crate) im_channels: Arc<crate::im_channel::ImChannelRuntime>,
   self_hosted_rt: Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
+  pub(crate) search_io_lock: tokio::sync::Mutex<()>,
   group_stop_versions: std::sync::Mutex<HashMap<String, u64>>,
   in_flight_protocol_muse: std::sync::Mutex<HashMap<AccountKey, usize>>,
   pub(crate) inner: Mutex<InnerState>,
@@ -1357,12 +1363,14 @@ impl SessionManager {
       #[cfg(desktop)]
       im_channels,
       self_hosted_rt,
+      search_io_lock: tokio::sync::Mutex::new(()),
       group_stop_versions: std::sync::Mutex::new(HashMap::new()),
       in_flight_protocol_muse: std::sync::Mutex::new(HashMap::new()),
       inner: Mutex::new(InnerState {
         storage: loaded.storage,
         app_data_dir,
         store: loaded.store,
+        search_index_dirty: false,
         conflicts: loaded.conflicts,
         selected_provider_id: initial_provider,
         active_slot: None,
@@ -1781,8 +1789,7 @@ impl SessionManager {
             cnts.insert(mid.to_string(), used + 1);
             true
           };
-          // 群聊协同已下线：不再收集/重试旧存档群审批（单聊循环保留）。
-          for g in &locked.store.group_chats[..0] {
+          for g in &locked.store.group_chats {
             for m in &g.messages {
               if m.status != GroupReplyStatus::WaitingApproval {
                 continue;
