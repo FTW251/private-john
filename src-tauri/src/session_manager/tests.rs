@@ -1672,7 +1672,7 @@
 "#;
     let parsed_1 = note_agent::parse_note_actions(reply_1);
     let (recs_1, reads_1, mutated_1) =
-      SessionManager::apply_parsed_note_actions_locked(&mut store, parsed_1, "AI 单聊", true);
+      SessionManager::apply_parsed_note_actions_locked(&mut store, parsed_1, "AI 单聊", true, None);
     assert!(mutated_1);
     assert_eq!(recs_1.len(), 3);
     assert_eq!(recs_1[0].status, AiNoteActionStatus::Executed);
@@ -1689,7 +1689,7 @@
     );
     let parsed_2 = note_agent::parse_note_actions(&reply_2);
     let (recs_2, reads_2, mutated_2) =
-      SessionManager::apply_parsed_note_actions_locked(&mut store, parsed_2, "群聊", true);
+      SessionManager::apply_parsed_note_actions_locked(&mut store, parsed_2, "群聊", true, None);
     assert!(!mutated_2);
     assert!(reads_2.is_empty());
     assert_eq!(recs_2.len(), 2);

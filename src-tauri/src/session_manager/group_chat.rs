@@ -919,12 +919,35 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  pub fn list_pending_mcp_confirmations(&self) -> Vec<crate::storage::PendingMcpWriteConfirmation> {
+    self.local_mcp.list_pending_confirmations()
+  }
+
+  #[cfg(desktop)]
+  pub fn resolve_mcp_write_confirmation(
+    &self,
+    app: &AppHandle,
+    confirmation_id: &str,
+    approved: bool,
+  ) -> Result<Vec<crate::storage::PendingMcpWriteConfirmation>, String> {
+    self
+      .local_mcp
+      .resolve_write_confirmation(app, confirmation_id, approved)
+  }
+
+  #[cfg(desktop)]
+  pub fn list_mcp_audit_log(&self) -> Vec<crate::storage::McpAuditLogEntry> {
+    self.local_mcp.list_audit_log()
+  }
+
+  #[cfg(desktop)]
   pub async fn update_local_mcp_server(
     self: &Arc<Self>,
     app: &AppHandle,
     enabled: bool,
     port: u16,
     regenerate_token: bool,
+    require_write_confirmation: Option<bool>,
   ) -> Result<(ManagerSnapshot, crate::storage::LocalMcpStatus), String> {
     if port < 1024 {
       return Err("端口号须在 1024 ~ 65535 之间".to_string());
@@ -934,6 +957,9 @@ impl SessionManager {
       let mut cfg = locked.store.settings.local_mcp.clone();
       cfg.enabled = enabled;
       cfg.port = port;
+      if let Some(req_confirm) = require_write_confirmation {
+        cfg.require_write_confirmation = req_confirm;
+      }
       if regenerate_token || cfg.token.trim().is_empty() {
         cfg.token = crate::browser_bridge::generate_bridge_token();
       }
@@ -955,6 +981,151 @@ impl SessionManager {
   pub fn shutdown_local_services(&self) {
     self.local_mcp.stop();
     crate::platform::shutdown_prevent_sleep();
+  }
+
+  pub async fn get_search_index_status(&self) -> crate::search_index::SearchIndexStatus {
+    let (app_data_dir, fts_enabled, dirty) = {
+      let locked = self.inner.lock().await;
+      (
+        locked.app_data_dir.clone(),
+        locked.store.settings.search_fts_enabled,
+        locked.search_index_dirty,
+      )
+    };
+    tokio::task::spawn_blocking(move || {
+      crate::search_index::get_index_status(&app_data_dir, fts_enabled, dirty)
+    })
+    .await
+    .unwrap_or_else(|_| crate::search_index::SearchIndexStatus {
+      fts_enabled,
+      dirty,
+      ..Default::default()
+    })
+  }
+
+  pub async fn set_search_fts_enabled(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    enabled: bool,
+    clear_existing: bool,
+  ) -> Result<(ManagerSnapshot, crate::search_index::SearchIndexStatus), String> {
+    let _io_guard = self.search_io_lock.lock().await;
+    let (app_data_dir, store_clone, snap) = {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.search_fts_enabled = enabled;
+      if enabled {
+        locked.search_index_dirty = true;
+      }
+      locked.persist_metadata()?;
+      let snap = Self::snapshot_from_locked(&locked);
+      (locked.app_data_dir.clone(), locked.store.clone(), snap)
+    };
+    self.emit_snapshot(app, &snap);
+
+    let status = tokio::task::spawn_blocking(move || {
+      if !enabled && clear_existing {
+        crate::search_index::clear_index(&app_data_dir, false)
+      } else if enabled {
+        crate::search_index::rebuild_index(&app_data_dir, &store_clone, true)
+      } else {
+        Ok(crate::search_index::get_index_status(&app_data_dir, false, false))
+      }
+    })
+    .await
+    .map_err(|e| format!("更新 FTS 索引状态失败: {e}"))??;
+
+    if enabled {
+      let mut locked = self.inner.lock().await;
+      locked.search_index_dirty = false;
+    }
+    Ok((snap, status))
+  }
+
+  pub async fn rebuild_search_index(&self) -> Result<crate::search_index::SearchIndexStatus, String> {
+    let _io_guard = self.search_io_lock.lock().await;
+    let (app_data_dir, store_clone, fts_enabled) = {
+      let locked = self.inner.lock().await;
+      (
+        locked.app_data_dir.clone(),
+        locked.store.clone(),
+        locked.store.settings.search_fts_enabled,
+      )
+    };
+    if !fts_enabled {
+      return Err("FTS 索引已关闭，请先开启后再重建索引".to_string());
+    }
+    let status = tokio::task::spawn_blocking(move || {
+      crate::search_index::rebuild_index(&app_data_dir, &store_clone, true)
+    })
+    .await
+    .map_err(|e| format!("重建 FTS 索引任务异常: {e}"))??;
+
+    {
+      let mut locked = self.inner.lock().await;
+      locked.search_index_dirty = false;
+    }
+    Ok(status)
+  }
+
+  pub async fn clear_search_index(&self) -> Result<crate::search_index::SearchIndexStatus, String> {
+    let _io_guard = self.search_io_lock.lock().await;
+    let (app_data_dir, fts_enabled) = {
+      let locked = self.inner.lock().await;
+      (locked.app_data_dir.clone(), locked.store.settings.search_fts_enabled)
+    };
+    let status = tokio::task::spawn_blocking(move || {
+      crate::search_index::clear_index(&app_data_dir, fts_enabled)
+    })
+    .await
+    .map_err(|e| format!("清除 FTS 索引任务异常: {e}"))??;
+
+    {
+      let mut locked = self.inner.lock().await;
+      locked.search_index_dirty = fts_enabled;
+    }
+    Ok(status)
+  }
+
+  pub async fn cross_account_search(
+    &self,
+    query: String,
+    scope: Option<String>,
+    provider_id: Option<String>,
+    account_uuid: Option<String>,
+    limit: Option<usize>,
+  ) -> Result<crate::search_index::CrossAccountSearchResponse, String> {
+    let _io_guard = self.search_io_lock.lock().await;
+    let (app_data_dir, store_clone, fts_enabled, dirty) = {
+      let locked = self.inner.lock().await;
+      (
+        locked.app_data_dir.clone(),
+        locked.store.clone(),
+        locked.store.settings.search_fts_enabled,
+        locked.search_index_dirty,
+      )
+    };
+    let max_limit = limit.unwrap_or(40);
+    let (resp, rebuilt) = tokio::task::spawn_blocking(move || {
+      crate::search_index::search_local_data(
+        &app_data_dir,
+        &store_clone,
+        fts_enabled,
+        dirty,
+        &query,
+        scope.as_deref(),
+        provider_id.as_deref(),
+        account_uuid.as_deref(),
+        max_limit,
+      )
+    })
+    .await
+    .map_err(|e| format!("跨账号搜索执行异常: {e}"))??;
+
+    if rebuilt {
+      let mut locked = self.inner.lock().await;
+      locked.search_index_dirty = false;
+    }
+    Ok(resp)
   }
 
   #[cfg(desktop)]

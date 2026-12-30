@@ -1198,7 +1198,7 @@ async fn handle_inbound_message(
   }
 
   if let Some(cmd) = parse_im_command(&msg.text) {
-    let help_text = "叠号控制指令：\n• /accounts：查看全部账号，/chat 账号名：切单聊\n• /status：查看当前绑定目标";
+    let help_text = "叠号控制指令：\n• /accounts：查看全部账号，/chat 账号名：切单聊，/group 群名：切群聊\n• /groups、/m、/mode、/commander：群聊管理\n• /status：查看当前绑定目标";
     let needs_admin = matches!(
       cmd,
       ImCommand::ListMembers
@@ -1210,18 +1210,7 @@ async fn handle_inbound_message(
         | ImCommand::UseAccount(_)
         | ImCommand::UseTarget(_)
     );
-    // 群聊协同已下线：群聊相关 IM 指令统一回复 disabled，下方对应分支保留为死代码。
-    let is_group_command = matches!(
-      &cmd,
-      ImCommand::ListMembers
-        | ImCommand::Mode(_)
-        | ImCommand::Commander(_)
-        | ImCommand::ListGroups
-        | ImCommand::UseGroup(_)
-    );
-    let reply = if is_group_command {
-      "群聊协同已下线（disabled）：本版本不再支持多 Agent 群聊协作，请发送 `/chat 账号名` 切换到单聊。".to_string()
-    } else if needs_admin && !is_im_admin(&cfg, &msg.sender_id) {
+    let reply = if needs_admin && !is_im_admin(&cfg, &msg.sender_id) {
       "仅管理员白名单内的发送者可执行管理指令（开启“允许所有人”时普通成员仅可正常提问）。".to_string()
     } else {
       match cmd {
@@ -1364,7 +1353,7 @@ async fn handle_inbound_message(
                 .unwrap_or_else(|| "未找到群聊".to_string()),
               None => "未绑定群聊".to_string(),
             };
-            format!("群聊「{gname}」（群聊协同已下线，请改绑单聊账号）")
+            format!("群聊「{gname}」")
           }
           ImChannelTargetKind::Direct => {
             if let Some(ref key) = cfg.target_account {
@@ -1440,16 +1429,6 @@ async fn handle_inbound_message(
     if !*stop_rx.borrow() {
       let _ = sink.send_text(&reply).await;
     }
-    return;
-  }
-
-  // 群聊协同已下线：旧存档里绑定群聊目标的通道不再派发消息，提示改绑单聊。
-  if cfg.target_kind == ImChannelTargetKind::Group {
-    let _ = sink
-      .send_text(
-        "群聊协同已下线（disabled）：该通道绑定的群聊目标已停用，请发送 `/chat 账号名` 切换到单聊，或在叠号设置中改绑单个账号。",
-      )
-      .await;
     return;
   }
 

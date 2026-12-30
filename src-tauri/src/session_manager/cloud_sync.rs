@@ -197,8 +197,6 @@ impl SessionManager {
       } else {
         locked.store.cue_direct_chats.clone()
       };
-      // 群聊协同已下线：出站 bundle 不再带群数据，防跨端传播。
-      group_chats.clear();
       if include_history {
         locked.storage.include_history(&mut group_chats, &mut cue_direct_chats)?;
       }
@@ -1044,15 +1042,14 @@ impl SessionManager {
       }
 
       let mut incoming_group_order: HashMap<String, usize> = HashMap::new();
-      // 群聊协同已下线：入站 bundle 群数据丢弃（保留解码兼容旧包）。
-      for (idx, grp) in payload.group_chats.iter().take(0).enumerate() {
+      for (idx, grp) in payload.group_chats.iter().enumerate() {
         let gid = grp.id.trim();
         if !gid.is_empty() {
           incoming_group_order.entry(gid.to_string()).or_insert(idx);
         }
       }
 
-      for mut grp in payload.group_chats.into_iter().take(0) {
+      for mut grp in payload.group_chats.into_iter() {
         if grp.id.trim().is_empty() || grp.name.trim().is_empty() {
           continue;
         }
@@ -3305,16 +3302,6 @@ impl SessionManager {
       let mut changed = false;
 
       for event in decoded {
-        // 群聊协同已下线：入站群事件直接丢弃。游标推进即确认接收=放弃该群数据，
-        // 永不再处理；这是有意取舍（本机旧群数据保留休眠，远端新群事件不再合并）。
-        if matches!(
-          event,
-          crate::self_hosted_sync::SyncEventPayload::GroupUpsert { .. }
-            | crate::self_hosted_sync::SyncEventPayload::GroupMessageUpsert { .. }
-            | crate::self_hosted_sync::SyncEventPayload::GroupDelete { .. }
-        ) {
-          continue;
-        }
         match event {
           crate::self_hosted_sync::SyncEventPayload::GroupUpsert { mut group } => {
             if group.id.trim().is_empty() || group.name.trim().is_empty() {
