@@ -251,6 +251,7 @@ export interface LocalMcpServerConfig {
   enabled: boolean;
   port: number;
   token: string;
+  requireWriteConfirmation?: boolean;
 }
 
 export interface LocalMcpStatus {
@@ -260,7 +261,78 @@ export interface LocalMcpStatus {
   port: number;
   token: string;
   endpoint: string;
+  requireWriteConfirmation?: boolean;
+  pendingConfirmations?: number;
   lastError?: string | null;
+}
+
+export interface PendingMcpWriteConfirmation {
+  confirmationId: string;
+  toolName: string;
+  riskLevel: "write" | "high_write" | string;
+  title: string;
+  summary: string;
+  targets: string[];
+  contentPreview?: string | null;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface McpAuditLogEntry {
+  id: string;
+  timestampMs: number;
+  toolName: string;
+  isWrite: boolean;
+  outcome: string;
+  summary: string;
+}
+
+export interface SearchIndexStatus {
+  ftsEnabled: boolean;
+  indexExists: boolean;
+  indexedDocs: number;
+  directDocs: number;
+  groupDocs: number;
+  noteDocs: number;
+  indexSizeBytes: number;
+  lastBuiltAtMs?: number | null;
+  dirty: boolean;
+}
+
+export interface CrossAccountSearchCounts {
+  all: number;
+  direct: number;
+  group: number;
+  note: number;
+}
+
+export interface CrossAccountSearchHit {
+  docId: string;
+  kind: "direct" | "group" | "note" | string;
+  providerId: string;
+  providerName: string;
+  accountUuid: string;
+  accountAlias: string;
+  topicId?: string | null;
+  topicTitle?: string | null;
+  msgId: string;
+  senderName: string;
+  role: string;
+  snippet: string;
+  tags: string[];
+  createdAtMs: number;
+  score: number;
+}
+
+export interface CrossAccountSearchResponse {
+  query: string;
+  engine: "fts5" | "scan" | string;
+  ftsEnabled: boolean;
+  totalHits: number;
+  elapsedMs: number;
+  counts: CrossAccountSearchCounts;
+  hits: CrossAccountSearchHit[];
+  indexStatus: SearchIndexStatus;
 }
 
 export interface McpDiscoveredToolInfo {
@@ -362,6 +434,7 @@ export interface AppSettings {
   museVideoSwitchGroup?: string | null;
   museVideoCooldownHours?: number;
   museVideoMaxSwitches?: number;
+  searchFtsEnabled?: boolean;
 }
 
 export type AppearanceDensity = "comfortable" | "compact";

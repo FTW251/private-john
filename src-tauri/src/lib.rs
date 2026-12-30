@@ -21,6 +21,7 @@ mod protocol_muse;
 mod protocol_xiaodou;
 mod providers;
 mod proxy_bridge;
+mod search_index;
 mod self_hosted_sync;
 mod session_manager;
 mod singbox_sidecar;
@@ -39,8 +40,8 @@ use site_adapters::SiteAdaptersSnapshot;
 use storage::{
   AccountKey, BrowserBridgeStatus, ComputerUseSettings, ExternalAgentKind,
   GroupMemberRole, GroupSharedSkill, GroupWorkflowMode, ImChannelConfig, ImChannelRuntimeStatus,
-  ImWechatQrPollResult, ImWechatQrStartResult, LocalMcpStatus, McpServerConfig, McpToolTestResult,
-  SubscriptionNode,
+  ImWechatQrPollResult, ImWechatQrStartResult, LocalMcpStatus, McpAuditLogEntry, McpServerConfig,
+  McpToolTestResult, PendingMcpWriteConfirmation, SubscriptionNode,
 };
 use sync_bundle::{
   CloudSyncConfigQrResult, CloudSyncPushResult, CloudSyncRequestConfig, CloudSyncTestResult,
@@ -2168,6 +2169,8 @@ async fn get_local_mcp_status(
       port: storage::default_local_mcp_port(),
       token: String::new(),
       endpoint: String::new(),
+      require_write_confirmation: true,
+      pending_confirmations: 0,
       last_error: None,
     })
   }
@@ -2181,6 +2184,7 @@ async fn update_local_mcp_server(
   enabled: bool,
   port: u16,
   regenerate_token: Option<bool>,
+  require_write_confirmation: Option<bool>,
 ) -> Result<LocalMcpStatus, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以配置本地 MCP Server".to_string());
@@ -2188,15 +2192,149 @@ async fn update_local_mcp_server(
   #[cfg(desktop)]
   {
     let (_snap, status) = mgr
-      .update_local_mcp_server(&app, enabled, port, regenerate_token.unwrap_or(false))
+      .update_local_mcp_server(
+        &app,
+        enabled,
+        port,
+        regenerate_token.unwrap_or(false),
+        require_write_confirmation,
+      )
       .await?;
     Ok(status)
   }
   #[cfg(not(desktop))]
   {
-    let _ = (app, mgr, enabled, port, regenerate_token);
+    let _ = (app, mgr, enabled, port, regenerate_token, require_write_confirmation);
     Err("本地 MCP Server 仅支持桌面端".to_string())
   }
+}
+
+#[tauri::command]
+async fn list_pending_mcp_confirmations(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<Vec<PendingMcpWriteConfirmation>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看本地 MCP 确认队列".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    Ok(mgr.list_pending_mcp_confirmations())
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = mgr;
+    Ok(Vec::new())
+  }
+}
+
+#[tauri::command]
+async fn resolve_mcp_write_confirmation(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  confirmation_id: String,
+  approved: bool,
+) -> Result<Vec<PendingMcpWriteConfirmation>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以审批本地 MCP 写操作".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    mgr.resolve_mcp_write_confirmation(&app, &confirmation_id, approved)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (app, mgr, confirmation_id, approved);
+    Err("本地 MCP Server 仅支持桌面端".to_string())
+  }
+}
+
+#[tauri::command]
+async fn list_mcp_audit_log(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<Vec<McpAuditLogEntry>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看本地 MCP 审计日志".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    Ok(mgr.list_mcp_audit_log())
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = mgr;
+    Ok(Vec::new())
+  }
+}
+
+#[tauri::command]
+async fn cross_account_search(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  query: String,
+  scope: Option<String>,
+  provider_id: Option<String>,
+  account_uuid: Option<String>,
+  limit: Option<usize>,
+) -> Result<search_index::CrossAccountSearchResponse, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以执行跨账号搜索".to_string());
+  }
+  mgr
+    .cross_account_search(query, scope, provider_id, account_uuid, limit)
+    .await
+}
+
+#[tauri::command]
+async fn get_search_index_status(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<search_index::SearchIndexStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看搜索索引状态".to_string());
+  }
+  Ok(mgr.get_search_index_status().await)
+}
+
+#[tauri::command]
+async fn set_search_fts_enabled(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  enabled: bool,
+  clear_existing: Option<bool>,
+) -> Result<search_index::SearchIndexStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以管理 FTS 索引开关".to_string());
+  }
+  let (_snap, status) = mgr
+    .set_search_fts_enabled(&app, enabled, clear_existing.unwrap_or(false))
+    .await?;
+  Ok(status)
+}
+
+#[tauri::command]
+async fn rebuild_search_index(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<search_index::SearchIndexStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以重建搜索索引".to_string());
+  }
+  mgr.rebuild_search_index().await
+}
+
+#[tauri::command]
+async fn clear_search_index(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<search_index::SearchIndexStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以清除搜索索引".to_string());
+  }
+  mgr.clear_search_index().await
 }
 
 #[tauri::command]
@@ -4761,6 +4899,14 @@ pub fn run() {
       resolve_desktop_approval,
       get_local_mcp_status,
       update_local_mcp_server,
+      list_pending_mcp_confirmations,
+      resolve_mcp_write_confirmation,
+      list_mcp_audit_log,
+      cross_account_search,
+      get_search_index_status,
+      set_search_fts_enabled,
+      rebuild_search_index,
+      clear_search_index,
       upsert_mcp_server,
       delete_mcp_server,
       test_mcp_server,
