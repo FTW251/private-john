@@ -24698,6 +24698,75 @@ html:root[data-theme="dark"] .wx-desktop .wx-contact-empty {
   flex-wrap: wrap;
 }
 
+.cs-scope-pill {
+  height: 28px;
+  padding: 0 12px;
+  border: 2px solid var(--border-wood, #7A4E2D);
+  border-radius: 999px;
+  background: var(--bg-wood-deep, #D7BA90);
+  color: var(--text-secondary, #6E4F37);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: var(--shadow-button, 0 2px 0 rgba(60, 35, 20, 0.22));
+  transition:
+    background-color 160ms var(--ease-cozy, ease),
+    border-color 160ms var(--ease-cozy, ease),
+    color 160ms var(--ease-cozy, ease),
+    transform 160ms var(--ease-cozy, ease),
+    box-shadow 160ms var(--ease-cozy, ease);
+}
+
+.cs-scope-pill:hover {
+  background: var(--accent-gold-soft, #F9EED7);
+  color: var(--text-primary, #3C2314);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--shadow-hard, rgba(60, 35, 20, 0.22));
+}
+
+.cs-scope-pill:active {
+  transform: translateY(2px);
+  box-shadow: none;
+}
+
+.cs-scope-pill.is-active {
+  background: var(--accent-sage, #6B8E70);
+  border-color: var(--border-wood, #7A4E2D);
+  color: #FFFDF7;
+  box-shadow: var(--shadow-button, 0 2px 0 rgba(60, 35, 20, 0.22));
+}
+
+.cs-scope-pill.is-active:hover {
+  background: var(--accent-sage-hover, #56775B);
+  color: #FFFDF7;
+}
+
+.cs-scope-pill-label {
+  pointer-events: none;
+}
+
+.cs-scope-pill-count {
+  min-width: 1.4em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-app, #F6EFE2);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary, #6E4F37);
+  text-align: center;
+}
+
+.cs-scope-pill.is-active .cs-scope-pill-count {
+  background: rgba(255, 253, 247, 0.92);
+  color: var(--accent-sage-hover, #56775B);
+}
+
 .cs-select-filters {
   display: flex;
   align-items: center;
@@ -24895,4 +24964,42 @@ html:root[data-theme="dark"] .cs-kind-pill.is-group {
 html:root[data-theme="dark"] .cs-hl {
   background: rgba(232, 190, 122, 0.36);
   color: #FFF4DF;
+}
+
+html:root[data-theme="dark"] .cs-scope-pill {
+  background: var(--bg-wood-deep, #3A2E24);
+  border-color: var(--border-wood, #8B6B4A);
+  color: var(--text-secondary, #C9B59A);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
+}
+
+html:root[data-theme="dark"] .cs-scope-pill:hover {
+  background: rgba(232, 190, 122, 0.18);
+  color: var(--text-primary, #F5E9D6);
+}
+
+html:root[data-theme="dark"] .cs-scope-pill.is-active {
+  background: var(--accent-sage, #6B8E70);
+  color: #FFFDF7;
+}
+
+html:root[data-theme="dark"] .cs-scope-pill-count {
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--text-secondary, #C9B59A);
+}
+
+html:root[data-theme="dark"] .cs-scope-pill.is-active .cs-scope-pill-count {
+  background: rgba(255, 253, 247, 0.9);
+  color: var(--accent-sage-hover, #56775B);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-scope-pill {
+    transition: none;
+  }
+
+  .cs-scope-pill:hover,
+  .cs-scope-pill:active {
+    transform: none;
+  }
 }

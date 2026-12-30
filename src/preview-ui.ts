@@ -16,6 +16,12 @@
  */
 
 import { renderRainbowAppLogoSvg } from "./app-logo-svg";
+import {
+  renderCrossAccountSearchModalHtml,
+  renderMcpWriteConfirmationOverlay,
+  renderSettingsLocalMcpCard,
+  renderSettingsSearchFtsCard,
+} from "./mcp-search-helpers";
 import "./tokens.css";
 import "./styles.css";
 import "./dispatch.css";
@@ -24,8 +30,21 @@ import "./preview-ui.css";
 
 export type PreviewTheme = "light" | "dark";
 export type PreviewFilter = "all" | "online" | "alert";
-export type PreviewPage = "chat" | "dispatch" | "proxy" | "notebook" | "matrix" | "settings";
-export type PreviewSettingsTab = "general" | "appearance" | "automation" | "network";
+export type PreviewPage =
+  | "chat"
+  | "dispatch"
+  | "proxy"
+  | "notebook"
+  | "matrix"
+  | "settings"
+  | "cross-search"
+  | "mcp-confirm";
+export type PreviewSettingsTab =
+  | "general"
+  | "appearance"
+  | "automation"
+  | "integrations"
+  | "network";
 
 export interface PreviewUiOptions {
   theme?: PreviewTheme;
@@ -40,6 +59,8 @@ const PREVIEW_PAGE_IDS: PreviewPage[] = [
   "notebook",
   "matrix",
   "settings",
+  "cross-search",
+  "mcp-confirm",
 ];
 
 function parsePreviewPage(raw: string | null): PreviewPage | null {
@@ -937,13 +958,91 @@ function renderPreviewNotebookStage(): string {
   `;
 }
 
-function renderPreviewSettingsOverlay(tab: PreviewSettingsTab): string {
+interface PreviewMcpFtsState {
+  mcpEnabled: boolean;
+  mcpRunning: boolean;
+  mcpPort: number;
+  mcpRequireConfirm: boolean;
+  mcpShowToken: boolean;
+  ftsEnabled: boolean;
+  ftsExists: boolean;
+  ftsIndexedDocs: number;
+  ftsSizeBytes: number;
+}
+
+function renderPreviewSettingsOverlay(
+  tab: PreviewSettingsTab,
+  mcpFts: PreviewMcpFtsState
+): string {
   const tabs: { id: PreviewSettingsTab; label: string }[] = [
     { id: "general", label: "常规" },
     { id: "appearance", label: "外观" },
     { id: "automation", label: "自动化" },
+    { id: "integrations", label: "扩展与通道" },
     { id: "network", label: "网络与代理" },
   ];
+  const now = Date.now();
+  const integrationsHtml = `
+    ${renderSettingsLocalMcpCard({
+      enabled: mcpFts.mcpEnabled,
+      port: mcpFts.mcpPort,
+      requireWriteConfirmation: mcpFts.mcpRequireConfirm,
+      showToken: mcpFts.mcpShowToken,
+      saving: false,
+      status: {
+        supported: true,
+        enabled: mcpFts.mcpEnabled,
+        running: mcpFts.mcpRunning,
+        port: mcpFts.mcpPort,
+        token: "rbw_mcp_8f42e1c9d0a74b6ea219f03c7e5b41d8",
+        endpoint: `http://127.0.0.1:${mcpFts.mcpPort}/mcp`,
+        requireWriteConfirmation: mcpFts.mcpRequireConfirm,
+        pendingConfirmations: 0,
+      },
+      auditLog: [
+        {
+          id: "log-1",
+          timestampMs: now - 120_000,
+          toolName: "account_health",
+          isWrite: false,
+          outcome: "allowed",
+          summary: "健康检查 6 个账号（5 健康 / 1 低额告警）",
+        },
+        {
+          id: "log-2",
+          timestampMs: now - 310_000,
+          toolName: "get_quota",
+          isWrite: false,
+          outcome: "allowed",
+          summary: "查询 6 个账号额度",
+        },
+        {
+          id: "log-3",
+          timestampMs: now - 540_000,
+          toolName: "send_message",
+          isWrite: true,
+          outcome: "allowed",
+          summary: "向 Muse · 创意规划 发送消息（用户已确认）",
+        },
+      ],
+    })}
+    ${renderSettingsSearchFtsCard({
+      status: {
+        ftsEnabled: mcpFts.ftsEnabled,
+        indexExists: mcpFts.ftsExists,
+        indexedDocs: mcpFts.ftsExists ? mcpFts.ftsIndexedDocs : 0,
+        directDocs: mcpFts.ftsExists ? 892 : 0,
+        groupDocs: mcpFts.ftsExists ? 348 : 0,
+        noteDocs: mcpFts.ftsExists ? 44 : 0,
+        indexSizeBytes: mcpFts.ftsExists ? mcpFts.ftsSizeBytes : 0,
+        lastBuiltAtMs: mcpFts.ftsExists ? now - 240_000 : null,
+        dirty: false,
+      },
+      ftsEnabledFallback: mcpFts.ftsEnabled,
+      busy: false,
+    })}
+  `;
+
   const bodyByTab: Record<PreviewSettingsTab, string> = {
     general: `
       <label class="setting-row"><span class="setting-label">关闭主窗口时最小化到系统托盘</span><input class="setting-checkbox" type="checkbox" checked /></label>
@@ -970,6 +1069,7 @@ function renderPreviewSettingsOverlay(tab: PreviewSettingsTab): string {
       <label class="setting-row"><span class="setting-label">允许 AI 读写全局笔记本（单聊）</span><input class="setting-checkbox" type="checkbox" checked /></label>
       <label class="setting-row"><span class="setting-label">同代理仅保活当前账号（防多号同 IP 限流）</span><input class="setting-checkbox" type="checkbox" checked /></label>
     `,
+    integrations: integrationsHtml,
     network: `
       <button class="btn mini-test-btn" type="button">管理代理池 (2)</button>
       <label class="setting-row"><span class="setting-label">同 IP 多号风险告警</span><input class="setting-checkbox" type="checkbox" checked /></label>
@@ -1018,6 +1118,165 @@ function renderPreviewSettingsOverlay(tab: PreviewSettingsTab): string {
   `;
 }
 
+function renderPreviewCrossSearchOverlay(
+  mcpFts: PreviewMcpFtsState,
+  query: string,
+  scope: "all" | "direct" | "group" | "note"
+): string {
+  const now = Date.now();
+  const allHits = [
+    {
+      docId: "direct:muse:u1::m88",
+      kind: "direct" as const,
+      providerId: "muse",
+      providerName: "Muse",
+      accountUuid: "u1",
+      accountAlias: "Muse · 创意规划",
+      topicId: null,
+      topicTitle: null,
+      msgId: "m88",
+      senderName: "Muse · 创意规划",
+      role: "assistant",
+      snippet: "已完成 6 个主力账号的配额核查，本地 MCP get_quota 汇总显示 Muse-07 已触顶冷却，其余 5 个账号配额健康。",
+      tags: [],
+      createdAtMs: now - 480_000,
+      score: 4.8,
+    },
+    {
+      docId: "group:g1:m204",
+      kind: "group" as const,
+      providerId: "group",
+      providerName: "群聊",
+      accountUuid: "g1",
+      accountAlias: "多 AI 架构评审群",
+      topicId: null,
+      topicTitle: null,
+      msgId: "m204",
+      senderName: "Codex · 主调度",
+      role: "assistant",
+      snippet: "本地 MCP 服务端绑定 127.0.0.1 并启用 Bearer Token 鉴权，send_message 与 broadcast 写操作必须经由桌面端弹窗确认。",
+      tags: [],
+      createdAtMs: now - 1_900_000,
+      score: 4.2,
+    },
+    {
+      docId: "direct:hark:u3:t_old:m12",
+      kind: "direct" as const,
+      providerId: "hark",
+      providerName: "Hark",
+      accountUuid: "u3",
+      accountAlias: "Hark-03 · 夜间值守",
+      topicId: "t_old",
+      topicTitle: "上周历史归档",
+      msgId: "m12",
+      senderName: "我",
+      role: "user",
+      snippet: "（SQLite 历史冷归档）对比各平台夜间高峰期的配额恢复周期，记录到全局笔记本供 MCP 巡检调用。",
+      tags: [],
+      createdAtMs: now - 86_400_000 * 3,
+      score: 3.7,
+    },
+    {
+      docId: "note:n1",
+      kind: "note" as const,
+      providerId: "note",
+      providerName: "笔记本",
+      accountUuid: "n1",
+      accountAlias: "Rainbow 本地 MCP 与跨账号检索规范",
+      topicId: null,
+      topicTitle: null,
+      msgId: "n1",
+      senderName: "来自 Codex 回复",
+      role: "note",
+      snippet: "支持 list_accounts / get_quota / account_health / open_account / send_message / broadcast，FTS5 索引文件独立存储且可一键清除与关闭。",
+      tags: ["MCP", "FTS5", "配额"],
+      createdAtMs: now - 3_600_000,
+      score: 3.5,
+    },
+  ];
+  const filteredHits = scope === "all" ? allHits : allHits.filter((h) => h.kind === scope);
+  return renderCrossAccountSearchModalHtml({
+    query,
+    scope,
+    providerId: "",
+    accountUuid: "",
+    loading: false,
+    ftsBusy: false,
+    error: null,
+    response: {
+      query,
+      engine: mcpFts.ftsEnabled ? "fts5" : "scan",
+      ftsEnabled: mcpFts.ftsEnabled,
+      totalHits: filteredHits.length,
+      elapsedMs: mcpFts.ftsEnabled ? 3 : 19,
+      counts: { all: 4, direct: 2, group: 1, note: 1 },
+      hits: filteredHits,
+      indexStatus: {
+        ftsEnabled: mcpFts.ftsEnabled,
+        indexExists: mcpFts.ftsExists,
+        indexedDocs: mcpFts.ftsExists ? mcpFts.ftsIndexedDocs : 0,
+        directDocs: mcpFts.ftsExists ? 892 : 0,
+        groupDocs: mcpFts.ftsExists ? 348 : 0,
+        noteDocs: mcpFts.ftsExists ? 44 : 0,
+        indexSizeBytes: mcpFts.ftsExists ? mcpFts.ftsSizeBytes : 0,
+        lastBuiltAtMs: mcpFts.ftsExists ? now - 240_000 : null,
+        dirty: false,
+      },
+    },
+    indexStatus: null,
+    ftsEnabledFallback: mcpFts.ftsEnabled,
+    providers: [
+      { id: "muse", label: "Muse" },
+      { id: "hark", label: "Hark" },
+      { id: "cue", label: "Cue" },
+      { id: "group", label: "群聊" },
+      { id: "note", label: "笔记本" },
+    ],
+    accounts: [
+      { providerId: "muse", uuid: "u1", label: "Muse · 创意规划" },
+      { providerId: "hark", uuid: "u3", label: "Hark-03 · 夜间值守" },
+    ],
+  });
+}
+
+function renderPreviewMcpConfirmOverlay(): string {
+  const now = Date.now();
+  return renderMcpWriteConfirmationOverlay(
+    [
+      {
+        confirmationId: "mcp_cfm_preview_001",
+        toolName: "broadcast",
+        riskLevel: "high_write",
+        title: "一键群发至 4 个账号",
+        summary: "外部 MCP 客户端请求通过 broadcast 向 4 个在线协议账号群发消息",
+        targets: [
+          "Codex · 主调度",
+          "Muse · 创意规划",
+          "Grok · 审查主管",
+          "Hark-03 · 夜间值守",
+        ],
+        contentPreview:
+          "请各位同步今天下午的发布检查进度：1) 本地 MCP Token 鉴权回归结果；2) FTS5 跨账号搜索中文短语命中率；3) 各主力账号剩余配额快照。",
+        createdAtMs: now - 4000,
+        expiresAtMs: now + 116_000,
+      },
+      {
+        confirmationId: "mcp_cfm_preview_002",
+        toolName: "open_account",
+        riskLevel: "write",
+        title: "打开账号「Muse · 创意规划」",
+        summary: "外部 MCP 请求切换并打开 Muse 账号",
+        targets: ["Muse · 创意规划"],
+        contentPreview: null,
+        createdAtMs: now - 1000,
+        expiresAtMs: now + 119_000,
+      },
+    ],
+    null,
+    now
+  );
+}
+
 export function mountPreviewUi(root?: HTMLElement | null, options: PreviewUiOptions = {}): void {
   const host = root ?? document.getElementById("app") ?? document.body;
   const params = new URLSearchParams(window.location.search);
@@ -1029,7 +1288,24 @@ export function mountPreviewUi(root?: HTMLElement | null, options: PreviewUiOpti
   const urlAcc = params.get("account");
   const urlPage = parsePreviewPage(params.get("page"));
   let currentPage: PreviewPage = options.initialPage ?? urlPage ?? "chat";
-  let settingsTab: PreviewSettingsTab = "general";
+  const urlTab = params.get("tab") as PreviewSettingsTab | null;
+  let settingsTab: PreviewSettingsTab =
+    urlTab && ["general", "appearance", "automation", "integrations", "network"].includes(urlTab)
+      ? urlTab
+      : "general";
+  const mcpFtsState: PreviewMcpFtsState = {
+    mcpEnabled: params.get("mcp") === "on",
+    mcpRunning: params.get("mcp") === "on",
+    mcpPort: 19732,
+    mcpRequireConfirm: true,
+    mcpShowToken: false,
+    ftsEnabled: params.get("fts") !== "off",
+    ftsExists: params.get("fts") !== "cleared",
+    ftsIndexedDocs: 1284,
+    ftsSizeBytes: 428_646,
+  };
+  let csQuery = params.get("q") || "配额 MCP";
+  let csScope: "all" | "direct" | "group" | "note" = "all";
   let activeAccountId =
     options.initialAccountId ??
     (urlAcc && accounts.some((a) => a.id === urlAcc) ? urlAcc : accounts[0].id);
@@ -1189,7 +1465,7 @@ export function mountPreviewUi(root?: HTMLElement | null, options: PreviewUiOpti
         ? `<div class="wx-list-scroll account-list">${renderPreviewProxyMiddle()}</div>`
         : currentPage === "notebook"
           ? `<div class="wx-list-scroll account-list">${renderPreviewNotebookMiddle()}</div>`
-          : currentPage === "chat"
+          : currentPage === "chat" || currentPage === "cross-search" || currentPage === "mcp-confirm"
             ? `
             <div class="sd-sidebar-filters" role="tablist" aria-label="账号筛选">
               <button class="sd-filter-chip ${currentFilter === "all" ? "active" : ""}" data-preview-filter="all" type="button">全部 <span class="sd-filter-count">${accounts.length}</span></button>
@@ -1291,10 +1567,20 @@ export function mountPreviewUi(root?: HTMLElement | null, options: PreviewUiOpti
           </main>`;
 
   const settingsOverlayHtml =
-    currentPage === "settings" ? renderPreviewSettingsOverlay(settingsTab) : "";
+    currentPage === "settings"
+      ? renderPreviewSettingsOverlay(settingsTab, mcpFtsState)
+      : currentPage === "cross-search"
+        ? renderPreviewCrossSearchOverlay(mcpFtsState, csQuery, csScope)
+        : currentPage === "mcp-confirm"
+          ? renderPreviewMcpConfirmOverlay()
+          : "";
 
   const showMiddleCol =
-    currentPage === "chat" || currentPage === "proxy" || currentPage === "notebook";
+    currentPage === "chat" ||
+    currentPage === "cross-search" ||
+    currentPage === "mcp-confirm" ||
+    currentPage === "proxy" ||
+    currentPage === "notebook";
 
     host.innerHTML = `
       <div class="desktop-shell wx-desktop sd-preview-shell ${pageShellClass}">
@@ -1317,6 +1603,10 @@ export function mountPreviewUi(root?: HTMLElement | null, options: PreviewUiOpti
             </div>
           </div>
           <div class="glass-topbar-right">
+            <button class="lg-topbar-chip ${currentPage === "cross-search" ? "active sd-sage-btn" : "sd-wood-btn"}" data-preview-page="cross-search" type="button">
+              <span class="sd-px-icon">${ICON_SEARCH}</span>
+              <span>跨号搜索</span>
+            </button>
             <button class="lg-topbar-chip sd-terracotta-btn" data-action="quick-broadcast" type="button">
               <span class="sd-px-icon">${ICON_BROADCAST}</span>
               <span>一键群发</span>
@@ -1554,9 +1844,80 @@ export function mountPreviewUi(root?: HTMLElement | null, options: PreviewUiOpti
           notebook: "笔记本",
           matrix: "账号矩阵",
           settings: "设置",
+          "cross-search": "跨账号本地搜索",
+          "mcp-confirm": "本地 MCP 写操作确认",
         };
         showToast(`已切换：${labels[pg]}`);
       });
+    });
+
+    host.querySelector<HTMLInputElement>("#settings-mcp-enabled")?.addEventListener("change", (ev) => {
+      mcpFtsState.mcpEnabled = (ev.currentTarget as HTMLInputElement).checked;
+      mcpFtsState.mcpRunning = mcpFtsState.mcpEnabled;
+      render();
+      showToast(mcpFtsState.mcpEnabled ? "本地 MCP 服务端已启动（127.0.0.1:19732）" : "本地 MCP 服务端已关闭");
+    });
+    host.querySelector<HTMLInputElement>("#settings-mcp-confirm-write")?.addEventListener("change", (ev) => {
+      mcpFtsState.mcpRequireConfirm = (ev.currentTarget as HTMLInputElement).checked;
+      render();
+    });
+    host.querySelector("#settings-mcp-toggle-token-btn")?.addEventListener("click", () => {
+      mcpFtsState.mcpShowToken = !mcpFtsState.mcpShowToken;
+      render();
+    });
+    host.querySelector<HTMLInputElement>("#settings-fts-enabled")?.addEventListener("change", (ev) => {
+      mcpFtsState.ftsEnabled = (ev.currentTarget as HTMLInputElement).checked;
+      render();
+      showToast(mcpFtsState.ftsEnabled ? "FTS5 全文索引已开启" : "FTS5 索引已关闭，切换为实时扫描");
+    });
+    host.querySelector("#settings-fts-clear-btn")?.addEventListener("click", () => {
+      mcpFtsState.ftsExists = false;
+      render();
+      showToast("已清除本地 FTS5 索引");
+    });
+    host.querySelector("#settings-fts-rebuild-btn")?.addEventListener("click", () => {
+      mcpFtsState.ftsExists = true;
+      render();
+      showToast("已完成 FTS5 索引重建（1,284 条）");
+    });
+    host.querySelector("#settings-open-cross-search-btn")?.addEventListener("click", () => {
+      currentPage = "cross-search";
+      render();
+    });
+    host.querySelector("#cs-close-btn")?.addEventListener("click", () => {
+      currentPage = "chat";
+      render();
+    });
+    host.querySelectorAll<HTMLButtonElement>("[data-cs-scope]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sc = btn.dataset.csScope as "all" | "direct" | "group" | "note" | undefined;
+        if (sc) {
+          csScope = sc;
+          render();
+        }
+      });
+    });
+    host.querySelector<HTMLInputElement>("#cs-fts-toggle-checkbox")?.addEventListener("change", (ev) => {
+      mcpFtsState.ftsEnabled = (ev.currentTarget as HTMLInputElement).checked;
+      render();
+    });
+    host.querySelector("#cs-fts-clear-btn")?.addEventListener("click", () => {
+      mcpFtsState.ftsExists = false;
+      render();
+    });
+    host.querySelector("#cs-fts-rebuild-btn")?.addEventListener("click", () => {
+      mcpFtsState.ftsExists = true;
+      render();
+    });
+    host.querySelector("#mcp-confirm-allow-btn")?.addEventListener("click", () => {
+      currentPage = "chat";
+      render();
+      showToast("已允许执行 MCP broadcast（4 个账号）");
+    });
+    host.querySelector("#mcp-confirm-deny-btn")?.addEventListener("click", () => {
+      currentPage = "chat";
+      render();
+      showToast("已拒绝本地 MCP 写操作", true);
     });
 
     host.querySelectorAll<HTMLElement>("[data-preview-settings-tab]").forEach((btn) => {

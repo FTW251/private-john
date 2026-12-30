@@ -326,6 +326,8 @@ export const english = {
   "已登录": "Signed in",
   "未登录": "Signed out",
   "全选": "Select all",
+  "一键全选": "Select all",
+  "一键取消": "Clear all",
   "清空": "Clear",
   "同步 / 导出账号：{0}": "Sync or export accounts: {0}",
   "上传密文中...": "Uploading encrypted data...",

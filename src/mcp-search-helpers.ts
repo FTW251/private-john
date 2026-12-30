@@ -384,9 +384,9 @@ export function renderCrossAccountSearchModalHtml(params: CrossSearchModalRender
 
   const scopeTabs: Array<{ id: "all" | "direct" | "group" | "note"; label: string; count: number }> = [
     { id: "all", label: "全部", count: counts.all },
-    { id: "direct", label: "单聊消息", count: counts.direct },
-    { id: "group", label: "群聊消息", count: counts.group },
-    { id: "note", label: "全局笔记", count: counts.note },
+    { id: "direct", label: "单聊", count: counts.direct },
+    { id: "group", label: "群聊", count: counts.group },
+    { id: "note", label: "笔记", count: counts.note },
   ];
 
   const filteredAccounts = params.providerId
@@ -484,19 +484,24 @@ export function renderCrossAccountSearchModalHtml(params: CrossSearchModalRender
         </div>
 
         <div class="cs-filters-bar">
-          <div class="cs-scope-tabs" role="tablist">
+          <div class="cs-scope-tabs" role="tablist" aria-label="搜索范围">
             ${scopeTabs
               .map(
-                (tab) => `
+                (tab) => {
+                  const active = params.scope === tab.id;
+                  return `
                   <button
-                    class="sd-filter-chip ${params.scope === tab.id ? "active" : ""}"
+                    class="cs-scope-pill${active ? " is-active" : ""}"
                     data-cs-scope="${tab.id}"
                     type="button"
+                    role="tab"
+                    aria-selected="${active ? "true" : "false"}"
                   >
-                    ${tab.label}
-                    ${params.query.trim() ? `<span class="sd-filter-count">${tab.count}</span>` : ""}
+                    <span class="cs-scope-pill-label">${tab.label}</span>
+                    ${params.query.trim() ? `<span class="cs-scope-pill-count">${tab.count}</span>` : ""}
                   </button>
-                `
+                `;
+                }
               )
               .join("")}
           </div>
