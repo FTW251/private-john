@@ -548,9 +548,9 @@ impl Database {
 
   fn save(&mut self, store: &mut AccountsStoreFile, messages: MessageWrites<'_>) -> DbResult<()> {
     prepare_topics(store);
-    if matches!(messages, MessageWrites::All) {
-      self.filter_history(store)?;
-    }
+    // 所有写入模式（All / Only / Unchanged）均执行归档冲突过滤，防止与冷历史同 ID 时
+    // ON CONFLICT UPDATE position 在 0..start 区间制造永久空洞。
+    self.filter_history(store)?;
     let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let writer = Writer { connection: &transaction, old: &self.index, next: Index::default(), messages };
     let next = writer.write(store)?;
@@ -959,5 +959,95 @@ mod tests {
     let (_reopened2, restored2, notice3) = AccountStorage::open(&legacy);
     assert!(notice3.is_none());
     assert!(restored2.deleted_notes.is_empty());
+  }
+
+  #[test]
+  fn legacy_json_with_orphans_duplicate_notes_and_cloud_account_migrates_cleanly() {
+    let dir = TempDir::new("legacy-cleanup");
+    let legacy = dir.0.join("accounts.json");
+    let raw = serde_json::json!({
+      "version": 2,
+      "accounts": [
+        {
+          "providerId": "muse",
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "alias": "Muse主力"
+        }
+      ],
+      "cueDirectChats": [
+        {
+          "providerId": "muse",
+          "accountUuid": "00000000-0000-4000-8000-000000000001",
+          "messages": [],
+          "archivedTopics": []
+        },
+        {
+          "providerId": "muse",
+          "accountUuid": "00000000-0000-4000-8000-000000000999",
+          "messages": [],
+          "archivedTopics": []
+        }
+      ],
+      "notes": [
+        {
+          "id": "n-1",
+          "title": "笔记1",
+          "content": "内容1",
+          "tags": [],
+          "pinned": false,
+          "createdAtMs": 1000,
+          "updatedAtMs": 1000
+        },
+        {
+          "id": "n-1",
+          "title": "重复笔记",
+          "content": "重复",
+          "tags": [],
+          "pinned": false,
+          "createdAtMs": 1001,
+          "updatedAtMs": 1001
+        }
+      ],
+      "cloudAccount": {
+        "username": "alice",
+        "serverUrl": "https://sync.example.com",
+        "accessToken": "tok-secret-1",
+        "deviceId": "dev-1"
+      }
+    });
+    fs::write(&legacy, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+    let (storage, store, notice) = AccountStorage::open(&legacy);
+    assert!(notice.is_none(), "unexpected notice: {notice:?}");
+    assert!(storage.error().is_none());
+    assert_eq!(store.cue_direct_chats.len(), 1);
+    assert_eq!(store.notes.len(), 1);
+    assert_eq!(store.cloud_account.username, "alice");
+    assert_eq!(store.cloud_account.access_token, "tok-secret-1");
+  }
+
+  #[test]
+  fn message_writes_only_deduplicates_cold_history_without_gap() {
+    let dir = TempDir::new("only-dedup");
+    let legacy = dir.0.join("accounts.json");
+    let (mut storage, mut store, _) = AccountStorage::open(&legacy);
+
+    let msgs: Vec<GroupChatMessage> = (0..130)
+      .map(|i| make_msg(&format!("m{i}"), "user", &format!("msg-{i}"), GroupReplyStatus::Done))
+      .collect();
+    store.group_chats.push(make_group("g1", msgs));
+    storage.save(&mut store, MessageWrites::All).unwrap();
+    assert_eq!(storage.history_starts().get("group:g1").copied(), Some(10));
+
+    // Re-inject archived cold-history message m2 and save with MessageWrites::Only("m2")
+    store.group_chats[0]
+      .messages
+      .push(make_msg("m2", "user", "msg-2-dup", GroupReplyStatus::Done));
+    storage.save(&mut store, MessageWrites::Only("m2")).unwrap();
+
+    // History range 0..start must remain contiguous with no gaps
+    let page = AccountStorage::history(&dir.0, "group:g1", 10).unwrap();
+    assert_eq!(page.len(), 10);
+    assert_eq!(page[2].id, "m2");
   }
 }
