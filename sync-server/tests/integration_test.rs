@@ -321,3 +321,195 @@ async fn login_dedups_same_device_id_and_stale_offline_same_platform() {
 
   let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn change_password_reset_e2ee_and_login_rate_limit_work() {
+  let (base, dir) = spawn_test_server(RegisterMode::True, None).await;
+  let http = reqwest::Client::new();
+
+  let reg: Value = http
+    .post(format!("{base}/v1/auth/register"))
+    .json(&json!({
+      "username": "bob",
+      "password": "oldpassword123",
+      "deviceName": "Desktop",
+      "platform": "macos"
+    }))
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+  let tok1 = reg["accessToken"].as_str().unwrap().to_string();
+
+  let login2: Value = http
+    .post(format!("{base}/v1/auth/login"))
+    .json(&json!({
+      "username": "bob",
+      "password": "oldpassword123",
+      "deviceName": "Phone",
+      "platform": "ios"
+    }))
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+  let tok2 = login2["accessToken"].as_str().unwrap().to_string();
+
+  // Seed snapshot, event, and blob
+  let put_snap = http
+    .put(format!("{base}/v1/snapshot"))
+    .bearer_auth(&tok1)
+    .json(&json!({ "payload": "enc-snap-v1" }))
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(put_snap.status().as_u16(), 200);
+
+  let post_ev = http
+    .post(format!("{base}/v1/events"))
+    .bearer_auth(&tok1)
+    .json(&json!({
+      "events": [{
+        "eventId": "ev_reset_1",
+        "kind": "note_upsert",
+        "entityId": "n1",
+        "ciphertext": "enc-ev"
+      }]
+    }))
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(post_ev.status().as_u16(), 200);
+
+  let blob_bytes = b"enc-blob-to-clear".to_vec();
+  let blob_sha = format!("{:x}", Sha256::digest(&blob_bytes));
+  let put_blob = http
+    .put(format!("{base}/v1/blobs/{blob_sha}"))
+    .bearer_auth(&tok1)
+    .body(blob_bytes)
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(put_blob.status().as_u16(), 200);
+
+  // Reset E2EE clears snapshot, events, and blobs
+  let reset_res = http
+    .post(format!("{base}/v1/sync/reset-e2ee"))
+    .bearer_auth(&tok1)
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(reset_res.status().as_u16(), 200);
+
+  let snap_after: Value = http
+    .get(format!("{base}/v1/snapshot"))
+    .bearer_auth(&tok1)
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+  assert_eq!(snap_after["exists"], json!(false));
+
+  let ev_after: Value = http
+    .get(format!("{base}/v1/events?since=0"))
+    .bearer_auth(&tok1)
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+  assert_eq!(ev_after["events"].as_array().unwrap().len(), 0);
+
+  let head_blob = http
+    .head(format!("{base}/v1/blobs/{blob_sha}"))
+    .bearer_auth(&tok1)
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(head_blob.status().as_u16(), 404);
+
+  // Change password rejects wrong oldPassword, succeeds with right one and revokes other device
+  let bad_chg = http
+    .post(format!("{base}/v1/auth/change-password"))
+    .bearer_auth(&tok1)
+    .json(&json!({
+      "oldPassword": "wrongpassword",
+      "newPassword": "newpassword456"
+    }))
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(bad_chg.status().as_u16(), 401);
+
+  let ok_chg = http
+    .post(format!("{base}/v1/auth/change-password"))
+    .bearer_auth(&tok1)
+    .json(&json!({
+      "oldPassword": "oldpassword123",
+      "newPassword": "newpassword456"
+    }))
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(ok_chg.status().as_u16(), 200);
+
+  // Other device token tok2 is revoked, tok1 remains valid
+  let tok2_check = http
+    .get(format!("{base}/v1/auth/devices"))
+    .bearer_auth(&tok2)
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(tok2_check.status().as_u16(), 401);
+  let tok1_check = http
+    .get(format!("{base}/v1/auth/devices"))
+    .bearer_auth(&tok1)
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(tok1_check.status().as_u16(), 200);
+
+  // Old password no longer logs in; new password works
+  let old_login = http
+    .post(format!("{base}/v1/auth/login"))
+    .json(&json!({ "username": "bob", "password": "oldpassword123" }))
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(old_login.status().as_u16(), 401);
+
+  let new_login = http
+    .post(format!("{base}/v1/auth/login"))
+    .json(&json!({ "username": "bob", "password": "newpassword456" }))
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(new_login.status().as_u16(), 200);
+
+  // Rate limiting triggers after 10 consecutive failures
+  for _ in 0..10 {
+    let r = http
+      .post(format!("{base}/v1/auth/login"))
+      .json(&json!({ "username": "bob", "password": "wrong-attempt" }))
+      .send()
+      .await
+      .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+  }
+  let limited = http
+    .post(format!("{base}/v1/auth/login"))
+    .json(&json!({ "username": "bob", "password": "newpassword456" }))
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(limited.status().as_u16(), 429);
+
+  let _ = std::fs::remove_dir_all(&dir);
+}
