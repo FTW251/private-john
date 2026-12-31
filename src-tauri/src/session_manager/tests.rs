@@ -6,10 +6,14 @@
       provider_id,
       uuid: uuid.to_string(),
       alias: alias.to_string(),
+      account_email: None,
+      group_name: None,
       created_at_ms: 1,
       auto_alias: false,
       proxy_url: None,
       proxy_via_relay: false,
+      proxy_relay_url: None,
+      proxy_skip_system_proxy: false,
       proxy_pool_id: None,
       proxy_pool_node_id: None,
       proxy_session_nonce: None,
@@ -25,6 +29,7 @@
       lightweight_chat: false,
       cue_agents: Vec::new(),
       active_cue_agent_uid: None,
+      video_quota_cooldown_until_ms: None,
     }
   }
 
@@ -341,6 +346,7 @@
         cue_agent_uid: None,
         work_note: "个人长期工作笔记：优先核对锁顺序".to_string(),
         work_note_updated_at_ms: 100,
+        muse_session_mode: None,
       }],
       workflow_mode: GroupWorkflowMode::Parallel,
       max_relay_hops: 2,
@@ -352,6 +358,7 @@
       task_cards: Vec::new(),
       relay_templates: Vec::new(),
       automation: Default::default(),
+      muse_session_mode: None,
       messages: vec![
         GroupChatMessage {
           id: "msg-old-removed".to_string(),
@@ -528,6 +535,7 @@
       cue_agent_uid: None,
       work_note: String::new(),
       work_note_updated_at_ms: 0,
+      muse_session_mode: None,
     }];
     mgr
       .update_group_knowledge(
@@ -535,6 +543,7 @@
         "新上下文：已通过压力测试".to_string(),
         new_skill,
         new_roles,
+        None,
       )
       .await
       .unwrap();
@@ -606,6 +615,7 @@
         Some("deepseek".to_string()),
         Some(false),
         Some(false),
+        None,
       )
       .await
       .expect("create api agent");
@@ -622,6 +632,7 @@
         String::new(),
         "claude".to_string(),
         vec!["-p".to_string()],
+        None,
         None,
         None,
         None,
@@ -713,6 +724,7 @@
         task_cards: Vec::new(),
         relay_templates: Vec::new(),
         automation: Default::default(),
+        muse_session_mode: None,
       });
     }
 
@@ -876,6 +888,7 @@
       task_cards: Vec::new(),
       relay_templates: Vec::new(),
       automation: Default::default(),
+      muse_session_mode: None,
     });
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
 
@@ -1008,6 +1021,7 @@
       task_cards: Vec::new(),
       relay_templates: Vec::new(),
       automation: Default::default(),
+      muse_session_mode: None,
     });
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
 
@@ -1142,6 +1156,7 @@
         task_cards: Vec::new(),
         relay_templates: Vec::new(),
         automation: Default::default(),
+        muse_session_mode: None,
       }],
       external_agents: Vec::new(),
       cue_direct_chats: Vec::new(),
@@ -1175,6 +1190,7 @@
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
         last_used_ms: 1,
+        proxy_timeout_deadline_ms: 0,
         alive_flag: Arc::new(AtomicBool::new(true)),
         suspended: Arc::new(AtomicBool::new(false)),
       },
@@ -1343,6 +1359,7 @@
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
         last_used_ms: 1,
+        proxy_timeout_deadline_ms: 0,
         alive_flag: Arc::new(AtomicBool::new(true)),
         suspended: Arc::new(AtomicBool::new(false)),
       },
@@ -1555,6 +1572,7 @@
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
         last_used_ms: 1,
+        proxy_timeout_deadline_ms: 0,
         alive_flag: Arc::new(AtomicBool::new(true)),
         suspended: Arc::new(AtomicBool::new(false)),
       },
@@ -1657,6 +1675,7 @@
       task_cards: Vec::new(),
       relay_templates: Vec::new(),
       automation: Default::default(),
+      muse_session_mode: None,
     });
 
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
@@ -1765,6 +1784,7 @@
       task_cards: Vec::new(),
       relay_templates: Vec::new(),
       automation: Default::default(),
+      muse_session_mode: None,
     });
 
     // 撤销 append 恢复原文
@@ -1838,6 +1858,7 @@
       allow_always_scope: None,
       input_mode: None,
       input_placeholder: None,
+      account_key: None,
       summary: summary.to_string(),
       options: vec![
         DirectApprovalOption {
@@ -2091,6 +2112,7 @@
       task_cards: Vec::new(),
       relay_templates: Vec::new(),
       automation: Default::default(),
+      muse_session_mode: None,
       messages: vec![
         GroupChatMessage {
           id: "u1".to_string(),
@@ -2491,6 +2513,7 @@
       allow_always_scope: None,
       input_mode: None,
       input_placeholder: None,
+      account_key: None,
       summary: "是否允许执行命令".to_string(),
       options: vec![
         DirectApprovalOption {
@@ -2533,4 +2556,120 @@
     let preview = cached[0].text_preview.as_deref().unwrap_or("");
     assert_eq!(preview.chars().count(), 1500);
     let _ = std::fs::remove_dir_all(&tmp);
+  }
+
+  #[test]
+  fn group_followup_inherits_task_traces_root_and_deduplicates_commander_workers() {
+    let worker_key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: "00000000-0000-4000-8000-000000000801".to_string(),
+    };
+    let mut worker_task = GroupReplyTask::new("u-cmd-1", "生成报告", GroupTaskKind::CommanderWorker);
+    worker_task.instruction = Some("原始指令".to_string());
+    worker_task.worker_label = Some(("A".to_string(), "Muse-A".to_string()));
+    worker_task.submission_unconfirmed = true;
+    worker_task.has_dispatch = true;
+
+    let parent_msg = GroupChatMessage {
+      id: "m-worker-1".to_string(),
+      role: "assistant".to_string(),
+      sender: Some(worker_key.clone()),
+      sender_name: "Muse-A".to_string(),
+      content: "第一段输出".to_string(),
+      created_at_ms: 10,
+      status: GroupReplyStatus::Done,
+      targets: Vec::new(),
+      error: None,
+      stage_label: Some("方案初稿".to_string()),
+      hop_depth: 1,
+      auto_routed_channel: None,
+      media: Vec::new(),
+      pending_approval: None,
+      remote_id: None,
+      note_actions: Vec::new(),
+      reply_to_id: None,
+      task: Some(Box::new(worker_task)),
+    };
+
+    let inherited = SessionManager::inherit_group_followup_task(&parent_msg)
+      .expect("followup must inherit parent task");
+    assert_eq!(inherited.kind, GroupTaskKind::CommanderWorker);
+    assert_eq!(inherited.user_msg_id, "u-cmd-1");
+    assert_eq!(inherited.worker_label, Some(("A".to_string(), "Muse-A".to_string())));
+    assert!(inherited.instruction.is_none());
+    assert!(!inherited.submission_unconfirmed);
+    assert!(!inherited.has_dispatch);
+
+    let followup_msg = GroupChatMessage {
+      id: "m-worker-1-followup".to_string(),
+      role: "assistant".to_string(),
+      sender: Some(worker_key.clone()),
+      sender_name: "Muse-A".to_string(),
+      content: "执行桌面操作后的最终结果".to_string(),
+      created_at_ms: 20,
+      status: GroupReplyStatus::Done,
+      targets: Vec::new(),
+      error: None,
+      stage_label: Some("已执行桌面操作，等待继续…".to_string()),
+      hop_depth: 1,
+      auto_routed_channel: None,
+      media: Vec::new(),
+      pending_approval: None,
+      remote_id: None,
+      note_actions: Vec::new(),
+      reply_to_id: Some("m-worker-1".to_string()),
+      task: Some(inherited),
+    };
+
+    let group = GroupChatRecord {
+      id: "g-followup-test".to_string(),
+      name: "追问恢复群".to_string(),
+      members: vec![worker_key],
+      created_at_ms: 1,
+      messages: vec![parent_msg, followup_msg],
+      shared_context: String::new(),
+      shared_skills: Vec::new(),
+      member_roles: Vec::new(),
+      workflow_mode: GroupWorkflowMode::Commander,
+      max_relay_hops: 2,
+      commander: None,
+      thread_bindings: Vec::new(),
+      cross_member_context: true,
+      allow_relay_return: true,
+      max_revisits_per_member: 3,
+      task_cards: Vec::new(),
+      relay_templates: Vec::new(),
+      automation: Default::default(),
+      muse_session_mode: None,
+    };
+
+    let root = SessionManager::resolve_root_group_task_message(&group, &group.messages[1]);
+    assert_eq!(root.id, "m-worker-1");
+    assert_eq!(root.stage_label.as_deref(), Some("方案初稿"));
+    assert!(SessionManager::is_assistant_followup_msg(&group, &group.messages[1]));
+    assert!(!SessionManager::is_assistant_followup_msg(&group, &group.messages[0]));
+
+    let results = SessionManager::commander_worker_results(&group, "u-cmd-1", 1)
+      .expect("commander worker results should aggregate without duplicating followup");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].0, "A");
+    let combined_text = results[0].2.as_ref().expect("ok result");
+    assert!(combined_text.contains("第一段输出"));
+    assert!(combined_text.contains("执行桌面操作后的最终结果"));
+  }
+
+  #[test]
+  fn group_pipeline_guard_refcounts_overlapping_hops() {
+    let temp_dir = std::env::temp_dir().join(format!("maam-pipe-guard-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let mgr = SessionManager::new(temp_dir.clone());
+    assert!(!mgr.is_group_task_pipeline_active("g1", "u1"));
+    let g1 = mgr.enter_group_pipeline("g1", "u1");
+    assert!(mgr.is_group_task_pipeline_active("g1", "u1"));
+    let g2 = mgr.enter_group_pipeline("g1", "u1");
+    drop(g1);
+    assert!(mgr.is_group_task_pipeline_active("g1", "u1"));
+    drop(g2);
+    assert!(!mgr.is_group_task_pipeline_active("g1", "u1"));
+    let _ = std::fs::remove_dir_all(&temp_dir);
   }
