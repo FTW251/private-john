@@ -883,6 +883,14 @@ class AccountWebActivity : AppCompatActivity() {
                 const isDomLoginSuspected =
                   (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && hasVisibleLoginInput()) ||
                   (!hasChatComposer && /登录或创建账户|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple/i.test(bodyText));
+                const isLikelyAuth403Body = (ct, body) => {
+                  const lowCt = String(ct || '').toLowerCase();
+                  const text = String(body || '');
+                  if (lowCt.includes('text/html') || /<!doctype\s+html|<html\b|cf-browser-verification|just a moment|challenge-platform/i.test(text)) {
+                    return false;
+                  }
+                  return /"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"|unauthenticated|unauthorized|session_expired|not_authenticated/i.test(text);
+                };
                 if (isDomLoginSuspected) {
                   if (host.endsWith('muse.ai')) {
                     const mState = window.__maamMuseAuth || (window.__maamMuseAuth = { status: 'unknown', checkedAt: 0, inflight: false });
@@ -894,10 +902,14 @@ class AccountWebActivity : AppCompatActivity() {
                         method: 'POST',
                         credentials: 'include',
                         cache: 'no-store'
-                      }).then(r => {
+                      }).then(async r => {
                         mState.checkedAt = Date.now();
-                        if (r && (r.status === 401 || r.status === 403)) {
+                        if (r && r.status === 401) {
                           mState.status = 'invalid';
+                        } else if (r && r.status === 403) {
+                          const ct = (r.headers && r.headers.get('content-type')) || '';
+                          const body = await r.text().catch(() => '');
+                          mState.status = isLikelyAuth403Body(ct, body) ? 'invalid' : 'proxy_error';
                         } else if (r && r.ok) {
                           mState.status = 'ok';
                         }
@@ -929,14 +941,27 @@ class AccountWebActivity : AppCompatActivity() {
                     fetchFn.call(window, 'https://www.doubao.com/passport/account/info/v2/?aid=1068172', {
                       credentials: 'include',
                       cache: 'no-store'
-                    }).then(r => (r && r.ok ? r.json() : null)).then(j => {
+                    }).then(async r => {
                       dbState.checkedAt = Date.now();
+                      if (!r) return;
+                      if (r.status === 401) {
+                        dbState.status = 'invalid';
+                        return;
+                      }
+                      if (r.status === 403) {
+                        const ct = (r.headers && r.headers.get('content-type')) || '';
+                        const body = await r.text().catch(() => '');
+                        dbState.status = isLikelyAuth403Body(ct, body) ? 'invalid' : 'proxy_error';
+                        return;
+                      }
+                      if (!r.ok) return;
+                      const j = await r.json().catch(() => null);
                       const uid = j && j.data && j.data.user_id_str ? String(j.data.user_id_str).trim() : '';
                       if (j && j.message === 'success' && uid) {
                         dbState.status = 'ok';
                         dbState.name = String(j.data.screen_name || j.data.name || j.data.mobile || '').trim();
                         dbState.avatar = String(j.data.avatar_url || '').trim();
-                      } else {
+                      } else if (j) {
                         dbState.status = 'invalid';
                       }
                     }).catch(() => {
