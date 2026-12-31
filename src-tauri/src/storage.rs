@@ -1955,6 +1955,8 @@ pub struct AccountsStoreFile {
   pub prompt_templates: Vec<PromptTemplate>,
   #[serde(default)]
   pub notes: Vec<NoteRecord>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_notes: BTreeMap<String, u64>,
   #[serde(default)]
   pub cloud_account: CloudAccountSession,
   #[serde(default)]
@@ -1975,6 +1977,7 @@ impl Default for AccountsStoreFile {
       custom_providers: Vec::new(),
       prompt_templates: default_prompt_templates(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: CloudAccountSession::default(),
       settings: AppSettings::default(),
     }
@@ -3792,6 +3795,12 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
     notes.truncate(500);
   }
 
+  let deleted_notes: BTreeMap<String, u64> = root
+    .get("deletedNotes")
+    .or_else(|| root.get("deleted_notes"))
+    .and_then(|v| serde_json::from_value::<BTreeMap<String, u64>>(v.clone()).ok())
+    .unwrap_or_default();
+
   Ok((
     AccountsStoreFile {
       version: STORE_VERSION,
@@ -3805,6 +3814,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       custom_providers,
       prompt_templates,
       notes,
+      deleted_notes,
       cloud_account: CloudAccountSession::default(),
       settings,
     },
