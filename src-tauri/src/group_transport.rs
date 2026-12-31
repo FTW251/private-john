@@ -897,6 +897,7 @@ where
     }
   };
   let mut consecutive_failures: u32 = 0;
+  let mut consecutive_denials: u32 = 0;
   let mut last_call_sig: Option<String> = None;
   let mut repeat_count: u32 = 0;
 
@@ -1151,6 +1152,8 @@ where
       };
 
       if !approved {
+        consecutive_failures += 1;
+        consecutive_denials += 1;
         trace_log.push(format!("• [步骤 {step}] 已拒绝：{compact_summary}"));
         let step_lbl = format_step_label(step, current_limit);
         on_progress(
@@ -1159,6 +1162,15 @@ where
           format!("已拒绝：{compact_summary}"),
           format!("{loop_action_prefix}（{step_lbl}）：已拒绝 {compact_summary}"),
         );
+        if consecutive_denials >= 2 || consecutive_failures >= 5 {
+          return Ok(format!(
+            "{}\n\n用户已连续拒绝操作（{}），已自动熔断停止重试等待你的指示。",
+            trace_log.join("\n"),
+            compact_summary
+          )
+          .trim()
+          .to_string());
+        }
         messages.push(serde_json::json!({
           "role": "tool",
           "tool_call_id": call_id,
@@ -1228,6 +1240,7 @@ where
       match exec_res {
         Ok(out) => {
           consecutive_failures = 0;
+          consecutive_denials = 0;
           trace_log.push(format!("• [步骤 {step}] {compact_summary}"));
           if let Some(file_entry) = out.outbound_file {
             if !sent_files.iter().any(|(p, _)| p == &file_entry.0) {
@@ -1260,6 +1273,17 @@ where
         Err(err) => {
           consecutive_failures += 1;
           trace_log.push(format!("• [步骤 {step}] 失败：{compact_summary} ({err})"));
+          if mcp_binding.is_some()
+            && crate::mcp_bridge::is_mcp_confirmation_rejected_or_timed_out(&err)
+          {
+            return Ok(format!(
+              "{}\n\nMCP 工具写操作未通过确认或超时取消（{}），已立即熔断停止重试。",
+              trace_log.join("\n"),
+              err
+            )
+            .trim()
+            .to_string());
+          }
           if consecutive_failures >= 5 {
             return Ok(format!(
               "{}\n\n连续 5 次工具执行失败（最近一次：{err}），已自动停下等待你的指示。",
