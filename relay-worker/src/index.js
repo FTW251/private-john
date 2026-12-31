@@ -2,6 +2,8 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_CLOUD_BYTES = 8 * 1024 * 1024;
 const CLOUD_CHUNK_CHARS = 64 * 1024;
 const CLOUD_STORAGE_BATCH = 128;
+const CLOUD_AUTH_MAX_FAILURES = 10;
+const CLOUD_AUTH_WINDOW_MS = 5 * 60 * 1000;
 const HEX_ID_RE = /^[a-f0-9]{24,64}$/;
 const SLOT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -36,10 +38,80 @@ function timingSafeEqualHex(a, b) {
   return diff === 0;
 }
 
+function cloudChunkKey(version, idx) {
+  return version > 0 ? `cloud:v:${version}:chunk:${idx}` : `cloud:chunk:${idx}`;
+}
+
 export class RelayDropDO {
   constructor(state, env) {
     this.state = state;
     this.env = env;
+    this.cloudWriteQueue = Promise.resolve();
+    this.activeCloudReaders = new Map();
+    this.deferredCleanupVersions = new Map();
+    this.cloudAuthFailures = [];
+  }
+
+  enqueueCloudMutation(fn) {
+    const run = this.cloudWriteQueue.then(fn, fn);
+    this.cloudWriteQueue = run.then(
+      () => {},
+      () => {}
+    );
+    return run;
+  }
+
+  isCloudAuthRateLimited() {
+    const now = Date.now();
+    this.cloudAuthFailures = this.cloudAuthFailures.filter(
+      (ts) => now - ts < CLOUD_AUTH_WINDOW_MS
+    );
+    return this.cloudAuthFailures.length >= CLOUD_AUTH_MAX_FAILURES;
+  }
+
+  recordCloudAuthFailure() {
+    const now = Date.now();
+    this.cloudAuthFailures = this.cloudAuthFailures.filter(
+      (ts) => now - ts < CLOUD_AUTH_WINDOW_MS
+    );
+    this.cloudAuthFailures.push(now);
+  }
+
+  clearCloudAuthFailures() {
+    this.cloudAuthFailures = [];
+  }
+
+  async deleteVersionChunks(version, chunkCount) {
+    if (!Number.isInteger(chunkCount) || chunkCount <= 0) return;
+    const keys = [];
+    for (let i = 0; i < chunkCount; i += 1) {
+      keys.push(cloudChunkKey(version, i));
+    }
+    for (let offset = 0; offset < keys.length; offset += CLOUD_STORAGE_BATCH) {
+      await this.state.storage.delete(keys.slice(offset, offset + CLOUD_STORAGE_BATCH));
+    }
+  }
+
+  async flushDeferredCleanups() {
+    for (const [ver, count] of Array.from(this.deferredCleanupVersions.entries())) {
+      if ((this.activeCloudReaders.get(ver) || 0) === 0) {
+        this.deferredCleanupVersions.delete(ver);
+        try {
+          await this.deleteVersionChunks(ver, count);
+        } catch {
+          // 忽略旧分片清理失败，下次写入继续清理
+        }
+      }
+    }
+  }
+
+  scheduleOldVersionCleanup(version, chunkCount) {
+    if (!Number.isInteger(chunkCount) || chunkCount <= 0) return;
+    if ((this.activeCloudReaders.get(version) || 0) > 0) {
+      this.deferredCleanupVersions.set(version, chunkCount);
+      return;
+    }
+    void this.deleteVersionChunks(version, chunkCount).catch(() => {});
   }
 
   async alarm() {
@@ -51,41 +123,72 @@ export class RelayDropDO {
   }
 
   async verifyCloudToken(request, storedMeta, allowUnbound) {
+    if (this.isCloudAuthRateLimited()) {
+      return { ok: false, rateLimited: true };
+    }
     const token = (request.headers.get("x-sync-token") || "").trim();
     if (token.length < 8 || token.length > 256) {
+      this.recordCloudAuthFailure();
       return { ok: false };
     }
     const gotHash = await sha256Hex(token);
-    const envToken = typeof this.env?.CLOUD_SYNC_TOKEN === "string" ? this.env.CLOUD_SYNC_TOKEN.trim() : "";
+    const envToken =
+      typeof this.env?.CLOUD_SYNC_TOKEN === "string" ? this.env.CLOUD_SYNC_TOKEN.trim() : "";
     if (envToken) {
       const expectedEnvHash = await sha256Hex(envToken);
       if (!timingSafeEqualHex(gotHash, expectedEnvHash)) {
+        this.recordCloudAuthFailure();
         return { ok: false };
+      }
+      this.clearCloudAuthFailures();
+      return { ok: true, tokenHash: gotHash };
+    }
+    const allowPublicSlots =
+      String(this.env?.ALLOW_UNBOUND_SLOTS ?? "true").trim().toLowerCase() !== "false" &&
+      String(this.env?.REQUIRE_CLOUD_SYNC_TOKEN ?? "false").trim().toLowerCase() !== "true";
+    if (!storedMeta) {
+      if (!allowUnbound) {
+        return { ok: false, notFound: true };
+      }
+      if (!allowPublicSlots) {
+        return { ok: false, requireEnvToken: true };
       }
       return { ok: true, tokenHash: gotHash };
     }
-    if (!storedMeta) {
-      return allowUnbound ? { ok: true, tokenHash: gotHash } : { ok: false, notFound: true };
-    }
     if (!timingSafeEqualHex(gotHash, storedMeta.tokenHash)) {
+      this.recordCloudAuthFailure();
       return { ok: false };
     }
+    this.clearCloudAuthFailures();
     return { ok: true, tokenHash: gotHash };
   }
 
   async handleCloudRequest(request) {
     const method = request.method;
-    const meta = await this.state.storage.get("cloud:meta");
 
     if (method === "HEAD") {
+      const meta = await this.state.storage.get("cloud:meta");
       if (!meta) {
         const envCheck = await this.verifyCloudToken(request, null, true);
-        if (!envCheck.ok && typeof this.env?.CLOUD_SYNC_TOKEN === "string" && this.env.CLOUD_SYNC_TOKEN.trim()) {
+        if (envCheck.rateLimited) {
+          return new Response(null, { status: 429, headers: BASE_HEADERS });
+        }
+        if (envCheck.requireEnvToken) {
+          return new Response(null, { status: 503, headers: BASE_HEADERS });
+        }
+        if (
+          !envCheck.ok &&
+          typeof this.env?.CLOUD_SYNC_TOKEN === "string" &&
+          this.env.CLOUD_SYNC_TOKEN.trim()
+        ) {
           return new Response(null, { status: 403, headers: BASE_HEADERS });
         }
         return new Response(null, { status: 404, headers: BASE_HEADERS });
       }
       const auth = await this.verifyCloudToken(request, meta, false);
+      if (auth.rateLimited) {
+        return new Response(null, { status: 429, headers: BASE_HEADERS });
+      }
       if (!auth.ok) {
         return new Response(null, { status: 403, headers: BASE_HEADERS });
       }
@@ -93,37 +196,51 @@ export class RelayDropDO {
     }
 
     if (method === "GET") {
+      const meta = await this.state.storage.get("cloud:meta");
       if (!meta) {
         return jsonResp(404, { error: "not_found" });
       }
       const auth = await this.verifyCloudToken(request, meta, false);
+      if (auth.rateLimited) {
+        return jsonResp(429, { error: "rate_limited" });
+      }
       if (!auth.ok) {
         return jsonResp(403, { error: "forbidden" });
       }
-      const keys = [];
-      for (let i = 0; i < meta.chunkCount; i += 1) {
-        keys.push(`cloud:chunk:${i}`);
-      }
-      const parts = new Array(meta.chunkCount);
-      for (let offset = 0; offset < keys.length; offset += CLOUD_STORAGE_BATCH) {
-        const batchKeys = keys.slice(offset, offset + CLOUD_STORAGE_BATCH);
-        const batchMap = await this.state.storage.get(batchKeys);
-        for (let j = 0; j < batchKeys.length; j += 1) {
-          const chunk = batchMap.get(batchKeys[j]);
-          if (typeof chunk !== "string") {
-            return jsonResp(500, { error: "corrupted_slot" });
+      const readVersion = Number.isInteger(meta.version) && meta.version > 0 ? meta.version : 0;
+      this.activeCloudReaders.set(readVersion, (this.activeCloudReaders.get(readVersion) || 0) + 1);
+      try {
+        const keys = [];
+        for (let i = 0; i < meta.chunkCount; i += 1) {
+          keys.push(cloudChunkKey(readVersion, i));
+        }
+        const parts = new Array(meta.chunkCount);
+        for (let offset = 0; offset < keys.length; offset += CLOUD_STORAGE_BATCH) {
+          const batchKeys = keys.slice(offset, offset + CLOUD_STORAGE_BATCH);
+          const batchMap = await this.state.storage.get(batchKeys);
+          for (let j = 0; j < batchKeys.length; j += 1) {
+            const chunk = batchMap.get(batchKeys[j]);
+            if (typeof chunk !== "string") {
+              return jsonResp(500, { error: "corrupted_slot" });
+            }
+            parts[offset + j] = chunk;
           }
-          parts[offset + j] = chunk;
+        }
+        return new Response(parts.join(""), { status: 200, headers: BASE_HEADERS });
+      } finally {
+        const nextReaders = (this.activeCloudReaders.get(readVersion) || 1) - 1;
+        if (nextReaders <= 0) {
+          this.activeCloudReaders.delete(readVersion);
+          if (this.deferredCleanupVersions.has(readVersion)) {
+            void this.flushDeferredCleanups();
+          }
+        } else {
+          this.activeCloudReaders.set(readVersion, nextReaders);
         }
       }
-      return new Response(parts.join(""), { status: 200, headers: BASE_HEADERS });
     }
 
     if (method === "PUT") {
-      const auth = await this.verifyCloudToken(request, meta, true);
-      if (!auth.ok) {
-        return jsonResp(403, { error: "forbidden" });
-      }
       const text = await request.text();
       if (!text || text.trim().length === 0) {
         return jsonResp(400, { error: "empty_body" });
@@ -131,48 +248,75 @@ export class RelayDropDO {
       if (new TextEncoder().encode(text).length > MAX_CLOUD_BYTES) {
         return jsonResp(413, { error: "payload_too_large" });
       }
-      const prevCount = meta ? meta.chunkCount : 0;
-      const nextChunks = [];
-      for (let offset = 0; offset < text.length; offset += CLOUD_CHUNK_CHARS) {
-        nextChunks.push(text.slice(offset, offset + CLOUD_CHUNK_CHARS));
-      }
-      for (let offset = 0; offset < nextChunks.length; offset += CLOUD_STORAGE_BATCH) {
-        const end = Math.min(offset + CLOUD_STORAGE_BATCH, nextChunks.length);
-        const batchObj = {};
-        for (let i = offset; i < end; i += 1) {
-          batchObj[`cloud:chunk:${i}`] = nextChunks[i];
+      return this.enqueueCloudMutation(async () => {
+        const meta = await this.state.storage.get("cloud:meta");
+        const auth = await this.verifyCloudToken(request, meta, true);
+        if (auth.rateLimited) {
+          return jsonResp(429, { error: "rate_limited" });
         }
-        await this.state.storage.put(batchObj);
-      }
-      if (prevCount > nextChunks.length) {
-        const delKeys = [];
-        for (let i = nextChunks.length; i < prevCount; i += 1) {
-          delKeys.push(`cloud:chunk:${i}`);
+        if (auth.requireEnvToken) {
+          return jsonResp(503, { error: "cloud_sync_token_required" });
         }
-        for (let offset = 0; offset < delKeys.length; offset += CLOUD_STORAGE_BATCH) {
-          await this.state.storage.delete(delKeys.slice(offset, offset + CLOUD_STORAGE_BATCH));
+        if (!auth.ok) {
+          return jsonResp(403, { error: "forbidden" });
         }
-      }
-      await this.state.storage.put("cloud:meta", {
-        tokenHash: auth.tokenHash,
-        chunkCount: nextChunks.length,
-        updatedAtMs: Date.now(),
+
+        const prevVersion =
+          meta && Number.isInteger(meta.version) && meta.version > 0 ? meta.version : 0;
+        const prevCount = meta ? meta.chunkCount : 0;
+        const nextVersion = prevVersion + 1;
+
+        const nextChunks = [];
+        for (let offset = 0; offset < text.length; offset += CLOUD_CHUNK_CHARS) {
+          nextChunks.push(text.slice(offset, offset + CLOUD_CHUNK_CHARS));
+        }
+        try {
+          for (let offset = 0; offset < nextChunks.length; offset += CLOUD_STORAGE_BATCH) {
+            const end = Math.min(offset + CLOUD_STORAGE_BATCH, nextChunks.length);
+            const batchObj = {};
+            for (let i = offset; i < end; i += 1) {
+              batchObj[cloudChunkKey(nextVersion, i)] = nextChunks[i];
+            }
+            await this.state.storage.put(batchObj);
+          }
+          const updatedAtMs = Date.now();
+          await this.state.storage.put("cloud:meta", {
+            tokenHash: auth.tokenHash,
+            chunkCount: nextChunks.length,
+            version: nextVersion,
+            updatedAtMs,
+          });
+          await this.state.storage.deleteAlarm();
+          if (meta && prevCount > 0) {
+            this.scheduleOldVersionCleanup(prevVersion, prevCount);
+          }
+          await this.flushDeferredCleanups();
+          return jsonResp(200, { ok: true, version: nextVersion, updatedAtMs });
+        } catch (err) {
+          await this.deleteVersionChunks(nextVersion, nextChunks.length).catch(() => {});
+          throw err;
+        }
       });
-      await this.state.storage.deleteAlarm();
-      return jsonResp(200, { ok: true, updatedAtMs: Date.now() });
     }
 
     if (method === "DELETE") {
-      if (!meta) {
-        return jsonResp(404, { error: "not_found" });
-      }
-      const auth = await this.verifyCloudToken(request, meta, false);
-      if (!auth.ok) {
-        return jsonResp(403, { error: "forbidden" });
-      }
-      await this.state.storage.deleteAll();
-      await this.state.storage.deleteAlarm();
-      return jsonResp(200, { deleted: true });
+      return this.enqueueCloudMutation(async () => {
+        const meta = await this.state.storage.get("cloud:meta");
+        if (!meta) {
+          return jsonResp(404, { error: "not_found" });
+        }
+        const auth = await this.verifyCloudToken(request, meta, false);
+        if (auth.rateLimited) {
+          return jsonResp(429, { error: "rate_limited" });
+        }
+        if (!auth.ok) {
+          return jsonResp(403, { error: "forbidden" });
+        }
+        await this.state.storage.deleteAll();
+        await this.state.storage.deleteAlarm();
+        this.deferredCleanupVersions.clear();
+        return jsonResp(200, { deleted: true });
+      });
     }
 
     return jsonResp(405, { error: "method_not_allowed" });
