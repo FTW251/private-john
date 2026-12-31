@@ -1201,8 +1201,44 @@ pub struct SessionManager {
   self_hosted_rt: Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
   pub(crate) search_io_lock: tokio::sync::Mutex<()>,
   group_stop_versions: std::sync::Mutex<HashMap<String, u64>>,
+  active_group_pipelines: Arc<std::sync::Mutex<HashMap<(String, String), usize>>>,
   in_flight_protocol_muse: std::sync::Mutex<HashMap<AccountKey, usize>>,
   pub(crate) inner: Mutex<InnerState>,
+}
+
+pub(super) struct GroupPipelineGuard {
+  map: Arc<std::sync::Mutex<HashMap<(String, String), usize>>>,
+  key: (String, String),
+}
+
+impl GroupPipelineGuard {
+  pub(super) fn enter(
+    map: &Arc<std::sync::Mutex<HashMap<(String, String), usize>>>,
+    group_id: &str,
+    user_msg_id: &str,
+  ) -> Self {
+    let key = (group_id.to_string(), user_msg_id.to_string());
+    if let Ok(mut guard) = map.lock() {
+      *guard.entry(key.clone()).or_insert(0) += 1;
+    }
+    Self {
+      map: Arc::clone(map),
+      key,
+    }
+  }
+}
+
+impl Drop for GroupPipelineGuard {
+  fn drop(&mut self) {
+    if let Ok(mut guard) = self.map.lock() {
+      if let Some(cnt) = guard.get_mut(&self.key) {
+        *cnt = cnt.saturating_sub(1);
+        if *cnt == 0 {
+          guard.remove(&self.key);
+        }
+      }
+    }
+  }
 }
 
 struct MuseInFlightGuard<'a> {
@@ -1233,6 +1269,27 @@ impl Drop for MuseInFlightGuard<'_> {
 }
 
 impl SessionManager {
+  pub(super) fn enter_group_pipeline(
+    &self,
+    group_id: &str,
+    user_msg_id: &str,
+  ) -> GroupPipelineGuard {
+    GroupPipelineGuard::enter(&self.active_group_pipelines, group_id, user_msg_id)
+  }
+
+  pub(crate) fn is_group_task_pipeline_active(&self, group_id: &str, user_msg_id: &str) -> bool {
+    self
+      .active_group_pipelines
+      .lock()
+      .ok()
+      .is_some_and(|m| {
+        m.get(&(group_id.to_string(), user_msg_id.to_string()))
+          .copied()
+          .unwrap_or(0)
+          > 0
+      })
+  }
+
   pub fn new(app_data_dir: PathBuf) -> Self {
     crate::observability::init(app_data_dir.clone());
     let mut loaded = load_or_migrate_store(&app_data_dir.join("accounts.json"));
@@ -1381,6 +1438,7 @@ impl SessionManager {
       self_hosted_rt,
       search_io_lock: tokio::sync::Mutex::new(()),
       group_stop_versions: std::sync::Mutex::new(HashMap::new()),
+      active_group_pipelines: Arc::new(std::sync::Mutex::new(HashMap::new())),
       in_flight_protocol_muse: std::sync::Mutex::new(HashMap::new()),
       inner: Mutex::new(InnerState {
         storage: loaded.storage,
