@@ -258,17 +258,18 @@ struct ActiveSessionSlot {
 
 #[cfg_attr(not(desktop), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AccountQuotaEval {
-  depleted: bool,
-  sticky_ok: bool,
-  tier: u8,
-  effective_used_pct: u8,
+pub(crate) struct AccountQuotaEval {
+  pub(crate) depleted: bool,
+  pub(crate) sticky_ok: bool,
+  pub(crate) tier: u8,
+  pub(crate) effective_used_pct: u8,
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
 fn is_quota_value_depleted(val: &str) -> bool {
   val.contains("用尽")
     || val.contains("耗尽")
+    || val.contains("已限额")
     || val.contains("DEPLETED")
     || val.contains("剩余 0")
     || val.contains("剩余0")
@@ -280,7 +281,7 @@ fn is_quota_value_low(val: &str) -> bool {
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
-fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
+pub(crate) fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
   if let Some(d) = &acc.quota_detail {
     let plan_used = d.plan_used_percent.map(|p| p.min(100));
     let plan_val = d.plan_value.as_str();
