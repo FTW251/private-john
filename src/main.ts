@@ -217,6 +217,7 @@ import type {
 } from "./types";
 import {
   accountKeyFromAccount,
+  accountKeyString,
   noteVisibilityBadgeHtml,
   noteVisibilityTriggerMeta,
   NOTE_VIS_POPOVER_WIDTH,
@@ -328,45 +329,88 @@ function renderNoteVisibilityEditorHtml(
     </div>`;
 }
 
+type NoteVisibilityAccountEntry = {
+  key: string;
+  groupId: string;
+  groupLabel: string;
+  alias: string;
+};
+
+function getNoteVisibilityEligibleEntries(state: ManagerSnapshot): NoteVisibilityAccountEntry[] {
+  const enabledProviders = new Map(
+    state.providers.filter((p) => p.enabled).map((p) => [p.id, p] as const)
+  );
+  const out: NoteVisibilityAccountEntry[] = [];
+  for (const a of state.accounts) {
+    if (a.authState === "logged_out") continue;
+    const prov = enabledProviders.get(a.providerId);
+    if (!prov) continue;
+    out.push({
+      key: accountKeyFromAccount(a),
+      groupId: a.providerId,
+      groupLabel: localizeProviderShortName(prov),
+      alias: localizeAccountAlias(a.alias),
+    });
+  }
+  const brainChannelId = getLocalBrainChannelId(state);
+  for (const ext of state.externalAgents ?? []) {
+    if (ext.id === brainChannelId) continue;
+    const pid: ProviderId = ext.kind === "openai_api" ? "api" : "cli";
+    out.push({
+      key: accountKeyString(pid, ext.id),
+      groupId: pid,
+      groupLabel: ext.kind === "openai_api" ? "API" : "CLI",
+      alias: ext.name,
+    });
+  }
+  return out;
+}
+
+function renderNoteVisibilityAccountRowsHtml(
+  state: ManagerSnapshot,
+  nModal: Extract<ModalMode, { kind: "note-editor" }>
+): string {
+  const allowed = nModal.allowedAccountIdsDraft ?? [];
+  const entries = getNoteVisibilityEligibleEntries(state);
+  const q = (nModal.visibilityAccountQuery ?? "").trim().toLowerCase();
+  const filtered = q
+    ? entries.filter(
+        (e) =>
+          e.alias.toLowerCase().includes(q) ||
+          e.key.toLowerCase().includes(q) ||
+          e.groupLabel.toLowerCase().includes(q)
+      )
+    : entries;
+  const byGroup = new Map<string, { label: string; items: NoteVisibilityAccountEntry[] }>();
+  for (const e of filtered) {
+    const bucket = byGroup.get(e.groupId) ?? { label: e.groupLabel, items: [] };
+    bucket.items.push(e);
+    byGroup.set(e.groupId, bucket);
+  }
+  const selectedSet = new Set(allowed);
+  const rowsHtml = [...byGroup.values()]
+    .map(({ label, items }) => {
+      const rows = items
+        .map((e) => {
+          const checked = selectedSet.has(e.key);
+          return `<label class="note-vis-account-row"><input type="checkbox" data-note-vis-account="${escapeHtml(e.key)}" ${checked ? "checked" : ""} ${nModal.saving ? "disabled" : ""} /><span class="wx-brand-tag">${escapeHtml(label)}</span><span>${escapeHtml(e.alias)}</span></label>`;
+        })
+        .join("");
+      return `<div class="note-vis-prov-group"><div class="note-vis-prov-label">${escapeHtml(label)}</div>${rows}</div>`;
+    })
+    .join("");
+  return (
+    rowsHtml ||
+    `<div class="modal-hint note-vis-scroll-empty">${tHtml(q ? "未找到匹配的账号" : "暂无已登录账号")}</div>`
+  );
+}
+
 function renderNoteVisibilityPopoverHtml(
   state: ManagerSnapshot,
   nModal: Extract<ModalMode, { kind: "note-editor" }>
 ): string {
   const allowed = nModal.allowedAccountIdsDraft ?? [];
-  const providers = state.providers.filter((p) => p.enabled);
-  const accounts = state.accounts.filter(
-    (a) => a.authState !== "logged_out" && providers.some((p) => p.id === a.providerId)
-  );
-  const q = (nModal.visibilityAccountQuery ?? "").trim().toLowerCase();
-  const filteredAcc = q
-    ? accounts.filter((a) => {
-        const alias = localizeAccountAlias(a.alias).toLowerCase();
-        const key = accountKeyFromAccount(a).toLowerCase();
-        const prov = (state.providers.find((p) => p.id === a.providerId)?.shortName ?? "").toLowerCase();
-        return alias.includes(q) || key.includes(q) || prov.includes(q);
-      })
-    : accounts;
-  const byProv = new Map<string, AccountRecord[]>();
-  for (const a of filteredAcc) {
-    const list = byProv.get(a.providerId) ?? [];
-    list.push(a);
-    byProv.set(a.providerId, list);
-  }
-  const selectedSet = new Set(allowed);
-  const accountRows = [...byProv.entries()]
-    .map(([pid, accs]) => {
-      const prov = state.providers.find((p) => p.id === pid);
-      const provLabel = prov ? localizeProviderShortName(prov) : pid;
-      const rows = accs
-        .map((a) => {
-          const key = accountKeyFromAccount(a);
-          const checked = selectedSet.has(key);
-          return `<label class="note-vis-account-row"><input type="checkbox" data-note-vis-account="${escapeHtml(key)}" ${checked ? "checked" : ""} ${nModal.saving ? "disabled" : ""} /><span class="wx-brand-tag">${escapeHtml(provLabel)}</span><span>${escapeHtml(localizeAccountAlias(a.alias))}</span></label>`;
-        })
-        .join("");
-      return `<div class="note-vis-prov-group"><div class="note-vis-prov-label">${escapeHtml(provLabel)}</div>${rows}</div>`;
-    })
-    .join("");
+  const accountRows = renderNoteVisibilityAccountRowsHtml(state, nModal);
   const emptySelectedWarn =
     nModal.visibilityDraft === "selected" && allowed.length === 0
       ? `<div class="note-vis-warn">${tHtml("未勾选账号，当前仅自己可见")}</div>`
@@ -380,7 +424,7 @@ function renderNoteVisibilityPopoverHtml(
             <button type="button" class="mini-link-btn" data-note-vis-clear-all="1" ${nModal.saving ? "disabled" : ""}>${tHtml("清空")}</button>
           </div>
           <div class="note-vis-account-scroll">
-            ${accountRows || `<div class="modal-hint note-vis-scroll-empty">${tHtml("暂无已登录账号")}</div>`}
+            ${accountRows}
           </div>
           ${emptySelectedWarn}
         </div>`
@@ -395,6 +439,9 @@ function renderNoteVisibilityPopoverHtml(
 
 let noteVisPopoverDismissCleanup: (() => void) | null = null;
 let noteVisPopoverAnchor: { top: number; left: number } | null = null;
+let noteVisPersistSeq = 0;
+let noteVisPersistInFlight = false;
+let noteVisPersistPendingCur: Extract<ModalMode, { kind: "note-editor" }> | null = null;
 
 function teardownNoteVisPopoverDismiss(): void {
   noteVisPopoverDismissCleanup?.();
@@ -418,25 +465,81 @@ function setupNoteVisPopoverDismiss(): void {
     modal.visibilityPopoverOpen = false;
     removeNoteEditorVisibilityPopoverPortal();
   };
+  const onResize = () => {
+    if (modal.kind !== "note-editor" || !modal.visibilityPopoverOpen) return;
+    noteVisPopoverAnchor = null;
+    scheduleNoteEditorVisibilityPopoverLayout(false);
+  };
   document.addEventListener("pointerdown", onPointerDown, true);
-  noteVisPopoverDismissCleanup = () => document.removeEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("resize", onResize);
+  noteVisPopoverDismissCleanup = () => {
+    document.removeEventListener("pointerdown", onPointerDown, true);
+    window.removeEventListener("resize", onResize);
+  };
 }
 
-function syncNoteEditorVisibilityPopoverPortal(state: ManagerSnapshot): void {
+function syncNoteEditorVisibilityPopoverPortal(state: ManagerSnapshot): boolean {
   const shouldShow = modal.kind === "note-editor" && modal.visibilityPopoverOpen;
   if (!shouldShow) {
     removeNoteEditorVisibilityPopoverPortal();
-    return;
+    return false;
   }
-  if (modal.kind !== "note-editor") return;
-  const html = renderNoteVisibilityPopoverHtml(state, modal);
+  if (modal.kind !== "note-editor") return false;
+  const curModal = modal;
   const existing = document.getElementById("note-vis-popover");
   if (existing) {
+    const prevScroll = existing.querySelector<HTMLElement>(".note-vis-account-scroll");
+    const hasAccountsPanel = Boolean(existing.querySelector(".note-vis-accounts"));
+    if (hasAccountsPanel && curModal.visibilityDraft === "selected") {
+      // 保留外层浮层与搜索框焦点/IME，仅局部更新单选高亮、账号勾选列表与空选提示
+      existing.querySelectorAll<HTMLButtonElement>("[data-note-vis-mode]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.noteVisMode === curModal.visibilityDraft);
+      });
+      const searchInput = existing.querySelector<HTMLInputElement>("#note-vis-account-search");
+      if (searchInput) {
+        searchInput.disabled = Boolean(curModal.saving);
+        if (document.activeElement !== searchInput && searchInput.value !== (curModal.visibilityAccountQuery ?? "")) {
+          searchInput.value = curModal.visibilityAccountQuery ?? "";
+        }
+      }
+      existing.querySelectorAll<HTMLButtonElement>("[data-note-vis-select-all], [data-note-vis-clear-all]").forEach((b) => {
+        b.disabled = Boolean(curModal.saving);
+      });
+      if (prevScroll) {
+        const savedScrollTop = prevScroll.scrollTop;
+        prevScroll.innerHTML = renderNoteVisibilityAccountRowsHtml(state, curModal);
+        prevScroll.scrollTop = savedScrollTop;
+        bindNoteVisibilityAccountCheckboxHandlers();
+      }
+      const accountsBox = existing.querySelector<HTMLElement>(".note-vis-accounts");
+      if (accountsBox) {
+        const needWarn = (curModal.allowedAccountIdsDraft ?? []).length === 0;
+        let warnEl = accountsBox.querySelector<HTMLElement>(".note-vis-warn");
+        if (needWarn && !warnEl) {
+          warnEl = document.createElement("div");
+          warnEl.className = "note-vis-warn";
+          warnEl.textContent = t("未勾选账号，当前仅自己可见");
+          accountsBox.appendChild(warnEl);
+        } else if (!needWarn && warnEl) {
+          warnEl.remove();
+        }
+      }
+      setupNoteVisPopoverDismiss();
+      return false;
+    }
+    const savedScrollTop = prevScroll?.scrollTop ?? 0;
+    const html = renderNoteVisibilityPopoverHtml(state, modal);
     existing.outerHTML = html;
+    const nextScroll = document.querySelector<HTMLElement>("#note-vis-popover .note-vis-account-scroll");
+    if (nextScroll && savedScrollTop > 0) {
+      nextScroll.scrollTop = savedScrollTop;
+    }
   } else {
+    const html = renderNoteVisibilityPopoverHtml(state, modal);
     document.body.insertAdjacentHTML("beforeend", html);
   }
   setupNoteVisPopoverDismiss();
+  return true;
 }
 
 function scheduleNoteEditorVisibilityPopoverLayout(preserveAnchor = false): void {
@@ -470,15 +573,30 @@ function positionNoteEditorVisibilityPopover(opts?: { preserveAnchor?: boolean }
     pop.style.left = `${Math.round(left)}px`;
   };
 
-  if (opts?.preserveAnchor && noteVisPopoverAnchor) {
-    let { top, left } = noteVisPopoverAnchor;
+  const clampOverflow = (curTop: number, curLeft: number): { top: number; left: number } => {
+    let top = curTop;
+    let left = Math.max(viewLeft, Math.min(curLeft, viewRight - width));
     place(top, left);
-    const popH = pop.getBoundingClientRect().height;
+    let popH = pop.getBoundingClientRect().height;
+    if (top + popH > viewBottom && accountScroll) {
+      const overflow = top + popH - viewBottom;
+      const base = accountScroll.getBoundingClientRect().height;
+      const next = Math.max(56, base - overflow);
+      accountScroll.style.maxHeight = `${Math.round(next)}px`;
+      popH = pop.getBoundingClientRect().height;
+    }
     if (top + popH > viewBottom) {
       top = Math.max(viewTop, viewBottom - popH);
-      noteVisPopoverAnchor = { top, left };
+      place(top, left);
+    } else if (top < viewTop) {
+      top = viewTop;
       place(top, left);
     }
+    return { top: Math.round(top), left: Math.round(left) };
+  };
+
+  if (opts?.preserveAnchor && noteVisPopoverAnchor) {
+    noteVisPopoverAnchor = clampOverflow(noteVisPopoverAnchor.top, noteVisPopoverAnchor.left);
     return;
   }
 
@@ -494,25 +612,10 @@ function positionNoteEditorVisibilityPopover(opts?: { preserveAnchor?: boolean }
     if (aboveTop >= viewTop) {
       top = aboveTop;
       place(top, left);
-      popH = pop.getBoundingClientRect().height;
     }
   }
 
-  if (top + popH > viewBottom && accountScroll) {
-    const overflow = top + popH - viewBottom;
-    const base = accountScroll.getBoundingClientRect().height;
-    const next = Math.max(56, base - overflow);
-    accountScroll.style.maxHeight = `${Math.round(next)}px`;
-    popH = pop.getBoundingClientRect().height;
-    if (top + popH > viewBottom) {
-      top = Math.max(viewTop, viewBottom - popH);
-      place(top, left);
-    }
-  } else if (top < viewTop) {
-    top = viewTop;
-    place(top, left);
-  }
-  noteVisPopoverAnchor = { top: Math.round(top), left: Math.round(left) };
+  noteVisPopoverAnchor = clampOverflow(top, left);
 }
 
 function patchNoteEditorVisibilityTrigger(
@@ -555,54 +658,64 @@ async function persistNoteEditorVisibility(
   cur: Extract<ModalMode, { kind: "note-editor" }>
 ): Promise<void> {
   if (!cur.noteId || cur.saving) return;
-  const rollbackNote = snapshot?.notes?.find((n) => n.id === cur.noteId);
-  const allowed = cur.visibilityDraft === "selected" ? [...cur.allowedAccountIdsDraft] : [];
+  noteVisPersistSeq += 1;
+  noteVisPersistPendingCur = cur;
+  if (noteVisPersistInFlight) return;
+  noteVisPersistInFlight = true;
   try {
-    const nextSnap = await invoke<ManagerSnapshot>("set_note_visibility", {
-      noteId: cur.noteId,
-      visibility: cur.visibilityDraft,
-      allowedAccountIds: allowed,
-    });
-    snapshot = nextSnap;
-    syncViewModeFromSnapshot(snapshot);
-    const saved = snapshot.notes?.find((n) => n.id === cur.noteId);
-    if (saved && modal === cur && modal.kind === "note-editor") {
-      cur.visibilityDraft = saved.visibility ?? "all";
-      cur.allowedAccountIdsDraft = [...(saved.allowedAccountIds ?? [])];
-      cur.error = undefined;
+    while (noteVisPersistPendingCur) {
+      const target = noteVisPersistPendingCur;
+      noteVisPersistPendingCur = null;
+      if (modal !== target || target.kind !== "note-editor" || !target.noteId || target.saving) {
+        break;
+      }
+      const reqSeq = noteVisPersistSeq;
+      const reqVis = target.visibilityDraft;
+      const reqAllowed = reqVis === "selected" ? [...target.allowedAccountIdsDraft] : [];
+      try {
+        const nextSnap = await invoke<ManagerSnapshot>("set_note_visibility", {
+          noteId: target.noteId,
+          visibility: reqVis,
+          allowedAccountIds: reqAllowed,
+        });
+        if (acceptSnapshot(nextSnap)) {
+          syncViewModeFromSnapshot(snapshot!);
+        }
+        // 仅当本次响应对应最新一次交互（期间无更新的勾选/模式切换）时才回写草稿，防止乱序回包回滚新勾选
+        if (reqSeq === noteVisPersistSeq && modal === target && modal.kind === "note-editor") {
+          const latestSnap = snapshot ?? nextSnap;
+          const saved = latestSnap.notes?.find((n) => n.id === target.noteId);
+          if (saved) {
+            target.visibilityDraft = saved.visibility ?? "all";
+            target.allowedAccountIdsDraft = [...(saved.allowedAccountIds ?? [])];
+          }
+          target.error = undefined;
+          refreshNoteEditorVisibilityUi(latestSnap, { preservePopoverAnchor: true });
+        }
+      } catch (err) {
+        if (reqSeq === noteVisPersistSeq && modal === target && modal.kind === "note-editor") {
+          const latestSnap = snapshot;
+          const rollbackNote = latestSnap?.notes?.find((n) => n.id === target.noteId);
+          if (rollbackNote) {
+            target.visibilityDraft = rollbackNote.visibility ?? "all";
+            target.allowedAccountIdsDraft = [...(rollbackNote.allowedAccountIds ?? [])];
+          }
+          target.error = String(err);
+          if (latestSnap) {
+            refreshNoteEditorVisibilityUi(latestSnap, { preservePopoverAnchor: true });
+          }
+        }
+      }
     }
-  } catch (err) {
-    if (rollbackNote && modal === cur && modal.kind === "note-editor") {
-      cur.visibilityDraft = rollbackNote.visibility ?? "all";
-      cur.allowedAccountIdsDraft = [...(rollbackNote.allowedAccountIds ?? [])];
-      cur.error = String(err);
-    } else if (modal === cur) {
-      cur.error = String(err);
-    }
+  } finally {
+    noteVisPersistInFlight = false;
   }
 }
 
-function bindNoteEditorVisibilityPopoverHandlers(state: ManagerSnapshot): void {
-  document.querySelectorAll<HTMLButtonElement>("#note-vis-popover [data-note-vis-mode]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (modal.kind !== "note-editor" || modal.saving) return;
-      const mode = btn.dataset.noteVisMode as NoteVisibility | undefined;
-      if (!mode) return;
-      const cur = modal;
-      cur.visibilityDraft = mode;
-      if (mode !== "selected") {
-        cur.allowedAccountIdsDraft = [];
-      }
-      refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-      await persistNoteEditorVisibility(cur);
-      if (modal === cur) {
-        refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-      }
-    });
-  });
+function bindNoteVisibilityAccountCheckboxHandlers(): void {
   document.querySelectorAll<HTMLInputElement>("#note-vis-popover [data-note-vis-account]").forEach((input) => {
-    input.addEventListener("change", async () => {
-      if (modal.kind !== "note-editor" || modal.saving) return;
+    input.addEventListener("change", () => {
+      if (modal.kind !== "note-editor" || modal.saving || !snapshot) return;
       const key = input.dataset.noteVisAccount;
       if (!key) return;
       const cur = modal;
@@ -611,43 +724,60 @@ function bindNoteEditorVisibilityPopoverHandlers(state: ManagerSnapshot): void {
       if (input.checked) set.add(key);
       else set.delete(key);
       cur.allowedAccountIdsDraft = [...set];
-      refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-      await persistNoteEditorVisibility(cur);
-      if (modal === cur) {
-        refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-      }
+      refreshNoteEditorVisibilityUi(snapshot, { preservePopoverAnchor: true });
+      void persistNoteEditorVisibility(cur);
     });
   });
-  document.querySelector("#note-vis-popover [data-note-vis-select-all]")?.addEventListener("click", async () => {
+}
+
+function bindNoteEditorVisibilityPopoverHandlers(state: ManagerSnapshot): void {
+  const getLiveState = () => snapshot ?? state;
+  document.querySelectorAll<HTMLButtonElement>("#note-vis-popover [data-note-vis-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (modal.kind !== "note-editor" || modal.saving) return;
+      const mode = btn.dataset.noteVisMode as NoteVisibility | undefined;
+      if (!mode) return;
+      const cur = modal;
+      cur.visibilityDraft = mode;
+      if (mode !== "selected") {
+        cur.allowedAccountIdsDraft = [];
+      }
+      refreshNoteEditorVisibilityUi(getLiveState(), { preservePopoverAnchor: true });
+      void persistNoteEditorVisibility(cur);
+    });
+  });
+  bindNoteVisibilityAccountCheckboxHandlers();
+  document.querySelector("#note-vis-popover [data-note-vis-select-all]")?.addEventListener("click", () => {
     if (modal.kind !== "note-editor" || modal.saving) return;
     const cur = modal;
+    const liveState = getLiveState();
     cur.visibilityDraft = "selected";
-    cur.allowedAccountIdsDraft = state.accounts
-      .filter((a) => a.authState !== "logged_out")
-      .map((a) => accountKeyFromAccount(a));
-    refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-    await persistNoteEditorVisibility(cur);
-    if (modal === cur) {
-      refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-    }
+    cur.allowedAccountIdsDraft = getNoteVisibilityEligibleEntries(liveState).map((e) => e.key);
+    refreshNoteEditorVisibilityUi(liveState, { preservePopoverAnchor: true });
+    void persistNoteEditorVisibility(cur);
   });
-  document.querySelector("#note-vis-popover [data-note-vis-clear-all]")?.addEventListener("click", async () => {
+  document.querySelector("#note-vis-popover [data-note-vis-clear-all]")?.addEventListener("click", () => {
     if (modal.kind !== "note-editor" || modal.saving) return;
     const cur = modal;
     cur.visibilityDraft = "selected";
     cur.allowedAccountIdsDraft = [];
-    refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-    await persistNoteEditorVisibility(cur);
-    if (modal === cur) {
-      refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
-    }
+    refreshNoteEditorVisibilityUi(getLiveState(), { preservePopoverAnchor: true });
+    void persistNoteEditorVisibility(cur);
   });
   document.querySelector<HTMLInputElement>("#note-vis-popover #note-vis-account-search")?.addEventListener(
     "input",
     (ev) => {
       if (modal.kind !== "note-editor") return;
       modal.visibilityAccountQuery = (ev.currentTarget as HTMLInputElement).value;
-      refreshNoteEditorVisibilityUi(state, { preservePopoverAnchor: true });
+      const scrollEl = document.querySelector<HTMLElement>("#note-vis-popover .note-vis-account-scroll");
+      if (scrollEl) {
+        scrollEl.innerHTML = renderNoteVisibilityAccountRowsHtml(getLiveState(), modal);
+        scrollEl.scrollTop = 0;
+        bindNoteVisibilityAccountCheckboxHandlers();
+        scheduleNoteEditorVisibilityPopoverLayout(true);
+      } else {
+        refreshNoteEditorVisibilityUi(getLiveState(), { preservePopoverAnchor: true });
+      }
     }
   );
   document.querySelector<HTMLElement>(".note-vis-account-scroll")?.addEventListener(
@@ -667,8 +797,10 @@ function refreshNoteEditorVisibilityUi(
   patchNoteEditorVisibilityTrigger(modal);
   patchNoteEditorVisibilityError(modal);
   if (modal.visibilityPopoverOpen) {
-    syncNoteEditorVisibilityPopoverPortal(state);
-    bindNoteEditorVisibilityPopoverHandlers(state);
+    const replacedRoot = syncNoteEditorVisibilityPopoverPortal(state);
+    if (replacedRoot) {
+      bindNoteEditorVisibilityPopoverHandlers(state);
+    }
     scheduleNoteEditorVisibilityPopoverLayout(Boolean(opts?.preservePopoverAnchor));
   }
 }
@@ -1090,7 +1222,6 @@ type SettingsTab = "general" | "appearance" | "automation" | "notifications" | "
 const BROADCAST_PROMPT_STORAGE_KEY = "diehao_broadcast_prompt";
 const BROADCAST_CHANNEL_STORAGE_KEY = "diehao_broadcast_channel";
 const BROADCAST_SELECTED_KEYS_STORAGE_KEY = "diehao_broadcast_selected_keys";
-const BROADCAST_DEFAULT_PROMPT = "你好";
 const BROADCAST_PROTOCOL_PROVIDERS: readonly ProviderId[] = ["muse", "hark", "cue", "xiaodou", "dot", "gemini"];
 const ICON_BROADCAST = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>`;
 
@@ -1099,21 +1230,26 @@ type BroadcastProgress = {
   done: number;
   succeeded: number;
   failed: number;
+  stopped?: boolean;
   errors: string[];
 };
 
 const broadcastUi: {
   panelOpen: boolean;
   prompt: string;
+  promptLoaded: boolean;
   selectedKeys: Set<string>;
   sending: boolean;
+  stopRequested: boolean;
   progress: BroadcastProgress | null;
   selectionLoaded: boolean;
 } = {
   panelOpen: false,
-  prompt: BROADCAST_DEFAULT_PROMPT,
+  prompt: "",
+  promptLoaded: false,
   selectedKeys: new Set(),
   sending: false,
+  stopRequested: false,
   progress: null,
   selectionLoaded: false,
 };
@@ -1123,9 +1259,15 @@ function broadcastAccountKey(acc: { providerId: string; uuid: string }): string 
 }
 
 function getBroadcastEligibleAccounts(state: ManagerSnapshot): AccountRecord[] {
-  return state.accounts.filter(
-    (a) => BROADCAST_PROTOCOL_PROVIDERS.includes(a.providerId) && a.authState === "authenticated"
-  );
+  const now = Date.now();
+  return state.accounts.filter((a) => {
+    if (!BROADCAST_PROTOCOL_PROVIDERS.includes(a.providerId)) return false;
+    if (a.authState !== "authenticated") return false;
+    const prov = state.providers.find((p) => p.id === a.providerId);
+    if (prov && !prov.enabled) return false;
+    if (a.cookieExpiresAtMs && a.cookieExpiresAtMs <= now) return false;
+    return true;
+  });
 }
 
 function getBroadcastChannels(state: ManagerSnapshot): Array<{
@@ -1133,19 +1275,20 @@ function getBroadcastChannels(state: ManagerSnapshot): Array<{
   label: string;
   accounts: AccountRecord[];
 }> {
+  const eligible = getBroadcastEligibleAccounts(state);
   return BROADCAST_PROTOCOL_PROVIDERS.map((pid) => ({
     providerId: pid,
     label: getBrainProviderShortLabel(pid, state),
-    accounts: state.accounts.filter((a) => a.providerId === pid && a.authState === "authenticated"),
+    accounts: eligible.filter((a) => a.providerId === pid),
   })).filter((item) => item.accounts.length > 0);
 }
 
 function readBroadcastPromptFromStorage(): string {
   try {
     const saved = localStorage.getItem(BROADCAST_PROMPT_STORAGE_KEY);
-    return saved !== null ? saved : BROADCAST_DEFAULT_PROMPT;
+    return saved !== null ? saved : "";
   } catch {
-    return BROADCAST_DEFAULT_PROMPT;
+    return "";
   }
 }
 
@@ -1156,25 +1299,44 @@ function saveBroadcastSelectedKeys(): void {
 }
 
 function loadBroadcastSelectionFromStorage(state: ManagerSnapshot): void {
+  if (!broadcastUi.promptLoaded) {
+    broadcastUi.prompt = readBroadcastPromptFromStorage();
+    broadcastUi.promptLoaded = true;
+  }
   if (broadcastUi.selectionLoaded) return;
-  broadcastUi.selectionLoaded = true;
-  broadcastUi.prompt = readBroadcastPromptFromStorage();
   const eligible = getBroadcastEligibleAccounts(state);
   const eligibleKeySet = new Set(eligible.map(broadcastAccountKey));
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(BROADCAST_SELECTED_KEYS_STORAGE_KEY);
-    if (raw) {
+    raw = localStorage.getItem(BROADCAST_SELECTED_KEYS_STORAGE_KEY);
+  } catch {}
+  if (raw !== null) {
+    try {
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (typeof item === "string" && eligibleKeySet.has(item)) {
+        const stringKeys = parsed.filter((item): item is string => typeof item === "string");
+        // 用户显式清空（「一键取消」写入 "[]"）直接锁定为空，绝不回落为默认全选
+        if (stringKeys.length === 0) {
+          broadcastUi.selectedKeys.clear();
+          broadcastUi.selectionLoaded = true;
+          return;
+        }
+        // 启动早期账号尚未认证完成时暂不锁定，避免误丢历史勾选
+        if (eligible.length === 0) return;
+        broadcastUi.selectedKeys.clear();
+        for (const item of stringKeys) {
+          if (eligibleKeySet.has(item)) {
             broadcastUi.selectedKeys.add(item);
           }
         }
+        broadcastUi.selectionLoaded = true;
+        return;
       }
-    }
-  } catch {}
-  if (broadcastUi.selectedKeys.size > 0) return;
+    } catch {}
+  }
+  // 首次安装或旧版迁移：等待已登录账号就绪后再初始化默认勾选
+  if (eligible.length === 0) return;
+  broadcastUi.selectionLoaded = true;
   const channels = getBroadcastChannels(state);
   if (channels.length === 0) return;
   let channel = "";
@@ -1205,6 +1367,7 @@ function loadBroadcastSelectionFromStorage(state: ManagerSnapshot): void {
 
 function syncBroadcastSelectionWithAccounts(state: ManagerSnapshot): void {
   loadBroadcastSelectionFromStorage(state);
+  if (!broadcastUi.selectionLoaded) return;
   const eligibleKeySet = new Set(getBroadcastEligibleAccounts(state).map(broadcastAccountKey));
   for (const key of [...broadcastUi.selectedKeys]) {
     if (!eligibleKeySet.has(key)) broadcastUi.selectedKeys.delete(key);
@@ -1222,6 +1385,40 @@ function getBroadcastSelectedAccounts(state: ManagerSnapshot): AccountRecord[] {
   return out;
 }
 
+function getBroadcastActiveQuery(state: ManagerSnapshot): string {
+  if (isMobilePlatform(state.platform)) return "";
+  return desktopTab === "broadcast" ? desktopSearchQuery.trim() : "";
+}
+
+function getBroadcastVisibleAccounts(
+  state: ManagerSnapshot,
+  query = getBroadcastActiveQuery(state)
+): AccountRecord[] {
+  syncBroadcastSelectionWithAccounts(state);
+  return getBroadcastEligibleAccounts(state).filter((acc) =>
+    broadcastAccountMatchesQuery(state, acc, query)
+  );
+}
+
+function getBroadcastDispatchTargets(
+  state: ManagerSnapshot,
+  query = getBroadcastActiveQuery(state)
+): AccountRecord[] {
+  const visible = getBroadcastVisibleAccounts(state, query);
+  return visible.filter((acc) => broadcastUi.selectedKeys.has(broadcastAccountKey(acc)));
+}
+
+function ensureDesktopBroadcastVisible(): void {
+  if (desktopSplitViewMode === "right") {
+    desktopSplitViewMode = "both";
+    saveDesktopSplitSocialState();
+  }
+  if (!desktopSidebarLayout.listVisible) {
+    desktopSidebarLayout.listVisible = true;
+    saveDesktopSidebarLayout();
+  }
+}
+
 function toggleBroadcastPanel(open?: boolean): void {
   broadcastUi.panelOpen = open ?? !broadcastUi.panelOpen;
   if (broadcastUi.panelOpen && snapshot) {
@@ -1234,6 +1431,7 @@ function openDesktopBroadcastTab(): void {
     toggleBroadcastPanel(true);
     return;
   }
+  ensureDesktopBroadcastVisible();
   changeDesktopTab("broadcast");
   syncBroadcastSelectionWithAccounts(snapshot);
   desktopQuickMenuOpen = false;
@@ -1305,28 +1503,50 @@ function renderBroadcastAccountListHtml(state: ManagerSnapshot, query = ""): str
     .join("");
 }
 
-function renderBroadcastComposeHtml(state: ManagerSnapshot): string {
-  const selectedAccounts = getBroadcastSelectedAccounts(state);
-  const allEligible = getBroadcastEligibleAccounts(state);
+function renderBroadcastComposeHtml(state: ManagerSnapshot, query = ""): string {
+  const cleanQuery = query.trim();
+  const visibleAccounts = getBroadcastVisibleAccounts(state, cleanQuery);
+  const dispatchTargets = getBroadcastDispatchTargets(state, cleanQuery);
+  const allSelectedCount = getBroadcastSelectedAccounts(state).length;
+  const hiddenSelectedCount = Math.max(0, allSelectedCount - dispatchTargets.length);
+  const allVisibleSelected =
+    visibleAccounts.length > 0 &&
+    visibleAccounts.every((acc) => broadcastUi.selectedKeys.has(broadcastAccountKey(acc)));
+  const hasPrompt = broadcastUi.prompt.trim().length > 0;
   const sending = broadcastUi.sending;
   const prog = broadcastUi.progress;
+  const progressText = prog
+    ? sending
+      ? t(
+          "正在派发：{0} / {1}（成功 {2}，失败 {3}）",
+          String(prog.done),
+          String(prog.total),
+          String(prog.succeeded),
+          String(prog.failed)
+        )
+      : prog.stopped
+      ? t(
+          "已停止：成功 {0} 个，失败 {1} 个，未发 {2} 个",
+          String(prog.succeeded),
+          String(prog.failed),
+          String(Math.max(0, prog.total - prog.done))
+        )
+      : t("已完成：成功 {0} 个，失败 {1} 个", String(prog.succeeded), String(prog.failed))
+    : "";
   return `
         <div class="broadcast-side-compose wx-broadcast-compose">
           <div class="broadcast-side-compose-top">
             <div class="broadcast-compose-quick-btns">
-              <button id="broadcast-select-all-btn" class="broadcast-select-all-btn" type="button" ${sending || allEligible.length === 0 ? "disabled" : ""}>${tHtml("一键全选")}</button>
-              <button id="broadcast-clear-all-btn" class="broadcast-select-all-btn" type="button" ${sending || broadcastUi.selectedKeys.size === 0 ? "disabled" : ""}>${tHtml("一键取消")}</button>
+              <button id="broadcast-select-all-btn" class="broadcast-select-all-btn" type="button" ${sending || visibleAccounts.length === 0 || allVisibleSelected ? "disabled" : ""}>${tHtml("一键全选")}</button>
+              <button id="broadcast-clear-all-btn" class="broadcast-select-all-btn" type="button" ${sending || dispatchTargets.length === 0 ? "disabled" : ""}>${tHtml("一键取消")}</button>
             </div>
-            ${
-              prog
-                ? `<span class="broadcast-side-progress">${escapeHtml(
-                    sending
-                      ? t("正在派发：{0} / {1}（成功 {2}，失败 {3}）", String(prog.done), String(prog.total), String(prog.succeeded), String(prog.failed))
-                      : t("已完成：成功 {0} 个，失败 {1} 个", String(prog.succeeded), String(prog.failed))
-                  )}</span>`
-                : ""
-            }
+            ${progressText ? `<span class="broadcast-side-progress">${escapeHtml(progressText)}</span>` : ""}
           </div>
+          ${
+            cleanQuery && hiddenSelectedCount > 0
+              ? `<div class="broadcast-hidden-hint">${tHtml("仅向当前筛选显示的 {0} 个已选账号发送（另有 {1} 个隐藏已选不会发送）", String(dispatchTargets.length), String(hiddenSelectedCount))}</div>`
+              : ""
+          }
           <textarea id="broadcast-prompt-input" class="broadcast-prompt-input modal-input" rows="2" placeholder="${tHtml("输入要群发的内容…")}" ${sending ? "disabled" : ""}>${escapeHtml(broadcastUi.prompt)}</textarea>
           ${
             prog && prog.errors.length > 0
@@ -1334,10 +1554,17 @@ function renderBroadcastComposeHtml(state: ManagerSnapshot): string {
               : ""
           }
           <div class="broadcast-side-send-row">
-            <button id="broadcast-send-btn" class="sd-wood-knob-btn is-primary broadcast-send-btn" type="button" ${sending || selectedAccounts.length === 0 ? "disabled" : ""}>
+            ${
+              sending
+                ? `<button id="broadcast-stop-btn" class="broadcast-select-all-btn broadcast-stop-btn" type="button" ${broadcastUi.stopRequested ? "disabled" : ""}>${tHtml(broadcastUi.stopRequested ? "正在停止…" : "停止发送")}</button>`
+                : ""
+            }
+            <button id="broadcast-send-btn" class="sd-wood-knob-btn is-primary broadcast-send-btn" type="button" ${sending || dispatchTargets.length === 0 || !hasPrompt ? "disabled" : ""}>
               ${
                 sending && prog
                   ? tHtml("发送中 ({0}/{1})…", String(prog.done), String(prog.total))
+                  : dispatchTargets.length > 0
+                  ? tHtml("发送 ({0})", String(dispatchTargets.length))
                   : tHtml("发送")
               }
             </button>
@@ -1346,8 +1573,20 @@ function renderBroadcastComposeHtml(state: ManagerSnapshot): string {
 }
 
 function renderDesktopBroadcastMiddleColumn(state: ManagerSnapshot): string {
+  const cleanQuery = desktopSearchQuery.trim();
   const eligibleCount = getBroadcastEligibleAccounts(state).length;
-  const selectedCount = getBroadcastSelectedAccounts(state).length;
+  const visibleCount = getBroadcastVisibleAccounts(state, cleanQuery).length;
+  const dispatchCount = getBroadcastDispatchTargets(state, cleanQuery).length;
+  const totalSelectedCount = getBroadcastSelectedAccounts(state).length;
+  const subText = cleanQuery
+    ? tHtml(
+        "当前筛选已选 {0} / {1}（总已选 {2} / {3}）",
+        String(dispatchCount),
+        String(visibleCount),
+        String(totalSelectedCount),
+        String(eligibleCount)
+      )
+    : tHtml("已选 {0} / {1} 个已登录协议账号", String(totalSelectedCount), String(eligibleCount));
   return `
     <section class="middle-column wx-middle-col wx-middle-col--broadcast">
       <div class="wx-search-bar" data-wx-drag="1">
@@ -1362,13 +1601,13 @@ function renderDesktopBroadcastMiddleColumn(state: ManagerSnapshot): string {
         <div class="wx-broadcast-head-card">
           <div>
             <div class="wx-pools-title">${tHtml("一键群发")}</div>
-            <div class="wx-pools-sub">${tHtml("已选 {0} / {1} 个已登录协议账号", selectedCount, eligibleCount)}</div>
+            <div class="wx-pools-sub">${subText}</div>
           </div>
           <span class="wx-broadcast-head-icon">${ICON_BROADCAST}</span>
         </div>
         <div class="broadcast-side-label">${tHtml("发送渠道")}</div>
         <div class="broadcast-account-scroll wx-broadcast-scroll">${renderBroadcastAccountListHtml(state, desktopSearchQuery)}</div>
-        ${renderBroadcastComposeHtml(state)}
+        ${renderBroadcastComposeHtml(state, desktopSearchQuery)}
       </div>
       <div id="wx-list-resizer" class="wx-col-resizer wx-list-resizer" title="${tHtml("拖拽缩放账号列表宽度（双击恢复默认，拖至最左收起）")}"></div>
     </section>
@@ -1376,32 +1615,39 @@ function renderDesktopBroadcastMiddleColumn(state: ManagerSnapshot): string {
 }
 
 async function runBroadcastSend(targets: AccountRecord[], content: string): Promise<void> {
-  if (broadcastUi.sending || targets.length === 0 || !snapshot) return;
+  const trimmed = content.trim();
+  if (broadcastUi.sending || targets.length === 0 || !trimmed || !snapshot) return;
   const progress: BroadcastProgress = { total: targets.length, done: 0, succeeded: 0, failed: 0, errors: [] };
   broadcastUi.sending = true;
+  broadcastUi.stopRequested = false;
   broadcastUi.progress = progress;
-  render();
+  rerenderPreservingScroll();
   try {
     for (const acc of targets) {
+      if (broadcastUi.stopRequested) {
+        progress.stopped = true;
+        break;
+      }
       try {
         const nextSnap = await invoke<ManagerSnapshot>("send_direct_message", {
           providerId: acc.providerId,
           uuid: acc.uuid,
-          content,
+          content: trimmed,
         });
-        snapshot = nextSnap;
+        acceptSnapshot(nextSnap);
         progress.succeeded += 1;
       } catch (err) {
         progress.failed += 1;
         progress.errors.push(`${acc.alias || acc.uuid}: ${String(err)}`);
       } finally {
         progress.done += 1;
-        render();
+        rerenderPreservingScroll();
       }
     }
   } finally {
     broadcastUi.sending = false;
-    render();
+    broadcastUi.stopRequested = false;
+    rerenderPreservingScroll();
   }
 }
 
@@ -9467,6 +9713,16 @@ function saveScrollPosition(preserveModalScroll = true): void {
   if (desktopScrollEl) {
     scrollOffsets[`desktop:${desktopTab}`] = desktopScrollEl.scrollTop;
   }
+  const desktopBroadcastScrollEl = document.querySelector<HTMLElement>(".wx-broadcast-scroll");
+  if (desktopBroadcastScrollEl) {
+    scrollOffsets["desktop:broadcast"] = desktopBroadcastScrollEl.scrollTop;
+  }
+  const mobileBroadcastScrollEl = document.querySelector<HTMLElement>(
+    ".broadcast-side-panel .broadcast-account-scroll"
+  );
+  if (mobileBroadcastScrollEl) {
+    scrollOffsets["mobile:broadcast"] = mobileBroadcastScrollEl.scrollTop;
+  }
   const chatFilterBarEl = document.querySelector<HTMLElement>(".wx-chat-filter-bar");
   if (chatFilterBarEl) {
     lastChatFilterBarScrollLeft = chatFilterBarEl.scrollLeft;
@@ -9518,6 +9774,16 @@ function restoreScrollPosition(): void {
   const desktopScrollEl = document.querySelector<HTMLElement>(".wx-list-scroll");
   if (desktopScrollEl) {
     desktopScrollEl.scrollTop = scrollOffsets[`desktop:${desktopTab}`] ?? 0;
+  }
+  const desktopBroadcastScrollEl = document.querySelector<HTMLElement>(".wx-broadcast-scroll");
+  if (desktopBroadcastScrollEl) {
+    desktopBroadcastScrollEl.scrollTop = scrollOffsets["desktop:broadcast"] ?? 0;
+  }
+  const mobileBroadcastScrollEl = document.querySelector<HTMLElement>(
+    ".broadcast-side-panel .broadcast-account-scroll"
+  );
+  if (mobileBroadcastScrollEl) {
+    mobileBroadcastScrollEl.scrollTop = scrollOffsets["mobile:broadcast"] ?? 0;
   }
   const chatFilterBarEl = document.querySelector<HTMLElement>(".wx-chat-filter-bar");
   if (chatFilterBarEl) {
@@ -20620,6 +20886,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const next = btn.dataset.desktopTab as DesktopTab | undefined;
       if (!next) return;
       trackFeature(`tab.${next}`);
+      if (next === "broadcast") {
+        ensureDesktopBroadcastVisible();
+      }
       changeDesktopTab(next);
       desktopRailAiPage = 0;
       desktopQuickMenuOpen = false;
@@ -24016,8 +24285,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelectorAll<HTMLElement>("[data-open-broadcast-panel]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      openDesktopBroadcastTab();
-      render();
+      if (!snapshot || isMobilePlatform(snapshot.platform)) {
+        toggleBroadcastPanel(true);
+        rerenderPreservingScroll();
+      } else {
+        openDesktopBroadcastTab();
+      }
     });
   });
 
@@ -28306,12 +28579,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelector("#broadcast-side-close")?.addEventListener("click", () => {
     toggleBroadcastPanel(false);
-    render();
+    rerenderPreservingScroll();
   });
   document.querySelectorAll<HTMLElement>("[data-close-broadcast-panel]").forEach((el) => {
     el.addEventListener("click", () => {
       toggleBroadcastPanel(false);
-      render();
+      rerenderPreservingScroll();
     });
   });
   document.querySelectorAll<HTMLInputElement>(".broadcast-account-cb").forEach((cb) => {
@@ -28323,36 +28596,51 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       else broadcastUi.selectedKeys.delete(key);
       broadcastUi.progress = null;
       saveBroadcastSelectedKeys();
-      render();
+      rerenderPreservingScroll();
     });
   });
   document.querySelector("#broadcast-select-all-btn")?.addEventListener("click", () => {
     if (broadcastUi.sending || !snapshot) return;
-    syncBroadcastSelectionWithAccounts(snapshot);
-    const eligible = getBroadcastEligibleAccounts(snapshot);
-    for (const acc of eligible) broadcastUi.selectedKeys.add(broadcastAccountKey(acc));
+    const visible = getBroadcastVisibleAccounts(snapshot);
+    for (const acc of visible) broadcastUi.selectedKeys.add(broadcastAccountKey(acc));
     broadcastUi.progress = null;
     saveBroadcastSelectedKeys();
-    render();
+    rerenderPreservingScroll();
   });
   document.querySelector("#broadcast-clear-all-btn")?.addEventListener("click", () => {
     if (broadcastUi.sending || !snapshot) return;
-    broadcastUi.selectedKeys.clear();
+    const activeQuery = getBroadcastActiveQuery(snapshot);
+    if (activeQuery) {
+      const visible = getBroadcastVisibleAccounts(snapshot, activeQuery);
+      for (const acc of visible) broadcastUi.selectedKeys.delete(broadcastAccountKey(acc));
+    } else {
+      broadcastUi.selectedKeys.clear();
+    }
     broadcastUi.progress = null;
     saveBroadcastSelectedKeys();
-    render();
+    rerenderPreservingScroll();
   });
   document.querySelector<HTMLTextAreaElement>("#broadcast-prompt-input")?.addEventListener("input", (ev) => {
     broadcastUi.prompt = (ev.currentTarget as HTMLTextAreaElement).value;
     try {
       localStorage.setItem(BROADCAST_PROMPT_STORAGE_KEY, broadcastUi.prompt);
     } catch {}
+    const sendBtn = document.querySelector<HTMLButtonElement>("#broadcast-send-btn");
+    if (sendBtn && !broadcastUi.sending && snapshot) {
+      const targets = getBroadcastDispatchTargets(snapshot);
+      sendBtn.disabled = targets.length === 0 || broadcastUi.prompt.trim().length === 0;
+    }
+  });
+  document.querySelector<HTMLButtonElement>("#broadcast-stop-btn")?.addEventListener("click", () => {
+    if (!broadcastUi.sending || broadcastUi.stopRequested) return;
+    broadcastUi.stopRequested = true;
+    rerenderPreservingScroll();
   });
   document.querySelector<HTMLButtonElement>("#broadcast-send-btn")?.addEventListener("click", async () => {
     if (broadcastUi.sending || !snapshot) return;
-    const targets = getBroadcastSelectedAccounts(snapshot);
-    if (targets.length === 0) return;
-    const content = broadcastUi.prompt.trim() || BROADCAST_DEFAULT_PROMPT;
+    const targets = getBroadcastDispatchTargets(snapshot);
+    const content = broadcastUi.prompt.trim();
+    if (targets.length === 0 || !content) return;
     await runBroadcastSend(targets, content);
   });
   document.querySelectorAll<HTMLElement>(".wx-broadcast-scroll, .broadcast-side-panel .broadcast-account-scroll").forEach((el) => {
@@ -31690,9 +31978,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   if (modal.kind === "note-editor") {
     if (modal.visibilityPopoverOpen) {
-      syncNoteEditorVisibilityPopoverPortal(state);
-      bindNoteEditorVisibilityPopoverHandlers(state);
-      scheduleNoteEditorVisibilityPopoverLayout();
+      const replacedRoot = syncNoteEditorVisibilityPopoverPortal(state);
+      if (replacedRoot) {
+        bindNoteEditorVisibilityPopoverHandlers(state);
+      }
+      scheduleNoteEditorVisibilityPopoverLayout(Boolean(noteVisPopoverAnchor));
     }
   } else {
     removeNoteEditorVisibilityPopoverPortal();
@@ -32330,11 +32620,14 @@ function shouldDeferStateChangedWhileModalOpen(
     return false;
   }
   if (INPUT_FORM_MODAL_KINDS.has(modal.kind)) {
+    if (modal.kind === "note-editor" && modal.visibilityPopoverOpen) {
+      return true;
+    }
     const ae = document.activeElement;
     const focusedInsideModal = Boolean(
       ae &&
         (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT") &&
-        ae.closest(".inline-modal")
+        ae.closest(".inline-modal, #note-vis-popover")
     );
     const mobileIdleSheet = isMobilePlatform(nextSnapshot.platform) && !isModalCloseBlocked(modal);
     if (focusedInsideModal || mobileIdleSheet) {
@@ -33139,6 +33432,12 @@ async function bootstrap(): Promise<void> {
       }
     }
     if (modal.kind !== "none") {
+      if (ev.key === "Escape" && modal.kind === "note-editor" && modal.visibilityPopoverOpen) {
+        ev.preventDefault();
+        modal.visibilityPopoverOpen = false;
+        removeNoteEditorVisibilityPopoverPortal();
+        return;
+      }
       if (ev.key === "Escape" && !isModalCloseBlocked(modal)) {
         ev.preventDefault();
         await closeCurrentModal();
@@ -33147,6 +33446,12 @@ async function bootstrap(): Promise<void> {
     }
     if (ev.key === "Escape" && closeFloatingMenu()) {
       ev.preventDefault();
+      return;
+    }
+    if (ev.key === "Escape" && broadcastUi.panelOpen) {
+      ev.preventDefault();
+      toggleBroadcastPanel(false);
+      rerenderPreservingScroll();
       return;
     }
     if (ev.key === "Escape" && closeActiveExtensionModal()) {
@@ -34271,6 +34576,11 @@ function bindImChannelEvents(): void {
         return true;
       }
       void closeCurrentModal();
+      return true;
+    }
+    if (broadcastUi.panelOpen) {
+      toggleBroadcastPanel(false);
+      rerenderPreservingScroll();
       return true;
     }
     if (snapshot && isMobilePlatform(snapshot.platform)) {
