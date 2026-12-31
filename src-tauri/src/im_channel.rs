@@ -1407,7 +1407,7 @@ async fn handle_inbound_message(
       }
       ImCommand::UseTarget(keyword) => {
         if keyword.is_empty() {
-          "请指定账号关键词，例如：`/use muse` 或 `/chat muse`".to_string()
+          "请指定群名或账号关键词，例如：`/use 研发群` 或 `/chat muse`".to_string()
         } else {
           match mgr
             .rebind_im_channel_group(&app, &channel_id, &keyword)
@@ -1419,7 +1419,9 @@ async fn handle_inbound_message(
               .await
             {
               Ok((_key, label)) => format!("已切换绑定单聊账号为：「{label}」"),
-              Err(_) => format!("未找到包含「{keyword}」的账号，可发送 `/accounts` 查看列表。"),
+              Err(_) => format!(
+                "未找到包含「{keyword}」的群聊或账号，可发送 `/groups` 或 `/accounts` 查看列表。"
+              ),
             },
           }
         }
