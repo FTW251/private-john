@@ -23,7 +23,7 @@
 
   const SKIP_TAGS = new Set(["html", "body", "head", "script", "style", "meta", "link"]);
   const SENSITIVE_AUTOCOMPLETE_RE =
-    /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i;
+    /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name|cc-given-name|cc-additional-name|cc-family-name|cc-type)\b/i;
 
   const KEY_DEFS = {
     enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
@@ -327,8 +327,12 @@
           const isPassword = tag === "input" && type === "password";
           const isSensitive = isPassword || SENSITIVE_AUTOCOMPLETE_RE.test(ac);
 
-          const axName = trimText(node?.name?.value || "", 80);
-          const rawVal = isPassword ? "" : trimText(node?.value?.value ?? attrs.value ?? "", 80);
+          const rawSecretCandidate = trimText(node?.value?.value ?? attrs.value ?? "", 80);
+          let axName = trimText(node?.name?.value || "", 80);
+          if ((isPassword || isSensitive) && rawSecretCandidate && axName === rawSecretCandidate) {
+            axName = trimText(attrs["aria-label"] || attrs.placeholder || "", 60);
+          }
+          const rawVal = isPassword || isSensitive ? "" : rawSecretCandidate;
           const checked =
             role === "checkbox" || role === "radio" || role === "switch" || type === "checkbox" || type === "radio"
               ? props.checked === true || props.checked === "true"
