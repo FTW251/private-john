@@ -1019,7 +1019,11 @@ impl SessionManager {
     tags: Vec<String>,
     append: bool,
     source_label: Option<&str>,
+    ai_caller: Option<&AccountKey>,
   ) -> Result<(String, String), String> {
+    let clean_note_id = note_id.map(str::trim).filter(|s| !s.is_empty());
+    let caller_id = ai_caller.map(note_agent::format_caller_account_id);
+
     if append {
       let body: String = content.trim_end().chars().take(50_000).collect();
       if body.trim().is_empty() {
@@ -1027,10 +1031,27 @@ impl SessionManager {
       }
       let appended = {
         let mut locked = self.inner.lock().await;
-        let target_id = note_agent::resolve_target_note(&locked.store.notes, note_id, Some(title))
-          .map(|n| n.id.clone());
+        if ai_caller.is_some() && !locked.store.settings.ai_note_access_enabled {
+          return Err("未开启「允许 AI 读写笔记本」，已拒绝写入笔记".to_string());
+        }
+        let target_id = if ai_caller.is_some() {
+          note_agent::resolve_target_note_for_caller(
+            &locked.store.notes,
+            clean_note_id,
+            Some(title),
+            caller_id.as_deref(),
+          )
+          .map(|n| n.id.clone())
+        } else {
+          note_agent::resolve_target_note_unfiltered(
+            &locked.store.notes,
+            clean_note_id,
+            Some(title),
+          )
+          .map(|n| n.id.clone())
+        };
         if let Some(tid) = target_id {
-          let mut saved_title = String::new();
+          let mut saved_note: Option<NoteRecord> = None;
           if let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == tid) {
             if existing.content.trim().is_empty() {
               existing.content = body.clone();
@@ -1048,12 +1069,30 @@ impl SessionManager {
               }
             }
             existing.updated_at_ms = now_ms();
-            saved_title = existing.title.clone();
+            saved_note = Some(existing.clone());
           }
+          Self::clear_note_tombstone(&mut locked.store, &tid);
           Self::sort_notes_vec(&mut locked.store.notes);
           locked.persist_metadata()?;
           self.mark_store_dirty();
-          Some((tid, saved_title, Self::snapshot_from_locked(&locked)))
+          if let Some(note) = saved_note {
+            let saved_title = note.title.clone();
+            Self::spawn_self_hosted_event_push(
+              app,
+              &locked.store.settings.webdav,
+              &self.self_hosted_rt,
+              "note_upsert",
+              note.id.clone(),
+              crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
+            );
+            Some((tid, saved_title, Self::snapshot_from_locked(&locked)))
+          } else {
+            None
+          }
+        } else if ai_caller.is_some() {
+          return Err("未找到可追加的目标笔记（或该笔记受可见范围保护）".to_string());
+        } else if clean_note_id.is_some() {
+          return Err("未找到目标笔记，无法追加".to_string());
         } else {
           None
         }
@@ -1064,24 +1103,46 @@ impl SessionManager {
       }
     }
 
-    let snap = self
-      .upsert_note(
+    let (canonical_id, preserve_pinned) = {
+      let locked = self.inner.lock().await;
+      if ai_caller.is_some() && !locked.store.settings.ai_note_access_enabled {
+        return Err("未开启「允许 AI 读写笔记本」，已拒绝写入笔记".to_string());
+      }
+      if let Some(raw_id) = clean_note_id {
+        if let Some(existing) = locked
+          .store
+          .notes
+          .iter()
+          .find(|n| n.id.eq_ignore_ascii_case(raw_id))
+        {
+          if ai_caller.is_some()
+            && !note_agent::can_account_read_note(existing, caller_id.as_deref())
+          {
+            return Err("无权修改该笔记（受可见范围保护）".to_string());
+          }
+          (Some(existing.id.clone()), existing.pinned)
+        } else {
+          (Some(raw_id.to_string()), false)
+        }
+      } else {
+        (None, false)
+      }
+    };
+
+    let (_snap, saved) = self
+      .upsert_note_returning_record(
         app,
-        note_id,
+        canonical_id.as_deref(),
         title,
         content,
         tags,
-        false,
+        preserve_pinned,
         source_label,
         None,
         None,
       )
       .await?;
-    let resolved = note_agent::resolve_target_note(&snap.notes, note_id, Some(title))
-      .or_else(|| snap.notes.first())
-      .map(|n| (n.id.clone(), n.title.clone()))
-      .unwrap_or_else(|| (String::new(), title.trim().to_string()));
-    Ok(resolved)
+    Ok((saved.id, saved.title))
   }
 
   #[cfg(desktop)]
@@ -1143,6 +1204,12 @@ impl SessionManager {
       if store_mutated {
         locked.persist_or_notify(MessageWrites::Unchanged);
         self.mark_store_dirty();
+        Self::push_executed_note_actions_sync_events(
+          app,
+          &locked.store,
+          &self.self_hosted_rt,
+          &records,
+        );
       }
       let followup = if read_payloads.is_empty() {
         None
@@ -1178,6 +1245,12 @@ impl SessionManager {
       if mutated {
         locked.persist_metadata()?;
         self.mark_store_dirty();
+        Self::push_single_note_action_sync_event(
+          app,
+          &locked.store,
+          &self.self_hosted_rt,
+          record,
+        );
         Some(Self::snapshot_from_locked(&locked))
       } else {
         None
@@ -1200,6 +1273,12 @@ impl SessionManager {
       Self::undo_single_note_action_locked(&mut locked.store, record)?;
       locked.persist_metadata()?;
       self.mark_store_dirty();
+      Self::push_single_note_action_sync_event(
+        app,
+        &locked.store,
+        &self.self_hosted_rt,
+        record,
+      );
       Self::snapshot_from_locked(&locked)
     };
     self.emit_snapshot(app, &snap);
