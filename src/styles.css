@@ -696,6 +696,11 @@ body,
   background: rgba(22, 163, 74, 0.12);
 }
 
+.proxy-status-icon.is-degraded {
+  color: #d97706;
+  background: rgba(217, 119, 6, 0.15);
+}
+
 .proxy-status-icon.is-err {
   color: #dc2626;
   background: rgba(220, 38, 38, 0.12);
@@ -2336,6 +2341,18 @@ body,
 
 .auth-dot-inline.error {
   background: #ef4444;
+}
+
+.inline-error-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.inline-error-actions .inline-relogin-btn {
+  margin-left: 0;
 }
 
 .inline-relogin-btn {
