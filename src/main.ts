@@ -128,6 +128,7 @@ import {
   type ExtensionUnreadTarget,
 } from "./extensions";
 import type {
+  AccountErrorKind,
   AccountKey,
   AccountRecord,
   AiReplyNotificationPayload,
@@ -852,13 +853,14 @@ type AccountProxyHealthResult = {
   uuid: string;
   configured: boolean;
   ok: boolean;
+  status?: "ok" | "degraded" | "error";
   latencyMs: number | null;
   message: string;
   routeLabel?: string;
 };
 
 const proxyHealthMap = new Map<string, AccountProxyHealthResult>();
-let proxyHealthInFlight = false;
+const proxyHealthInFlightProviders = new Set<ProviderId>();
 
 function proxyHealthKey(providerId: ProviderId, uuid: string): string {
   return `${providerId}:${uuid}`;
@@ -1063,8 +1065,8 @@ function resolveProxyPoolTestProviderId(
 }
 
 async function refreshProxyHealth(providerId: ProviderId): Promise<void> {
-  if (proxyHealthInFlight) return;
-  proxyHealthInFlight = true;
+  if (proxyHealthInFlightProviders.has(providerId)) return;
+  proxyHealthInFlightProviders.add(providerId);
   try {
     const list = await invoke<AccountProxyHealthResult[]>("check_accounts_proxy_health", {
       providerId,
@@ -1077,7 +1079,7 @@ async function refreshProxyHealth(providerId: ProviderId): Promise<void> {
     }
   } catch {
   } finally {
-    proxyHealthInFlight = false;
+    proxyHealthInFlightProviders.delete(providerId);
   }
 }
 
@@ -5099,12 +5101,12 @@ function resolveAccountPresence(
   label: string;
   resetText: string;
 } {
-  const pageError = findAccountPageError(state, acc);
+  const accError = findAccountError(state, acc);
   if (isCustomProviderId(acc.providerId)) {
-    if (pageError) {
+    if (accError) {
       return {
         state: "offline",
-        label: t("异常"),
+        label: accError.kind === "proxy_error" ? t("代理异常") : t("异常"),
         resetText: "",
       };
     }
@@ -5114,10 +5116,10 @@ function resolveAccountPresence(
       resetText: "",
     };
   }
-  if (acc.authState === "logged_out" || Boolean(pageError)) {
+  if (acc.authState === "logged_out" || Boolean(accError)) {
     return {
       state: "offline",
-      label: pageError ? t("异常") : t("需重登"),
+      label: accError ? (accError.kind === "proxy_error" ? t("代理异常") : t("异常")) : t("需重登"),
       resetText: "",
     };
   }
@@ -7278,16 +7280,21 @@ function buildMatrixSnapshotInput(state: ManagerSnapshot): MatrixSnapshotInput {
     const presence = resolveAccountPresence(state, acc);
     const quotaState = resolveQuotaState(acc);
     const sidebarQuota = buildSidebarQuotaSummary(acc, presence, quotaState);
-    const pageError = findAccountPageError(state, acc);
+    const accError = findAccountError(state, acc);
+    const pageError = accError?.message ?? null;
     const avail = scoreAccountAvailability(acc, pageError);
     const cookieExp = formatCookieExpiry(acc);
     const poolSummary = resolveAccountPoolSummary(state, acc);
     const proxyHealth = proxyHealthMap.get(proxyHealthKey(acc.providerId, acc.uuid));
 
     const alerts: MatrixAlertBadge[] = [];
-    if (pageError) {
-      const msg = tBackend(pageError);
-      alerts.push({ kind: "error", tone: "critical", text: msg, tooltip: msg });
+    if (accError) {
+      const msg = tBackend(accError.message);
+      if (accError.kind === "proxy_error") {
+        alerts.push({ kind: "proxy", tone: "critical", text: t("代理异常"), tooltip: msg });
+      } else {
+        alerts.push({ kind: "error", tone: "critical", text: msg, tooltip: msg });
+      }
     }
     if (
       cookieExp &&
@@ -7302,14 +7309,28 @@ function buildMatrixSnapshotInput(state: ManagerSnapshot): MatrixSnapshotInput {
         tooltip: cookieExp.detailText,
       });
     }
-    if (proxyHealth && proxyHealth.configured && !proxyHealth.ok) {
-      const detail = proxyHealth.message ? tBackend(proxyHealth.message) : t("代理异常");
-      alerts.push({
-        kind: "proxy",
-        tone: "critical",
-        text: t("代理异常"),
-        tooltip: detail,
-      });
+    if (proxyHealth && proxyHealth.configured) {
+      if (!proxyHealth.ok || proxyHealth.status === "error") {
+        if (!alerts.some((a) => a.kind === "proxy" && a.tone === "critical")) {
+          const detail = proxyHealth.message ? tBackend(proxyHealth.message) : t("代理异常");
+          alerts.push({
+            kind: "proxy",
+            tone: "critical",
+            text: t("代理异常"),
+            tooltip: detail,
+          });
+        }
+      } else if (proxyHealth.status === "degraded") {
+        if (!alerts.some((a) => a.kind === "proxy")) {
+          const detail = proxyHealth.message ? tBackend(proxyHealth.message) : t("代理受限");
+          alerts.push({
+            kind: "proxy",
+            tone: "warn",
+            text: t("代理受限"),
+            tooltip: detail,
+          });
+        }
+      }
     }
 
     let remainingPercent: number | null = null;
@@ -8054,16 +8075,30 @@ function baseMemberKey(key: AccountKey): AccountKey {
   return key;
 }
 
-function findAccountPageError(
+function findAccountError(
   state: ManagerSnapshot | null,
   key: AccountKey
-): string | null {
+): { kind: AccountErrorKind; message: string } | null {
   if (!state?.accountErrors) return null;
   const bk = baseMemberKey(key);
   const hit = state.accountErrors.find(
     (e) => e.providerId === bk.providerId && e.uuid === bk.uuid
   );
-  return hit && hit.message.trim() ? hit.message.trim() : null;
+  if (!hit) return null;
+  let kind: AccountErrorKind = hit.kind === "proxy_error" ? "proxy_error" : "page_error";
+  let msg = hit.message.trim();
+  while (msg.startsWith("proxy:")) {
+    kind = "proxy_error";
+    msg = msg.slice("proxy:".length).trim();
+  }
+  return msg ? { kind, message: msg } : null;
+}
+
+function findAccountPageError(
+  state: ManagerSnapshot | null,
+  key: AccountKey
+): string | null {
+  return findAccountError(state, key)?.message ?? null;
 }
 
 function isAccountGroupEligible(state: ManagerSnapshot, acc: AccountRecord): boolean {
@@ -9985,6 +10020,9 @@ function pickNextMuseVideoAccountFromState(state: ManagerSnapshot, originUuid: s
       return false;
     }
     if (typeof a.videoQuotaCooldownUntilMs === "number" && a.videoQuotaCooldownUntilMs > now) {
+      return false;
+    }
+    if (findAccountPageError(state, a)) {
       return false;
     }
     const g = normalizeAccountGroupName(a.groupName);
@@ -14368,14 +14406,15 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                         .map((acc) => {
                           const prov = provMap.get(acc.providerId);
                           const pres = resolveAccountPresence(state, acc);
-                          const err = findAccountPageError(state, acc);
+                          const errObj = findAccountError(state, acc);
+                          const err = errObj?.message ?? null;
                           const ck = formatCookieExpiry(acc);
                           const isCustom = Boolean(prov?.isCustom || isCustomProviderId(acc.providerId));
                           const statusTxt =
                             !isCustom && acc.authState === "logged_out"
                               ? t("已失效")
-                              : err
-                                ? t("状态异常")
+                              : errObj
+                                ? (errObj.kind === "proxy_error" ? t("代理异常") : t("状态异常"))
                                 : pres.state === "limited"
                                   ? t("已限额")
                                   : isCustom
@@ -14898,7 +14937,9 @@ function renderAccountRowHtml(
   const avatarText = computeAvatarText(acc);
   const isCustomAcc = isCustomProviderId(acc.providerId);
   const isLoggedOut = !isCustomAcc && acc.authState === "logged_out";
-  const pageError = isLoggedOut ? null : findAccountPageError(state, acc);
+  const accError = isLoggedOut ? null : findAccountError(state, acc);
+  const pageError = accError?.message ?? null;
+  const isProxyError = accError?.kind === "proxy_error";
   const hasPageError = Boolean(pageError);
   const hasDetail = !isLoggedOut && !hasPageError && Boolean(acc.quotaDetail);
   const cookieInfo = isLoggedOut || hasPageError ? null : formatCookieExpiry(acc);
@@ -14934,15 +14975,20 @@ function renderAccountRowHtml(
     } else if (!health) {
       const label = boundPool ? t("代理池「{0}」检测中…", boundPool.name) : t("独立代理检测中… ({0})", acc.proxyUrl);
       proxyBadgeHtml = `<span class="proxy-status-icon is-pending" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
-    } else if (health.ok) {
+    } else if (!health.ok || health.status === "error") {
+      const msg = tBackend(health.message);
+      const label = boundPool ? msg : t("代理异常 · {0} ({1})", msg, acc.proxyUrl);
+      proxyBadgeHtml = `<span class="proxy-status-icon is-err" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
+    } else if (health.status === "degraded") {
+      const msg = tBackend(health.message);
+      const label = boundPool ? msg : t("代理受限 · {0} ({1})", msg, acc.proxyUrl);
+      proxyBadgeHtml = `<span class="proxy-status-icon is-degraded" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
+    } else {
       const msText = typeof health.latencyMs === "number" ? `${health.latencyMs}ms` : t("已连通");
       const label = boundPool
-        ? `${health.message}`
+        ? tBackend(health.message)
         : t("代理正常 · {0} ({1})", msText, acc.proxyUrl);
       proxyBadgeHtml = `<span class="proxy-status-icon is-ok" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
-    } else {
-      const label = boundPool ? health.message : t("代理异常 · {0} ({1})", health.message, acc.proxyUrl);
-      proxyBadgeHtml = `<span class="proxy-status-icon is-err" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
     }
   }
   const shortTimezone = acc.timezone ? (acc.timezone.split("/").pop() ?? acc.timezone) : "";
@@ -14954,7 +15000,7 @@ function renderAccountRowHtml(
     : isLoggedOut
       ? `<span class="auth-status-badge">${tHtml("未登录")}</span>`
       : hasPageError
-        ? `<span class="auth-status-badge error">${tHtml("状态异常")}</span>`
+        ? `<span class="auth-status-badge error">${isProxyError ? tHtml("代理异常") : tHtml("状态异常")}</span>`
         : alertStatus !== "normal"
           ? `<span class="quota-warning-badge ${alertStatus}">${alertLabel}</span>`
           : "";
@@ -14972,7 +15018,10 @@ function renderAccountRowHtml(
         : t("登录已失效，点击重新登录");
     compactSubHtml = `<div class="account-sub auth-logged-out"><span class="auth-dot-inline"></span><span class="quota-label-text">${loginHint}</span></div>`;
   } else if (hasPageError) {
-    compactSubHtml = `<div class="account-sub auth-page-error"><span class="auth-dot-inline error"></span><span class="quota-label-text">${escapeHtml(tBackend(pageError!))}</span><button class="inline-relogin-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("清理重登")}</button></div>`;
+    const actionHtml = isProxyError
+      ? `<span class="inline-error-actions"><button class="inline-relogin-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-proxy-retry-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("重试")}</button><button class="inline-relogin-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-rename-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("检查代理")}</button></span>`
+      : `<button class="inline-relogin-btn" data-provider-id="${escapeHtml(acc.providerId)}" data-relogin-uuid="${escapeHtml(acc.uuid)}" type="button">${tHtml("清理重登")}</button>`;
+    compactSubHtml = `<div class="account-sub auth-page-error"><span class="auth-dot-inline error"></span><span class="quota-label-text">${escapeHtml(tBackend(pageError!))}</span>${actionHtml}</div>`;
   } else if (!hasDetail) {
     if (isCustomAcc && !acc.quotaText) {
       compactSubHtml = `<div class="account-sub"><span class="quota-label-text">${tHtml("已就绪")}</span></div>`;
@@ -22122,6 +22171,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       viewMode = "provider";
       await callCommand("select_provider", { providerId: nextId });
+      void refreshProxyHealth(nextId);
     });
   });
 
@@ -25940,6 +25990,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           enableIpv6: cur.relayEnableIpv6Draft,
         });
         snapshot = nextState;
+        void refreshProxyHealth(provider.id);
         if (modal === cur) {
           cur.relaySavedMsg = t("全局前置线路已保存");
         }
@@ -26340,6 +26391,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const ok = await callCommand("delete_proxy_pool", { poolId: modal.poolId });
       if (ok) {
         await setModal({ kind: "none" });
+        void refreshProxyHealth(provider.id);
       } else if (modal.kind === "proxy-pool") {
         modal.saving = false;
         render();
@@ -27464,6 +27516,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-proxy-retry-uuid]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const uuid = btn.dataset.proxyRetryUuid;
+      if (!uuid) return;
+      const targetPid = resolveElementProviderId(btn, provider.id);
+      const isActive =
+        snapshot?.activeAccount?.providerId === targetPid &&
+        snapshot?.activeAccount?.uuid === uuid;
+      const optimistic = isActive ? { providerId: targetPid, uuid } : null;
+      void refreshProxyHealth(targetPid);
+      await callCommand("reload_account", { providerId: targetPid, uuid }, optimistic);
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-relogin-uuid]").forEach((btn) => {
     btn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -28027,6 +28094,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
       snapshot = nextState;
       syncViewModeFromSnapshot(snapshot);
+      void refreshProxyHealth(currentModal.account.providerId);
       if (modal === currentModal) {
         currentModal.proxyTestResult = {
           ok: true,
@@ -30971,7 +31039,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
       }
       if (saved && modal === currentModal) {
+        const refreshPid =
+          currentModal.kind === "add" ? currentModal.providerId : currentModal.account.providerId;
         await setModal({ kind: "none" });
+        void refreshProxyHealth(refreshPid);
       }
     } else if (currentModal.kind === "settings") {
       if (currentModal.saving || currentModal.pickingDownloadDirectory) return;
