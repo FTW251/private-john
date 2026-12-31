@@ -2058,6 +2058,34 @@
     let _ = std::fs::remove_dir_all(&base_dir);
   }
 
+  #[cfg(desktop)]
+  #[test]
+  fn extract_and_cache_local_markdown_media_blocks_sensitive_files_and_app_data() {
+    let base_dir = std::env::temp_dir().join(format!("maam-local-media-sec-{}", Uuid::new_v4()));
+    let app_dir = base_dir.join("app");
+    let ssh_dir = base_dir.join(".ssh");
+    std::fs::create_dir_all(&app_dir).expect("create app dir");
+    std::fs::create_dir_all(&ssh_dir).expect("create ssh dir");
+
+    let db_p = app_dir.join("accounts.db");
+    let env_p = base_dir.join(".env");
+    let key_p = ssh_dir.join("id_rsa");
+    std::fs::write(&db_p, b"secret-db").expect("write db");
+    std::fs::write(&env_p, b"SECRET_KEY=123").expect("write env");
+    std::fs::write(&key_p, b"PRIVATE KEY").expect("write key");
+
+    let md = format!(
+      "[db]({})\n[env](file://{})\n[key]({})",
+      db_p.display(),
+      env_p.display(),
+      key_p.display()
+    );
+    let (_cleaned, media) = SessionManager::extract_and_cache_local_markdown_media(&app_dir, &md);
+    assert!(media.is_empty(), "sensitive paths must never be extracted as attachments");
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+  }
+
   #[tokio::test]
   async fn group_parallel_cross_member_context_mention_full_and_quote() {
     let temp_dir = std::env::temp_dir().join(format!("maam-cross-ctx-{}", Uuid::new_v4()));
