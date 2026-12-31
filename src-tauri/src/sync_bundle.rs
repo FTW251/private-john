@@ -130,6 +130,8 @@ pub struct SyncBundlePayload {
   pub prompt_templates: Vec<PromptTemplate>,
   #[serde(default)]
   pub notes: Vec<NoteRecord>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub deleted_notes: BTreeMap<String, u64>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub proxy_pools: Vec<ProxyPool>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2526,6 +2528,7 @@ mod tests {
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       proxy_pools: vec![ProxyPool {
         id: "pool-socks5-test".to_string(),
         name: "Socks5 Pool".to_string(),
