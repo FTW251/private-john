@@ -194,6 +194,9 @@ impl Writer<'_> {
     self.put("state", "", "settings", 0, &store.settings)?;
     self.put("state", "", "session", 1, &(store.version, &store.last_committed, &store.pending_cleanup))?;
     self.put("state", "", "cloud_account", 2, &store.cloud_account)?;
+    if !store.deleted_notes.is_empty() {
+      self.put("state", "", "deleted_notes", 3, &store.deleted_notes)?;
+    }
     self.collection("accounts", "", &store.accounts, |account| account_id(&account.provider_id, &account.uuid))?;
     self.collection("external_agents", "", &store.external_agents, |agent| agent.id.clone())?;
     self.collection("custom_providers", "", &store.custom_providers, |provider| provider.id.clone())?;
@@ -323,26 +326,47 @@ impl Reader<'_> {
     Ok(messages)
   }
 
+  fn state_entries(&mut self) -> DbResult<HashMap<String, Value>> {
+    let mut statement = self.connection.prepare_cached(
+      "SELECT id,position,payload FROM state WHERE owner='' ORDER BY position"
+    )?;
+    let mut rows = statement.query([])?;
+    let mut items = HashMap::new();
+    while let Some(row) = rows.next()? {
+      let id: String = row.get(0)?;
+      let position: usize = row.get(1)?;
+      let payload: String = row.get(2)?;
+      self.index.rows.insert(
+        ("state", String::new(), id.clone()),
+        (position, Sha256::digest(payload.as_bytes()).into()),
+      );
+      items.insert(id, serde_json::from_str(&payload)?);
+    }
+    Ok(items)
+  }
+
   fn load(connection: &Connection, full: bool) -> DbResult<(AccountsStoreFile, Index)> {
     let mut reader = Reader { connection, full, index: Index::default() };
     let mut statement = connection.prepare("SELECT owner,first_live FROM threads")?;
     reader.index.starts = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
       .collect::<rusqlite::Result<_>>()?;
-    let mut state: Vec<Value> = reader.collection("state", "")?;
-    if state.len() < 2 || state.len() > 3 {
-      return Err("数据库缺少应用配置".into());
-    }
-    let cloud_account: CloudAccountSession = if state.len() == 3 {
-      serde_json::from_value(state.remove(2))?
-    } else {
-      CloudAccountSession::default()
+    let mut state = reader.state_entries()?;
+    let settings_val = state.remove("settings").ok_or("数据库缺少应用配置")?;
+    let session_val = state.remove("session").ok_or("数据库缺少应用配置")?;
+    let cloud_account: CloudAccountSession = match state.remove("cloud_account") {
+      Some(val) => serde_json::from_value(val)?,
+      None => CloudAccountSession::default(),
     };
-    let (version, last_committed, pending_cleanup) = serde_json::from_value(state.remove(1))?;
+    let deleted_notes: BTreeMap<String, u64> = match state.remove("deleted_notes") {
+      Some(val) => serde_json::from_value(val)?,
+      None => BTreeMap::new(),
+    };
+    let (version, last_committed, pending_cleanup) = serde_json::from_value(session_val)?;
     if version != STORE_VERSION {
       return Err("不支持此账号数据版本".into());
     }
     let mut store = AccountsStoreFile {
-      version, last_committed, pending_cleanup, settings: serde_json::from_value(state.remove(0))?,
+      version, last_committed, pending_cleanup, settings: serde_json::from_value(settings_val)?,
       accounts: reader.collection("accounts", "")?,
       group_chats: reader.collection("groups", "")?,
       cue_direct_chats: reader.collection("conversations", "")?,
@@ -351,6 +375,7 @@ impl Reader<'_> {
       custom_providers: reader.collection("custom_providers", "")?,
       prompt_templates: reader.collection("prompt_templates", "")?,
       notes: reader.collection("notes", "")?,
+      deleted_notes,
       cloud_account,
     };
     for pool in &mut store.proxy_pools {
@@ -908,5 +933,31 @@ mod tests {
     assert!(notice.is_some());
     assert!(storage.error().is_some());
     assert!(storage.save(&mut store, MessageWrites::All).is_err());
+  }
+
+  #[test]
+  fn deleted_notes_tombstones_persist_and_clear_in_sqlite() {
+    let dir = TempDir::new("note-tombstones");
+    let legacy = dir.0.join("accounts.json");
+    let (mut storage, mut store, notice) = AccountStorage::open(&legacy);
+    assert!(notice.is_none());
+
+    store.deleted_notes.insert("note-del-1".to_string(), 1_700_000_001_000);
+    store.deleted_notes.insert("note-del-2".to_string(), 1_700_000_002_000);
+    storage.save(&mut store, MessageWrites::Unchanged).unwrap();
+    drop(storage);
+
+    let (mut reopened, mut restored, notice2) = AccountStorage::open(&legacy);
+    assert!(notice2.is_none());
+    assert_eq!(restored.deleted_notes.get("note-del-1").copied(), Some(1_700_000_001_000));
+    assert_eq!(restored.deleted_notes.get("note-del-2").copied(), Some(1_700_000_002_000));
+
+    restored.deleted_notes.clear();
+    reopened.save(&mut restored, MessageWrites::Unchanged).unwrap();
+    drop(reopened);
+
+    let (_reopened2, restored2, notice3) = AccountStorage::open(&legacy);
+    assert!(notice3.is_none());
+    assert!(restored2.deleted_notes.is_empty());
   }
 }
