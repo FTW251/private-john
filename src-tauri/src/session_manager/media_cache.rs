@@ -2527,16 +2527,21 @@ impl SessionManager {
     group_id: String,
     muse_uuid: String,
     initial_msg_id: String,
-    session_id: String,
+    session_id: Option<String>,
     initial_reply_text: String,
     initial_media_count: usize,
     ignored_approval_id: Option<String>,
     max_watch_secs: u64,
     proxy_url: Option<Url>,
     cookie_header: String,
+    approval_account_key: Option<AccountKey>,
   ) {
-    let clean_sid = session_id.trim().to_string();
-    if clean_sid.is_empty() || cookie_header.trim().is_empty() {
+    let clean_sid = session_id
+      .as_deref()
+      .map(str::trim)
+      .filter(|s| !s.is_empty())
+      .map(ToString::to_string);
+    if cookie_header.trim().is_empty() {
       return;
     }
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
@@ -2600,8 +2605,19 @@ impl SessionManager {
               if let Some(g) = locked.store.group_chats.iter_mut().find(|g| g.id == group_id) {
                 if let Some(existing) = g.messages.iter_mut().find(|gm| gm.id == initial_msg_id) {
                   let mut mutated = false;
-                  if !clean_text.trim().is_empty() && clean_text.trim() != existing.content.trim() {
-                    existing.content = clean_text;
+                  let next_text = if existing.content.starts_with("[已从 ")
+                    && !clean_text.starts_with("[已从 ")
+                  {
+                    existing
+                      .content
+                      .split_once("\n\n")
+                      .map(|(banner, _)| format!("{banner}\n\n{clean_text}"))
+                      .unwrap_or(clean_text)
+                  } else {
+                    clean_text
+                  };
+                  if !next_text.trim().is_empty() && next_text.trim() != existing.content.trim() {
+                    existing.content = next_text;
                     mutated = true;
                   }
                   for new_item in cached_media {
@@ -2639,7 +2655,10 @@ impl SessionManager {
               break;
             }
           }
-          crate::protocol_muse::MuseFollowupEvent::NeedsApproval { approval } => {
+          crate::protocol_muse::MuseFollowupEvent::NeedsApproval { mut approval } => {
+            if let Some(ref ak) = approval_account_key {
+              approval.account_key = Some(ak.clone());
+            }
             mgr
               .update_group_message_approval_state(
                 &app_h,
