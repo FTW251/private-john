@@ -6303,6 +6303,12 @@ fn describe_proxy_probe_error(
   {
     return "代理节点服务不可用（HTTP 503）".to_string();
   }
+  if err.status().map(|s| s.as_u16()) == Some(504)
+    || has_http_status_token(&low, "504")
+    || low.contains("gateway timeout")
+  {
+    return "代理节点上游超时（HTTP 504）".to_string();
+  }
   if err.status().map(|s| s.as_u16()) == Some(403)
     || has_http_status_token(&low, "403")
     || low.contains("forbidden")
@@ -6397,11 +6403,23 @@ fn is_hard_proxy_probe_error(
   if !used_proxy {
     return false;
   }
-  if err.status().map(|s| s.as_u16()) == Some(407) {
+  if err
+    .status()
+    .map(|s| s.as_u16())
+    .is_some_and(|c| matches!(c, 407 | 502 | 503 | 504))
+  {
     return true;
   }
   let chain = collect_error_chain_text(err).to_ascii_lowercase();
-  if has_http_status_token(&chain, "407") || chain.contains("proxy authentication") {
+  if has_http_status_token(&chain, "407")
+    || chain.contains("proxy authentication")
+    || has_http_status_token(&chain, "502")
+    || has_http_status_token(&chain, "503")
+    || has_http_status_token(&chain, "504")
+    || chain.contains("bad gateway")
+    || chain.contains("service unavailable")
+    || chain.contains("gateway timeout")
+  {
     return true;
   }
   if chain.contains("connection refused")
@@ -6415,6 +6433,98 @@ fn is_hard_proxy_probe_error(
     return true;
   }
   false
+}
+
+fn is_hard_proxy_http_status(code: u16) -> bool {
+  matches!(code, 407 | 502 | 503 | 504)
+}
+
+fn classify_proxy_target_http_status(
+  code: u16,
+  is_https: bool,
+  target_host: &str,
+  ms: u64,
+) -> ProxyHealthProbeResult {
+  if code == 407 {
+    return ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Error,
+      latency_ms: None,
+      message: "代理鉴权失败 (HTTP 407)".to_string(),
+      hard_proxy_error: true,
+    };
+  }
+  if matches!(code, 502 | 503 | 504) {
+    return ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Error,
+      latency_ms: None,
+      message: format!("代理或目标网关错误 (HTTP {code})"),
+      hard_proxy_error: true,
+    };
+  }
+  if code < 400 || code == 401 {
+    ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Ok,
+      latency_ms: Some(ms),
+      message: format!("代理连通 · {target_host} · 延迟 {ms}ms (HTTP {code})"),
+      hard_proxy_error: false,
+    }
+  } else if is_https {
+    ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Degraded,
+      latency_ms: Some(ms),
+      message: format!(
+        "代理已连通（目标站 {target_host} 探测返回 HTTP {code}，延迟 {ms}ms）"
+      ),
+      hard_proxy_error: false,
+    }
+  } else {
+    ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Error,
+      latency_ms: None,
+      message: format!("目标站或代理返回 HTTP {code}"),
+      hard_proxy_error: true,
+    }
+  }
+}
+
+fn finalize_failed_proxy_health_probe(
+  conn: ProxyHealthProbeResult,
+  target_opt: Option<ProxyHealthProbeResult>,
+) -> ProxyHealthProbeResult {
+  if conn.hard_proxy_error {
+    return conn;
+  }
+  if let Some(target_res) = target_opt {
+    if target_res.status != ProxyHealthStatus::Error {
+      return target_res;
+    }
+    if target_res.hard_proxy_error {
+      return target_res;
+    }
+    let message = if !conn.message.trim().is_empty() {
+      conn.message
+    } else if !target_res.message.trim().is_empty() {
+      target_res.message
+    } else {
+      "代理全部连通性与目标探测超时或不可达".to_string()
+    };
+    return ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Error,
+      latency_ms: None,
+      message,
+      hard_proxy_error: true,
+    };
+  }
+  ProxyHealthProbeResult {
+    status: ProxyHealthStatus::Error,
+    latency_ms: None,
+    message: if conn.message.trim().is_empty() {
+      "代理全部连通性与目标探测超时或不可达".to_string()
+    } else {
+      conn.message
+    },
+    hard_proxy_error: true,
+  }
 }
 
 fn is_domestic_probe_host(host: &str) -> bool {
@@ -6547,7 +6657,7 @@ async fn maybe_fallback_test_account_proxy(
   }
   if is_https_target {
     if let Some(code) = primary.status_code {
-      if code != 407 {
+      if !is_hard_proxy_http_status(code) {
         let latency_ms = primary.latency_ms.max(1);
         return Ok(ProxyTestResult {
           ok: true,
@@ -6766,7 +6876,12 @@ pub async fn probe_proxy_connectivity(
             hard_proxy_error: false,
           });
         }
-        last_err = format!("探测返回 HTTP {code}");
+        if matches!(code, 502 | 503 | 504) {
+          any_hard_err = true;
+          last_err = format!("代理上游网关错误 (HTTP {code})");
+        } else {
+          last_err = format!("探测返回 HTTP {code}");
+        }
       }
       Err(err) => {
         let elapsed_ms = start.elapsed().as_millis() as u64;
@@ -6793,6 +6908,7 @@ pub async fn probe_proxy_connectivity(
         }
         any_hard_err |= reason.contains("502")
           || reason.contains("503")
+          || reason.contains("504")
           || reason.contains("代理隧道")
           || reason.contains("CONNECT")
           || reason.contains("SOCKS5")
@@ -6874,47 +6990,10 @@ pub async fn probe_proxy_target_once(
     Ok(resp) => {
       let code = resp.status().as_u16();
       let _ = resp.bytes().await;
-      if code == 407 {
-        return Ok(ProxyHealthProbeResult {
-          status: ProxyHealthStatus::Error,
-          latency_ms: None,
-          message: "代理鉴权失败 (HTTP 407)".to_string(),
-          hard_proxy_error: true,
-        });
-      }
       let ms = elapsed_ms.max(1);
-      if code < 400 || code == 401 {
-        Ok(ProxyHealthProbeResult {
-          status: ProxyHealthStatus::Ok,
-          latency_ms: Some(ms),
-          message: format!("代理连通 · {target_host} · 延迟 {ms}ms (HTTP {code})"),
-          hard_proxy_error: false,
-        })
-      } else if is_https {
-        Ok(ProxyHealthProbeResult {
-          status: ProxyHealthStatus::Degraded,
-          latency_ms: Some(ms),
-          message: format!(
-            "代理已连通（目标站 {target_host} 探测返回 HTTP {code}，延迟 {ms}ms）"
-          ),
-          hard_proxy_error: false,
-        })
-      } else {
-        Ok(ProxyHealthProbeResult {
-          status: ProxyHealthStatus::Error,
-          latency_ms: None,
-          message: format!("目标站或代理返回 HTTP {code}"),
-          hard_proxy_error: false,
-        })
-      }
+      Ok(classify_proxy_target_http_status(code, is_https, &target_host, ms))
     }
     Err(err) => {
-      let hard = is_hard_proxy_probe_error(
-        &err,
-        used_proxy,
-        effective_proxy_url.as_ref(),
-        elapsed_ms,
-      );
       let reason = describe_proxy_probe_error(
         &err,
         used_proxy,
@@ -6922,6 +7001,22 @@ pub async fn probe_proxy_target_once(
         elapsed_ms,
         false,
       );
+      let hard = is_hard_proxy_probe_error(
+        &err,
+        used_proxy,
+        effective_proxy_url.as_ref(),
+        elapsed_ms,
+      ) || reason.contains("502")
+        || reason.contains("503")
+        || reason.contains("504")
+        || reason.contains("代理隧道")
+        || reason.contains("CONNECT")
+        || reason.contains("SOCKS5")
+        || reason.contains("DNS")
+        || reason.contains("Reset/EOF")
+        || reason.contains("被重置")
+        || reason.contains("TLS/协议握手")
+        || reason.contains("网络不可达");
       Ok(ProxyHealthProbeResult {
         status: ProxyHealthStatus::Error,
         latency_ms: None,
@@ -6953,6 +7048,9 @@ pub async fn probe_proxy_health(
           hard_proxy_error: false,
         });
       }
+      Ok(target_res) if target_res.message.contains("407") => {
+        return Ok(target_res);
+      }
       Ok(target_res) => {
         let ms = conn.latency_ms.unwrap_or(0);
         return Ok(ProxyHealthProbeResult {
@@ -6980,15 +7078,8 @@ pub async fn probe_proxy_health(
     return Ok(conn);
   }
 
-  if let Ok(target_res) = probe_proxy_target_once(target_url, raw_proxy).await {
-    if target_res.status != ProxyHealthStatus::Error {
-      return Ok(target_res);
-    }
-    if target_res.hard_proxy_error {
-      return Ok(target_res);
-    }
-  }
-  Ok(conn)
+  let target_opt = probe_proxy_target_once(target_url, raw_proxy).await.ok();
+  Ok(finalize_failed_proxy_health_probe(conn, target_opt))
 }
 
 async fn probe_generate_204(
@@ -8037,6 +8128,46 @@ Set-Cookie: hostonly=2; Expires=Wed, 15-Nov-23 00:13:20 GMT; Path=/";
     assert!(!is_valid_macos_cookie_field("bad\rname", false));
     assert!(!is_valid_macos_cookie_field("bad\nval", true));
     assert!(!is_valid_macos_cookie_field("bad\0dom", false));
+  }
+
+  #[test]
+  fn proxy_target_status_and_dead_proxy_probe_reject_502_504_and_all_timeouts() {
+    for code in [407u16, 502, 503, 504] {
+      let res = classify_proxy_target_http_status(code, true, "muse.ai", 120);
+      assert_eq!(res.status, ProxyHealthStatus::Error, "HTTP {code} must be Error");
+      assert!(res.hard_proxy_error, "HTTP {code} must be hard_proxy_error");
+    }
+    let waf = classify_proxy_target_http_status(403, true, "muse.ai", 120);
+    assert_eq!(waf.status, ProxyHealthStatus::Degraded);
+    assert!(!waf.hard_proxy_error);
+
+    let ok = classify_proxy_target_http_status(200, true, "muse.ai", 80);
+    assert_eq!(ok.status, ProxyHealthStatus::Ok);
+    assert_eq!(ok.latency_ms, Some(80));
+
+    let all_timeout_conn = ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Error,
+      latency_ms: None,
+      message: "连接代理或目标握手超时".to_string(),
+      hard_proxy_error: false,
+    };
+    let target_timeout = ProxyHealthProbeResult {
+      status: ProxyHealthStatus::Error,
+      latency_ms: None,
+      message: "等待响应超时（节点延迟过高或无响应）".to_string(),
+      hard_proxy_error: false,
+    };
+    let finalized_dead = finalize_failed_proxy_health_probe(all_timeout_conn.clone(), Some(target_timeout));
+    assert_eq!(finalized_dead.status, ProxyHealthStatus::Error);
+    assert!(finalized_dead.hard_proxy_error);
+
+    let finalized_none = finalize_failed_proxy_health_probe(all_timeout_conn.clone(), None);
+    assert_eq!(finalized_none.status, ProxyHealthStatus::Error);
+    assert!(finalized_none.hard_proxy_error);
+
+    let allowlist_ok = finalize_failed_proxy_health_probe(all_timeout_conn, Some(ok.clone()));
+    assert_eq!(allowlist_ok.status, ProxyHealthStatus::Ok);
+    assert!(!allowlist_ok.hard_proxy_error);
   }
 
   #[test]
