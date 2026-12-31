@@ -3937,7 +3937,7 @@ impl SessionManager {
       }
     };
     if let Some(snap) = snap_opt {
-      let _ = app.emit("manager-state", snap);
+      self.emit_snapshot(app, &snap);
     }
     until_ms
   }
@@ -3966,7 +3966,7 @@ impl SessionManager {
       }
       Self::snapshot_from_locked(&locked)
     };
-    let _ = app.emit("manager-state", snap.clone());
+    self.emit_snapshot(app, &snap);
     Ok(snap)
   }
 
