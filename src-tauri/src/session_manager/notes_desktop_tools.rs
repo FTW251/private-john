@@ -1634,7 +1634,7 @@ impl SessionManager {
           }
         }
         if changed {
-          let _ = locked.persist_metadata();
+          let _ = locked.persist_message(msg_id);
           Some(Self::snapshot_from_locked(&locked))
         } else {
           None
