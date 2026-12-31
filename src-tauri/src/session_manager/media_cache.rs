@@ -326,7 +326,21 @@ impl SessionManager {
           .ok()
           .filter(|m| m.is_file() && m.len() <= MAX_LOCAL_FILE_BYTES);
         if meta_ok.is_some() {
-          let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+          let Ok(canonical) = std::fs::canonicalize(&path) else {
+            cleaned.push_str(full_token);
+            cursor = token_end;
+            continue;
+          };
+          if crate::desktop_tools::detect_sensitive_file_path_with_app_dir(
+            &canonical,
+            Some(app_data_dir),
+          )
+          .is_some()
+          {
+            cleaned.push_str(full_token);
+            cursor = token_end;
+            continue;
+          }
           if seen_paths.contains(&canonical) {
             if !is_image {
               cleaned.push_str(label);
@@ -335,7 +349,13 @@ impl SessionManager {
             continue;
           }
           if out_media.len() < MAX_LOCAL_FILES {
-            if let Ok(bytes) = std::fs::read(&canonical) {
+            use std::io::Read as _;
+            let read_res = std::fs::File::open(&canonical).and_then(|f| {
+              let mut buf = Vec::new();
+              f.take(MAX_LOCAL_FILE_BYTES + 1).read_to_end(&mut buf)?;
+              Ok(buf)
+            });
+            if let Ok(bytes) = read_res {
               if (bytes.len() as u64) <= MAX_LOCAL_FILE_BYTES {
                 if !cache_dir_ready {
                   let _ = std::fs::create_dir_all(&cache_dir);
@@ -415,16 +435,23 @@ impl SessionManager {
     provider_id: &ProviderId,
     proxy_url: Option<&reqwest::Url>,
     cookie_header: &str,
+    allow_local_markdown_files: bool,
   ) -> (String, Vec<GroupMediaAttachment>) {
     let app_data_dir = {
       let locked = self.inner.lock().await;
       locked.app_data_dir.clone()
     };
     #[cfg(desktop)]
-    let (clean_text, mut all_media) =
-      Self::extract_and_cache_local_markdown_media(&app_data_dir, &raw_text);
+    let (clean_text, mut all_media) = if allow_local_markdown_files {
+      Self::extract_and_cache_local_markdown_media(&app_data_dir, &raw_text)
+    } else {
+      (raw_text, Vec::<GroupMediaAttachment>::new())
+    };
     #[cfg(not(desktop))]
-    let (clean_text, mut all_media) = (raw_text, Vec::<GroupMediaAttachment>::new());
+    let (clean_text, mut all_media) = {
+      let _ = allow_local_markdown_files;
+      (raw_text, Vec::<GroupMediaAttachment>::new())
+    };
 
     for item in crate::protocol_client::extract_markdown_media(&clean_text) {
       if !remote_media.iter().any(|m| m.url == item.url) {
@@ -1865,6 +1892,7 @@ impl SessionManager {
                 &key.provider_id,
                 proxy_url.as_ref(),
                 &cookie_header,
+                false,
               )
               .await;
             if raw_media_empty || !cached_media.is_empty() {
@@ -2212,6 +2240,7 @@ impl SessionManager {
                 &member_key.provider_id,
                 proxy_url.as_ref(),
                 &cookie_header,
+                false,
               )
               .await;
             if raw_media_empty || !cached_media.is_empty() {
@@ -2593,6 +2622,7 @@ impl SessionManager {
                 &ProviderId::muse(),
                 proxy_url.as_ref(),
                 &cookie_header,
+                false,
               )
               .await;
             if clean_text.trim().is_empty() && cached_media.is_empty() {
