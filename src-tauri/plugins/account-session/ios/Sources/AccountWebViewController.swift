@@ -1998,6 +1998,18 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       authCheck.status = 'ok';
       authCheck.checkedAt = Date.now();
     };
+    const markAuthProxyError = () => {
+      authCheck.status = 'proxy_error';
+      authCheck.checkedAt = Date.now();
+    };
+    const isLikelyAuth403Body = (ct, body) => {
+      const lowCt = String(ct || '').toLowerCase();
+      const text = String(body || '');
+      if (lowCt.includes('text/html') || /<!doctype\s+html|<html\b|cf-browser-verification|just a moment|challenge-platform/i.test(text)) {
+        return false;
+      }
+      return /"type"\s*:\s*"checkpointRequired"|"error"\s*:\s*"Authentication required"|"invalidation"|unauthenticated|unauthorized|session_expired|not_authenticated/i.test(text);
+    };
     const setQuota = (text, pct) => {
       if (!text) return;
       const cleanPct = typeof pct === 'number' && Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : null;
@@ -2164,13 +2176,23 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           try {
             const parsedUrl = new URL(reqUrl || '', location.origin);
             const path = (parsedUrl.origin === location.origin || parsedUrl.hostname === 'api.manus.im') ? parsedUrl.pathname : '';
-            if (res.status === 401 && (path.startsWith('/api/') || parsedUrl.hostname === 'api.manus.im')) {
+            if (res.status === 401 && (path.startsWith('/api/') || parsedUrl.hostname === 'api.manus.im' || path.startsWith('/passport/'))) {
               if (initHost.endsWith('muse.ai') && path !== '/api/auth/check' && path !== '/api/client-version') {
                 if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(true);
               } else {
                 markAuthInvalid();
               }
-            } else if (res.ok && (path === '/api/client-version' || path === '/api/auth/check' || path === '/api/profile' || path === '/api/billing/summary' || path === '/user.v1.UserService/UserInfo' || path.startsWith('/agents.v1.AgentsService/') || path.startsWith('/api/chat'))) markAuthOk();
+            } else if (res.status === 403 && (path === '/api/client-version' || path === '/api/auth/check' || path === '/api/profile' || path === '/api/billing/summary' || path === '/user.v1.UserService/UserInfo' || path.startsWith('/passport/account/info/') || path.startsWith('/agents.v1.AgentsService/') || path.startsWith('/api/chat'))) {
+              const ct403 = (res.headers && res.headers.get('content-type')) || '';
+              if (ct403.includes('json') && !res.bodyUsed) {
+                res.clone().text().then((body) => {
+                  if (isLikelyAuth403Body(ct403, body)) markAuthInvalid();
+                  else markAuthProxyError();
+                }).catch(() => {});
+              } else {
+                markAuthProxyError();
+              }
+            } else if (res.ok && (path === '/api/client-version' || path === '/api/auth/check' || path === '/api/profile' || path === '/api/billing/summary' || path === '/user.v1.UserService/UserInfo' || path.startsWith('/passport/account/info/') || path.startsWith('/agents.v1.AgentsService/') || path.startsWith('/api/chat'))) markAuthOk();
             const ct = (res.headers && res.headers.get('content-type')) || '';
             const contentLen = parseInt((res.headers && res.headers.get('content-length')) || '0', 10) || 0;
             const skipBodyClone = !path || isUploadReq || res.bodyUsed || contentLen > 1048576 || UPLOAD_PATH_RE.test(path);
@@ -2191,14 +2213,32 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
         if (initHost.endsWith('muse.ai')) {
           const r1 = await origFetch.call(window, '/api/client-version', { credentials: 'same-origin', cache: 'no-store' });
           if (r1 && r1.status === 401) { markAuthInvalid(); return; }
+          if (r1 && r1.status === 403) {
+            const ct1 = (r1.headers && r1.headers.get('content-type')) || '';
+            const body1 = await r1.text().catch(() => '');
+            if (isLikelyAuth403Body(ct1, body1)) markAuthInvalid(); else markAuthProxyError();
+            return;
+          }
           if (r1 && r1.ok) {
             const r2 = await origFetch.call(window, '/api/auth/check', { method: 'POST', credentials: 'include', cache: 'no-store' });
-            if (r2 && (r2.status === 401 || r2.status === 403)) { markAuthInvalid(); return; }
+            if (r2 && r2.status === 401) { markAuthInvalid(); return; }
+            if (r2 && r2.status === 403) {
+              const ct2 = (r2.headers && r2.headers.get('content-type')) || '';
+              const body2 = await r2.text().catch(() => '');
+              if (isLikelyAuth403Body(ct2, body2)) markAuthInvalid(); else markAuthProxyError();
+              return;
+            }
             if (r2 && r2.ok) { markAuthOk(); return; }
           }
         } else if (initHost.endsWith('hark.com')) {
           const r = await origFetch.call(window, '/api/profile', { credentials: 'include', cache: 'no-store' });
           if (r && r.status === 401) { markAuthInvalid(); return; }
+          if (r && r.status === 403) {
+            const ctH = (r.headers && r.headers.get('content-type')) || '';
+            const bodyH = await r.text().catch(() => '');
+            if (isLikelyAuth403Body(ctH, bodyH)) markAuthInvalid(); else markAuthProxyError();
+            return;
+          }
           if (r && r.ok) { r.clone().text().then(inspectText).catch(() => {}); markAuthOk(); return; }
         } else if (initHost === 'cue.im' || initHost.endsWith('.cue.im') || initHost === 'manus.im' || initHost.endsWith('.manus.im')) {
           const mTok = (document.cookie || '').match(/(?:^|;\s*)(?:cue_session_id|session_id)=([^;]+)/);
@@ -2217,7 +2257,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
             },
             body: '{}'
           });
-          if (r && (r.status === 401 || r.status === 403)) { markAuthInvalid(); return; }
+          if (r && r.status === 401) { markAuthInvalid(); return; }
+          if (r && r.status === 403) {
+            const ctC = (r.headers && r.headers.get('content-type')) || '';
+            const bodyC = await r.text().catch(() => '');
+            if (isLikelyAuth403Body(ctC, bodyC)) markAuthInvalid(); else markAuthProxyError();
+            return;
+          }
           if (r && r.ok) {
             const j = await r.json().catch(() => null);
             if (j && j.userId) {
@@ -2230,7 +2276,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
           }
         } else if (initHost === 'doubao.com' || initHost.endsWith('.doubao.com')) {
           const r = await origFetch.call(window, 'https://www.doubao.com/passport/account/info/v2/?aid=1068172', { credentials: 'include', cache: 'no-store' });
-          if (r && (r.status === 401 || r.status === 403)) { markAuthInvalid(); return; }
+          if (r && r.status === 401) { markAuthInvalid(); return; }
+          if (r && r.status === 403) {
+            const ctD = (r.headers && r.headers.get('content-type')) || '';
+            const bodyD = await r.text().catch(() => '');
+            if (isLikelyAuth403Body(ctD, bodyD)) markAuthInvalid(); else markAuthProxyError();
+            return;
+          }
           if (r && r.ok) {
             const j = await r.json().catch(() => null);
             const uid = j && j.data && j.data.user_id_str ? String(j.data.user_id_str).trim() : '';
@@ -2298,9 +2350,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     if (!isPrimary || document.readyState !== 'complete') {
       return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
     }
+    if (window.__maamAuthCheck && window.__maamAuthCheck.status === 'proxy_error') {
+      if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(false);
+      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
+    }
     if (host === 'doubao.com' || host.endsWith('.doubao.com')) {
       if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession();
-      if (!window.__maamAuthCheck || window.__maamAuthCheck.status === 'unknown') {
+      if (!window.__maamAuthCheck || window.__maamAuthCheck.status === 'unknown' || window.__maamAuthCheck.status === 'proxy_error') {
         return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
       }
       if (window.__maamAuthCheck.status === 'invalid') {
@@ -2323,13 +2379,17 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     }
     const isDomLoginSuspected = (!hasComposer && (hasLoginInput || hasFocusedInput)) || (!hasComposer && /登录或创建账户|登录\s*Muse|Log in to Muse|使用其他账户|Use another account|Log in or sign up|Sign in to|登录以继续|通过\s*Google\s*继续|Continue with Google|通过\s*Apple\s*继续|Continue with Apple|Continue with email|使用邮箱继续|输入验证码|验证码|verification code|enter the code|Enter code|check your email|检查你的邮箱|手机号或邮箱/i.test(bodyText));
     if (isDomLoginSuspected) {
+      const acDom = window.__maamAuthCheck;
+      if (acDom && acDom.status === 'proxy_error') {
+        if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(false);
+        return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
+      }
       if (host.endsWith('muse.ai')) {
-        const acMuse = window.__maamAuthCheck;
-        if (acMuse && acMuse.status === 'ok') {
-        } else if (acMuse && acMuse.status === 'invalid') {
+        if (acDom && acDom.status === 'ok') {
+        } else if (acDom && acDom.status === 'invalid') {
           return JSON.stringify({ auth: false, loggedOut: true, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
         } else {
-          if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(true);
+          if (typeof window.__maamVerifySession === 'function') window.__maamVerifySession(!acDom || !acDom.checkedAt);
           return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, typed, email: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null });
         }
       } else {
