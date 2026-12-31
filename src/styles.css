@@ -17731,6 +17731,27 @@ body.wx-split-dragging {
 .broadcast-side-send-row {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+
+.broadcast-stop-btn {
+  border-color: color-mix(in srgb, #dc2626 38%, var(--border-soft));
+  color: #dc2626;
+}
+
+.broadcast-stop-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, #dc2626 10%, transparent);
+  color: #b91c1c;
+}
+
+.broadcast-hidden-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--wx-text-sub);
+  background: color-mix(in srgb, var(--accent-terracotta, var(--primary)) 10%, transparent);
+  border-radius: 8px;
+  padding: 5px 8px;
 }
 
 .broadcast-send-btn {
