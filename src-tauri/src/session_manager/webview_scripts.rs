@@ -964,6 +964,16 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
             markAuthInvalid('client_version_401');
             return;
           }
+          if (r1 && r1.status === 403) {
+            const ct1 = (r1.headers && r1.headers.get('content-type')) || '';
+            const body1 = await r1.text().catch(() => '');
+            if (isLikelyAuth403Body(ct1, body1)) {
+              markAuthInvalid('client_version_403');
+            } else {
+              markAuthProxyError('client_version_403_waf');
+            }
+            return;
+          }
           if (r1 && r1.ok) {
             try { r1.clone().text().then(inspectText).catch(() => {}); } catch (_) {}
             const r2 = await fetchFn.call(window, '/api/auth/check', {
@@ -1003,6 +1013,16 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
           });
           if (r && r.status === 401) {
             markAuthInvalid('hark_profile_401');
+            return;
+          }
+          if (r && r.status === 403) {
+            const ctHark = (r.headers && r.headers.get('content-type')) || '';
+            const bodyHark = await r.text().catch(() => '');
+            if (isLikelyAuth403Body(ctHark, bodyHark)) {
+              markAuthInvalid('hark_profile_403');
+            } else {
+              markAuthProxyError('hark_profile_403_waf');
+            }
             return;
           }
           if (r && r.ok) {
@@ -1508,7 +1528,10 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
               try {
                 const parsedUrl = new URL(reqUrl || '', location.origin);
                 if (
-                  (parsedUrl.origin === location.origin && parsedUrl.pathname.startsWith('/api/')) ||
+                  (parsedUrl.origin === location.origin &&
+                    (parsedUrl.pathname.startsWith('/api/') ||
+                      parsedUrl.pathname.startsWith('/passport/') ||
+                      parsedUrl.pathname.startsWith('/backend-api/'))) ||
                   (parsedUrl.hostname === 'api.manus.im' && parsedUrl.pathname.startsWith('/'))
                 ) {
                   reqPath = parsedUrl.pathname;
@@ -1523,6 +1546,19 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                 reqPath !== '/api/metaconfig/exposure_sessionless' &&
                 !reqPath.startsWith('/api/marketing/')
               ) {
+                const isCoreEndpoint =
+                  reqPath === '/api/client-version' ||
+                  reqPath === '/api/auth/check' ||
+                  reqPath === '/api/auth/session' ||
+                  reqPath === '/api/profile' ||
+                  reqPath === '/api/billing/summary' ||
+                  reqPath === '/user.v1.UserService/UserInfo' ||
+                  reqPath.startsWith('/passport/account/info/') ||
+                  reqPath.startsWith('/agents.v1.AgentsService/') ||
+                  reqPath.startsWith('/api/messages') ||
+                  reqPath.startsWith('/api/chat') ||
+                  reqPath.startsWith('/api/sync/') ||
+                  reqPath.startsWith('/backend-api/');
                 if (res.status === 401) {
                   if (initHost.endsWith('muse.ai') && reqPath !== '/api/auth/check' && reqPath !== '/api/client-version') {
                     if (typeof window.__maamVerifySession === 'function') {
@@ -1531,35 +1567,19 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
                   } else {
                     markAuthInvalid('http_401');
                   }
-                } else if (res.status === 403 && initHost.endsWith('muse.ai')) {
+                } else if (res.status === 403) {
                   if (ct.includes('json') && !res.bodyUsed) {
                     res.clone().text().then((body) => {
                       if (isLikelyAuth403Body(ct, body)) {
                         markAuthInvalid(reqPath === '/api/auth/check' ? 'auth_check_403' : 'auth_403');
-                      } else if (reqPath === '/api/auth/check') {
-                        markAuthProxyError('auth_check_403_waf');
+                      } else if (isCoreEndpoint) {
+                        markAuthProxyError(reqPath === '/api/auth/check' ? 'auth_check_403_waf' : 'http_403_waf');
                       }
                     }).catch(() => {});
-                  } else if (
-                    reqPath === '/api/auth/check' ||
-                    reqPath === '/api/client-version' ||
-                    reqPath === '/api/profile' ||
-                    reqPath.startsWith('/api/chat') ||
-                    reqPath.startsWith('/api/messages')
-                  ) {
+                  } else if (isCoreEndpoint) {
                     markAuthProxyError('http_403_waf');
                   }
-                } else if (
-                  res.ok &&
-                  (reqPath === '/api/client-version' ||
-                    reqPath === '/api/auth/check' ||
-                    reqPath === '/api/profile' ||
-                    reqPath === '/api/billing/summary' ||
-                    reqPath === '/user.v1.UserService/UserInfo' ||
-                    reqPath.startsWith('/agents.v1.AgentsService/') ||
-                    reqPath.startsWith('/api/messages') ||
-                    reqPath.startsWith('/api/chat'))
-                ) {
+                } else if (res.ok && isCoreEndpoint) {
                   markAuthOk();
                 }
               }
@@ -2162,10 +2182,10 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
         localStorage.removeItem('__maam_cached_quota__');
         localStorage.removeItem('__maam_cached_quota_detail_v2__');
       } catch (_) {}
-      return JSON.stringify({ auth: false, loggedOut: true, staleSession: Boolean(staleSession), pageError: '', typed: typed || phone, email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey });
+      return JSON.stringify({ auth: false, loggedOut: true, staleSession: Boolean(staleSession), pageError: '', pageErrorKind: '', typed: typed || phone, email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey });
     };
-    const makeLoading = () => JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', pageDiag: '', typed: typed || phone, email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey });
-    const makePageError = (msg) => {
+    const makeLoading = () => JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', pageErrorKind: '', pageDiag: '', typed: typed || phone, email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey });
+    const makePageError = (msg, kind = 'page_error') => {
       let pageDiag = '';
       try {
         const net = (window.__maamNet && Array.isArray(window.__maamNet.entries))
@@ -2203,8 +2223,9 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
           html: ((document.querySelector('main') || document.body) ? ((document.querySelector('main') || document.body).innerHTML || '').slice(0, 500) : '')
         });
       } catch (_) {}
-      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: String(msg || ''), pageDiag, typed: typed || phone, email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey });
+      return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: String(msg || ''), pageErrorKind: String(kind || 'page_error'), pageDiag, typed: typed || phone, email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey });
     };
+    const makeProxyError = (msg = '目标站点风控拦截(403)，请检查或切换代理节点') => makePageError(msg, 'proxy_error');
     if (document.readyState === 'loading') {
       return makeLoading();
     }
@@ -2268,6 +2289,12 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
     if (!isPrimary) {
       return makeLoading();
     }
+    if (window.__maamAuthCheck && window.__maamAuthCheck.status === 'proxy_error') {
+      if (document.readyState === 'complete' && typeof window.__maamVerifySession === 'function') {
+        window.__maamVerifySession(false);
+      }
+      return makeProxyError();
+    }
     if (host === 'doubao.com' || host.endsWith('.doubao.com')) {
       if (document.readyState !== 'complete') {
         return makeLoading();
@@ -2278,6 +2305,9 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       const ac = window.__maamAuthCheck;
       if (!ac || ac.status === 'unknown') {
         return makeLoading();
+      }
+      if (ac.status === 'proxy_error') {
+        return makeProxyError();
       }
       if (ac.status === 'invalid') {
         return makeLoggedOut(false);
@@ -2311,18 +2341,24 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       (!hasChatComposer && !/^\/(settings|profile|account)\b/.test(path) && (hasVisibleLoginInput() || hasFocusedInput)) ||
       (!hasChatComposer && /登录或创建账户|登录\s*Muse|Log in to Muse|使用其他账户|Use another account|Log in or sign up|Sign in to|登录以继续|通过 Google 继续|Continue with Google|通过 Apple 继续|Continue with Apple|Continue with email|使用邮箱继续|输入验证码|验证码|verification code|enter the code|enter code|check your email|检查你的邮箱|手机号或邮箱/i.test(getBodyText()));
     if (isDomLoginSuspected) {
+      const acDom = window.__maamAuthCheck;
+      if (acDom && acDom.status === 'proxy_error') {
+        if (document.readyState === 'complete' && typeof window.__maamVerifySession === 'function') {
+          window.__maamVerifySession(false);
+        }
+        return makeProxyError();
+      }
       if (host.endsWith('muse.ai')) {
-        const acMuse = window.__maamAuthCheck;
-        if (acMuse && acMuse.status === 'ok') {
-        } else if (acMuse && acMuse.status === 'invalid') {
+        if (acDom && acDom.status === 'ok') {
+        } else if (acDom && acDom.status === 'invalid') {
           return makeLoggedOut(false);
         } else {
           if (typeof window.__maamVerifySession === 'function') {
-            window.__maamVerifySession(true);
+            window.__maamVerifySession(!acDom || !acDom.checkedAt);
           }
           return makeLoading();
         }
-      } else if (!(window.__maamAuthCheck && window.__maamAuthCheck.status === 'ok' && hasFocusedInput && !hasVisibleLoginInput())) {
+      } else if (!(acDom && acDom.status === 'ok' && hasFocusedInput && !hasVisibleLoginInput())) {
         return makeLoggedOut(false);
       }
     }
@@ -3773,6 +3809,9 @@ pub(super) fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, pro
     }
 
     if (!composer) {
+      if (window.__maamAuthCheck && window.__maamAuthCheck.status === 'proxy_error') {
+        return JSON.stringify({ ok: false, status: 'proxy_error', error: '目标站点风控拦截(403)，请检查或切换代理节点' });
+      }
       if ((window.__maamAuthCheck && window.__maamAuthCheck.status === 'invalid') || hasLoginForm || /^\/(login|signin|signup|auth)\b/.test(path)) {
         return JSON.stringify({ ok: false, status: 'logged_out', error: '该账号登录态已失效，请前往重新登录' });
       }
