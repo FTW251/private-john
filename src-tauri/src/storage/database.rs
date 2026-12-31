@@ -748,6 +748,7 @@ mod tests {
       task_cards: Vec::new(),
       relay_templates: Vec::new(),
       automation: Default::default(),
+      muse_session_mode: None,
     }
   }
 
