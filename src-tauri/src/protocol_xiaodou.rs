@@ -1586,20 +1586,23 @@ pub fn parse_quota_summary(val: &Value) -> (Option<String>, Option<u8>, Option<Q
         })
         .unwrap_or(0);
 
-    let computed_pct = if exhausted {
+    let computed_used_pct = if exhausted {
         Some(100)
     } else if total_sum > 0 {
         Some(((used_sum.saturating_mul(100)) / total_sum).min(100) as u8)
     } else {
         primary_pct
     };
+    // AccountRecord.quota_percent 全仓统一为「剩余百分比」（100=满额，0=用尽）；
+    // QuotaDetail.plan_used_percent 保持「已用百分比」语义。
+    let remaining_pct = computed_used_pct.map(|u| 100u8.saturating_sub(u.min(100)));
 
     let quota_text = if exhausted {
         Some("已限额".to_string())
     } else if let Some(ref rem) = remaining_raw {
         Some(format!("剩余 {rem}"))
     } else {
-        computed_pct.map(|p| format!("已用 {p}%"))
+        computed_used_pct.map(|p| format!("已用 {p}%"))
     };
 
     let plan_value = match (primary_used_str, primary_total_str) {
@@ -1619,7 +1622,7 @@ pub fn parse_quota_summary(val: &Value) -> (Option<String>, Option<u8>, Option<Q
         plan_label: plan_name,
         plan_value,
         plan_subtext: end_date,
-        plan_used_percent: primary_pct.or(computed_pct),
+        plan_used_percent: primary_pct.or(computed_used_pct),
         extra_label: if extra_value.is_some() {
             extra_title
         } else {
@@ -1630,7 +1633,7 @@ pub fn parse_quota_summary(val: &Value) -> (Option<String>, Option<u8>, Option<Q
         extra_used_percent: extra_pct,
     });
 
-    (quota_text, computed_pct, detail)
+    (quota_text, remaining_pct, detail)
 }
 
 async fn fetch_launch_bot_id(client: &reqwest::Client, cookie_header: &str) -> String {
@@ -4296,7 +4299,7 @@ mod tests {
         });
         let (qt, qp, detail) = parse_quota_summary(&sample);
         assert_eq!(qt.as_deref(), Some("剩余 12,000"));
-        assert_eq!(qp, Some(15));
+        assert_eq!(qp, Some(85));
         let d = detail.unwrap();
         assert_eq!(d.plan_label, "免费体验");
         assert_eq!(d.plan_value, "已用 1,800 / 7,200");
@@ -4321,7 +4324,7 @@ mod tests {
         });
         let (qt, qp, _) = parse_quota_summary(&sample);
         assert_eq!(qt.as_deref(), Some("已限额"));
-        assert_eq!(qp, Some(100));
+        assert_eq!(qp, Some(0));
     }
 
     #[test]
