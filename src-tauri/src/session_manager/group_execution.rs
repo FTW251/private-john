@@ -64,29 +64,37 @@ impl SessionManager {
                                 let muse_session_mode = group_opt
                                     .map(|g| g.effective_muse_session_mode(member_key))
                                     .unwrap_or("side_chat");
-                                let bound = group_opt
-                                    .and_then(|g| {
-                                        g.thread_bindings.iter().find(|tb| &tb.member == member_key)
-                                    })
-                                    .map(|tb| tb.thread_url.clone())
-                                    .or_else(|| {
-                                        if !member_key.provider_id.is_cue() {
-                                            return None;
-                                        }
-                                        let aid =
-                                            cue_role_uid_from_key(member_key).or_else(|| {
-                                                group_opt
-                                                    .and_then(|g| {
-                                                        g.member_roles
-                                                            .iter()
-                                                            .find(|mr| &mr.member == member_key)
-                                                    })
-                                                    .and_then(|mr| mr.cue_agent_uid.as_deref())
-                                            })?;
-                                        acc.cue_agents.iter().find(|p| p.agent_uid == aid).map(
-                                            |p| format!("https://cue.im/chat/{}", p.session_uid),
-                                        )
-                                    });
+                                let bound = if member_key.provider_id.is_muse()
+                                    && muse_session_mode == "main"
+                                {
+                                    None
+                                } else {
+                                    group_opt
+                                        .and_then(|g| {
+                                            g.thread_bindings
+                                                .iter()
+                                                .find(|tb| &tb.member == member_key)
+                                        })
+                                        .map(|tb| tb.thread_url.clone())
+                                        .or_else(|| {
+                                            if !member_key.provider_id.is_cue() {
+                                                return None;
+                                            }
+                                            let aid =
+                                                cue_role_uid_from_key(member_key).or_else(|| {
+                                                    group_opt
+                                                        .and_then(|g| {
+                                                            g.member_roles
+                                                                .iter()
+                                                                .find(|mr| &mr.member == member_key)
+                                                        })
+                                                        .and_then(|mr| mr.cue_agent_uid.as_deref())
+                                                })?;
+                                            acc.cue_agents.iter().find(|p| p.agent_uid == aid).map(
+                                                |p| format!("https://cue.im/chat/{}", p.session_uid),
+                                            )
+                                        })
+                                };
                                 Ok((
                                     true,
                                     proxy,
@@ -585,6 +593,7 @@ impl SessionManager {
         let mut active_muse_key = base_key.clone();
         let mut active_proxy_url = proxy_url.clone();
         let mut active_cookie_header = cookie_header.clone();
+        let mut active_thread_url = bound_thread_url.clone();
         let mut switched_from_alias: Option<String> = None;
         let mut switched_to_alias: Option<String> = None;
         let orig_member_alias = {
@@ -667,6 +676,7 @@ impl SessionManager {
                 let _switch_channel_guard = self
                     .acquire_account_protocol_channel(&active_muse_key)
                     .await;
+                self.cancel_group_muse_watcher(&active_muse_key.uuid, group_id);
                 let muse_group_title = format!("叠号群聊 · {group_name}");
                 let (next_initial, next_resolved_turl) =
                     Box::pin(self.send_muse_group_protocol_with_tracking(
@@ -681,11 +691,12 @@ impl SessionManager {
                         Some(&checkpoint),
                     ))
                     .await;
+                active_thread_url = next_resolved_turl.clone();
                 outcome = Box::pin(auto_resolve_protocol_approvals(
                     &active_muse_key.provider_id,
                     active_proxy_url.as_ref(),
                     &active_cookie_header,
-                    next_resolved_turl.as_deref(),
+                    active_thread_url.as_deref(),
                     &self.auto_approve,
                     true,
                     next_initial,
@@ -712,13 +723,16 @@ impl SessionManager {
                     reply.text.chars().count(),
                     reply.media.len()
                 );
-                let reply_thread_url = if switched_to_alias.is_some() {
+                let switched = switched_to_alias.is_some();
+                let effective_muse_thread_url =
+                    reply.thread_url.clone().or_else(|| active_thread_url.clone());
+                let reply_thread_url = if switched {
                     None
                 } else {
                     reply.thread_url.clone()
                 };
                 if let Some(new_thread_url) = reply.thread_url {
-                    if switched_to_alias.is_none() {
+                    if !switched && !(member_key.provider_id.is_muse() && muse_session_mode == "main") {
                         self.save_group_thread_url_binding(
                             app,
                             group_id,
@@ -850,35 +864,38 @@ impl SessionManager {
                     });
                 } else if member_key.provider_id.is_muse() {
                     if crate::desktop_tools::parse_desktop_action_blocks(&clean_text).is_empty() {
-                        let muse_sid = reply_thread_url
-                            .as_deref()
-                            .or(bound_thread_url.as_deref())
-                            .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url);
+                        let use_main_session = !switched && muse_session_mode == "main";
+                        let muse_sid = if use_main_session {
+                            None
+                        } else {
+                            effective_muse_thread_url
+                                .as_deref()
+                                .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
+                        };
                         let is_choice_card = clean_text.contains("[[muse_options]]")
                             || crate::protocol_muse::muse_text_asks_user_choice(&clean_text);
-                        if let Some(sid) = muse_sid {
-                            if !is_choice_card {
-                                let wants_async = crate::protocol_muse::muse_text_promises_async_media(&clean_text)
+                        if (use_main_session || muse_sid.is_some()) && !is_choice_card {
+                            let wants_async = crate::protocol_muse::muse_text_promises_async_media(&clean_text)
                   || (cached_media_count == 0
                     && (crate::protocol_muse::muse_text_mentions_media_kind(raw_user_content)
                       .is_some()
                       || crate::protocol_muse::muse_text_mentions_media_kind(&clean_text)
                         .is_some()));
-                                let max_watch_secs = if wants_async { 720 } else { 180 };
-                                self.spawn_group_muse_followup_watcher(
-                                    app,
-                                    group_id.to_string(),
-                                    base_key.uuid.clone(),
-                                    msg_id.to_string(),
-                                    sid,
-                                    clean_text.clone(),
-                                    cached_media_count,
-                                    None,
-                                    max_watch_secs,
-                                    proxy_url.clone(),
-                                    cookie_header.clone(),
-                                );
-                            }
+                            let max_watch_secs = if wants_async { 720 } else { 180 };
+                            self.spawn_group_muse_followup_watcher(
+                                app,
+                                group_id.to_string(),
+                                active_muse_key.uuid.clone(),
+                                msg_id.to_string(),
+                                muse_sid,
+                                clean_text.clone(),
+                                cached_media_count,
+                                None,
+                                max_watch_secs,
+                                active_proxy_url.clone(),
+                                active_cookie_header.clone(),
+                                switched.then(|| active_muse_key.clone()),
+                            );
                         }
                     }
                 } else if member_key.provider_id.is_dot() && !await_dispatch {
@@ -919,7 +936,12 @@ impl SessionManager {
                         .store_group_submission(group_id, msg_id, None, false, None)
                         .await;
                 }
-                self.invalidate_windows_protocol_cookie_cache(&base_key);
+                let auth_key = if switched_to_alias.is_some() {
+                    &active_muse_key
+                } else {
+                    &base_key
+                };
+                self.invalidate_windows_protocol_cookie_cache(auth_key);
                 eprintln!(
                     "[protocol] {:?} {} -> NeedsAuth: {}",
                     member_key.provider_id, member_key.uuid, reason
@@ -947,14 +969,34 @@ impl SessionManager {
             crate::protocol_client::ProtocolOutcome::NeedsApproval {
                 partial_text,
                 thread_url,
-                approval,
+                mut approval,
             } => {
-                if let Some(new_thread_url) = thread_url {
-                    self.save_group_thread_url_binding(app, group_id, member_key, new_thread_url)
-                        .await;
+                let switched = switched_to_alias.is_some();
+                if switched {
+                    approval.account_key = Some(active_muse_key.clone());
+                    if approval
+                        .conversation_id
+                        .as_deref()
+                        .map(str::trim)
+                        .is_none_or(|s| s.is_empty())
+                    {
+                        approval.conversation_id = thread_url
+                            .as_deref()
+                            .or(active_thread_url.as_deref())
+                            .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url);
+                    }
+                } else if let Some(new_thread_url) = thread_url {
+                    if !(member_key.provider_id.is_muse() && muse_session_mode == "main") {
+                        self.save_group_thread_url_binding(app, group_id, member_key, new_thread_url)
+                            .await;
+                    }
                 }
                 let partial_opt = if partial_text.trim().is_empty() {
                     None
+                } else if let (Some(from_a), Some(to_a)) =
+                    (&switched_from_alias, &switched_to_alias)
+                {
+                    Some(format!("[已从 {from_a} 自动切换至 {to_a}]\n\n{partial_text}"))
                 } else {
                     Some(partial_text)
                 };
@@ -2673,6 +2715,7 @@ impl SessionManager {
                             allow_always_scope: None,
                             input_mode,
                             input_placeholder,
+                            account_key: None,
                             summary,
                             options,
                         };
@@ -3296,6 +3339,7 @@ impl SessionManager {
             Option<ProviderId>,
         )>,
     ) {
+        let _pipeline_guard = self.enter_group_pipeline(&group_id, &user_msg_id);
         let stop_ver = self.group_stop_version(&group_id);
         let mut completed: Vec<(String, String)> = initial_completed;
         for (pos, (_, member_key, msg_id, stage_label, auto_ch)) in jobs.iter().enumerate() {
@@ -3371,6 +3415,7 @@ impl SessionManager {
         recovered_reply: Option<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
+            let _pipeline_guard = self.enter_group_pipeline(&group_id, &user_msg_id);
             let stop_ver = self.group_stop_version(&group_id);
             let (task_instruction, auto_ch) = {
                 let locked = self.inner.lock().await;
@@ -4045,16 +4090,21 @@ impl SessionManager {
                         let app_h = app.clone();
                         let gid = group_id.clone();
                         let uid = user_msg_id.clone();
-                        tauri::async_runtime::spawn(mgr.run_group_a2a_chain(
-                            app_h,
-                            gid,
-                            target_key,
-                            new_msg_id,
-                            uid,
-                            relay_prompt,
-                            next_hop,
-                            None,
-                        ));
+                        let child_guard = self.enter_group_pipeline(&gid, &uid);
+                        tauri::async_runtime::spawn(async move {
+                            let _child_guard = child_guard;
+                            mgr.run_group_a2a_chain(
+                                app_h,
+                                gid,
+                                target_key,
+                                new_msg_id,
+                                uid,
+                                relay_prompt,
+                                next_hop,
+                                None,
+                            )
+                            .await;
+                        });
                     }
                 }
                 None => {}
@@ -4108,6 +4158,7 @@ impl SessionManager {
         initial_auto_ch: Option<ProviderId>,
         recovered_reply: Option<(String, u8)>,
     ) {
+        let _pipeline_guard = self.enter_group_pipeline(&group_id, &user_msg_id);
         let run_lock = {
             let mut locked = self.inner.lock().await;
             locked
