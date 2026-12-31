@@ -72,6 +72,7 @@ impl SessionManager {
       custom_providers,
       prompt_templates,
       notes,
+      deleted_notes,
       proxy_pools,
       provider_order,
       app_config,
@@ -244,6 +245,7 @@ impl SessionManager {
         locked.store.custom_providers.clone(),
         locked.store.prompt_templates.clone(),
         locked.store.notes.clone(),
+        locked.store.deleted_notes.clone(),
         proxy_pools,
         locked.store.settings.provider_order.clone(),
         app_config,
@@ -370,11 +372,133 @@ impl SessionManager {
       custom_providers,
       prompt_templates,
       notes,
+      deleted_notes,
       proxy_pools,
       provider_order,
       app_config,
     };
     Ok((payload, cookie_account_count))
+  }
+
+  pub(crate) fn merge_notes_with_tombstones(
+    local_notes: &mut Vec<NoteRecord>,
+    local_deleted: &mut BTreeMap<String, u64>,
+    incoming_notes: Vec<NoteRecord>,
+    incoming_deleted: BTreeMap<String, u64>,
+  ) {
+    for (raw_id, del_ts) in incoming_deleted {
+      let id = raw_id.trim().to_string();
+      if id.is_empty() {
+        continue;
+      }
+      local_deleted
+        .entry(id)
+        .and_modify(|prev| *prev = (*prev).max(del_ts))
+        .or_insert(del_ts);
+    }
+
+    local_notes.retain(|n| {
+      !local_deleted
+        .get(&n.id)
+        .is_some_and(|&del_ts| del_ts >= n.updated_at_ms)
+    });
+
+    for incoming_note in incoming_notes {
+      if incoming_note.id.trim().is_empty()
+        || (incoming_note.title.trim().is_empty() && incoming_note.content.trim().is_empty())
+      {
+        continue;
+      }
+      if local_deleted
+        .get(&incoming_note.id)
+        .is_some_and(|&del_ts| del_ts >= incoming_note.updated_at_ms)
+      {
+        continue;
+      }
+      if let Some(existing) = local_notes.iter_mut().find(|n| n.id == incoming_note.id) {
+        if incoming_note.updated_at_ms > existing.updated_at_ms {
+          *existing = incoming_note;
+        }
+      } else {
+        local_notes.push(incoming_note);
+      }
+    }
+
+    for note in local_notes.iter() {
+      if local_deleted
+        .get(&note.id)
+        .is_some_and(|&del_ts| note.updated_at_ms > del_ts)
+      {
+        local_deleted.remove(&note.id);
+      }
+    }
+
+    Self::prune_deleted_notes_tombstones(local_deleted);
+    Self::sort_notes_vec(local_notes);
+  }
+
+  pub(crate) fn apply_realtime_note_upsert(
+    notes: &mut Vec<NoteRecord>,
+    deleted_notes: &mut BTreeMap<String, u64>,
+    note: NoteRecord,
+  ) -> bool {
+    if note.id.trim().is_empty() {
+      return false;
+    }
+    if deleted_notes
+      .get(&note.id)
+      .is_some_and(|&del_ts| del_ts >= note.updated_at_ms)
+    {
+      return false;
+    }
+    deleted_notes.remove(&note.id);
+    let mut changed = false;
+    if let Some(existing) = notes.iter_mut().find(|n| n.id == note.id) {
+      if note.updated_at_ms >= existing.updated_at_ms {
+        *existing = note;
+        changed = true;
+      }
+    } else {
+      notes.push(note);
+      changed = true;
+    }
+    if changed {
+      Self::sort_notes_vec(notes);
+    }
+    changed
+  }
+
+  pub(crate) fn apply_realtime_note_delete(
+    notes: &mut Vec<NoteRecord>,
+    deleted_notes: &mut BTreeMap<String, u64>,
+    note_id: &str,
+    deleted_at_ms: u64,
+  ) -> bool {
+    let clean_id = note_id.trim();
+    if clean_id.is_empty() {
+      return false;
+    }
+    let eff_del_ts = if deleted_at_ms > 0 {
+      deleted_at_ms
+    } else {
+      now_ms()
+    };
+    if notes
+      .iter()
+      .find(|n| n.id == clean_id)
+      .is_some_and(|existing| existing.updated_at_ms > eff_del_ts)
+    {
+      return false;
+    }
+    let prev_tomb = deleted_notes.get(clean_id).copied().unwrap_or(0);
+    let tombstone_updated = eff_del_ts > prev_tomb;
+    if tombstone_updated {
+      deleted_notes.insert(clean_id.to_string(), eff_del_ts);
+      Self::prune_deleted_notes_tombstones(deleted_notes);
+    }
+    let before = notes.len();
+    notes.retain(|n| n.id != clean_id);
+    notes.len() != before || tombstone_updated
   }
 
   fn merge_chat_messages(local: &mut Vec<GroupChatMessage>, incoming: Vec<GroupChatMessage>) {
@@ -480,28 +604,12 @@ impl SessionManager {
         }
       }
 
-      for incoming_note in payload.notes {
-        if incoming_note.id.trim().is_empty()
-          || (incoming_note.title.trim().is_empty() && incoming_note.content.trim().is_empty())
-        {
-          continue;
-        }
-        if let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == incoming_note.id) {
-          if incoming_note.updated_at_ms > existing.updated_at_ms {
-            *existing = incoming_note;
-          }
-        } else {
-          locked.store.notes.push(incoming_note);
-        }
-      }
-      locked.store.notes.sort_by(|a, b| {
-        b.pinned
-          .cmp(&a.pinned)
-          .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-      });
-      if locked.store.notes.len() > 500 {
-        locked.store.notes.truncate(500);
-      }
+      Self::merge_notes_with_tombstones(
+        &mut locked.store.notes,
+        &mut locked.store.deleted_notes,
+        payload.notes,
+        payload.deleted_notes,
+      );
 
       if include_proxy && platform::SUPPORTS_ACCOUNT_PROXY {
         for mut pool in payload.proxy_pools {
@@ -3513,31 +3621,24 @@ impl SessionManager {
             }
           }
           crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note } => {
-            if note.id.trim().is_empty() {
-              continue;
-            }
-            if let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == note.id) {
-              if note.updated_at_ms >= existing.updated_at_ms {
-                *existing = note;
-                changed = true;
-              }
-            } else {
-              locked.store.notes.push(note);
+            if Self::apply_realtime_note_upsert(
+              &mut locked.store.notes,
+              &mut locked.store.deleted_notes,
+              note,
+            ) {
               changed = true;
             }
-            locked.store.notes.sort_by(|a, b| {
-              b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-            });
-            if locked.store.notes.len() > 500 {
-              locked.store.notes.truncate(500);
-            }
           }
-          crate::self_hosted_sync::SyncEventPayload::NoteDelete { note_id, .. } => {
-            let before = locked.store.notes.len();
-            locked.store.notes.retain(|n| n.id != note_id);
-            if locked.store.notes.len() != before {
+          crate::self_hosted_sync::SyncEventPayload::NoteDelete {
+            note_id,
+            deleted_at_ms,
+          } => {
+            if Self::apply_realtime_note_delete(
+              &mut locked.store.notes,
+              &mut locked.store.deleted_notes,
+              &note_id,
+              deleted_at_ms,
+            ) {
               changed = true;
             }
           }
