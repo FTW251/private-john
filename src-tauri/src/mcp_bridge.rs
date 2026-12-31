@@ -1766,6 +1766,76 @@ async fn store_mcp_task(tasks: &LocalMcpTaskMap, rec: LocalMcpTaskRecord) {
   }
 }
 
+fn collect_group_task_replies<'a>(
+  messages: &'a [crate::storage::GroupChatMessage],
+  user_msg_id: &str,
+) -> Vec<&'a crate::storage::GroupChatMessage> {
+  let mut included: std::collections::HashSet<&str> = std::collections::HashSet::new();
+  for m in messages {
+    if m.role == "user" {
+      continue;
+    }
+    if m.reply_to_id.as_deref() == Some(user_msg_id)
+      || m
+        .task
+        .as_ref()
+        .is_some_and(|t| t.user_msg_id == user_msg_id)
+    {
+      included.insert(m.id.as_str());
+    }
+  }
+  loop {
+    let mut added = false;
+    for m in messages {
+      if m.role != "user"
+        && !included.contains(m.id.as_str())
+        && m
+          .reply_to_id
+          .as_deref()
+          .is_some_and(|rid| included.contains(rid))
+      {
+        included.insert(m.id.as_str());
+        added = true;
+      }
+    }
+    if !added {
+      break;
+    }
+  }
+  messages
+    .iter()
+    .filter(|m| included.contains(m.id.as_str()))
+    .collect()
+}
+
+fn evaluate_group_task_done(
+  replies: &[&crate::storage::GroupChatMessage],
+  pipeline_active: bool,
+) -> bool {
+  if pipeline_active || replies.is_empty() {
+    return false;
+  }
+  if replies.iter().any(|m| is_reply_in_flight(m.status)) {
+    return false;
+  }
+  true
+}
+
+fn should_block_group_send_for_caller(
+  members: &[crate::storage::AccountKey],
+  exclude_key: Option<&crate::storage::AccountKey>,
+) -> bool {
+  let Some(ex) = exclude_key else {
+    return false;
+  };
+  let ex_base = crate::storage::base_account_key(ex);
+  members.iter().any(|m| {
+    crate::storage::is_local_brain_channel_key(m)
+      || m == ex
+      || crate::storage::base_account_key(m) == ex_base
+  })
+}
+
 async fn snapshot_task_result(
   app: &AppHandle,
   mgr: &SessionManager,
@@ -1820,19 +1890,9 @@ async fn snapshot_task_result(
 
   let group_opt = snap.group_chats.iter().find(|g| g.id == rec.group_id);
   if let Some(g) = group_opt {
-    let replies: Vec<&crate::storage::GroupChatMessage> = g
-      .messages
-      .iter()
-      .filter(|m| {
-        m.role != "user"
-          && (m.reply_to_id.as_deref() == Some(rec.user_msg_id.as_str())
-            || m
-              .task
-              .as_ref()
-              .is_some_and(|t| t.user_msg_id == rec.user_msg_id))
-      })
-      .collect();
-    let any_running = replies.is_empty() || replies.iter().any(|m| is_reply_in_flight(m.status));
+    let replies = collect_group_task_replies(&g.messages, &rec.user_msg_id);
+    let pipeline_active = mgr.is_group_task_pipeline_active(&rec.group_id, &rec.user_msg_id);
+    let done = evaluate_group_task_done(&replies, pipeline_active);
     let items: Vec<Value> = replies
       .iter()
       .map(|m| {
@@ -1841,6 +1901,8 @@ async fn snapshot_task_result(
           "sender_name": m.sender_name,
           "provider_id": m.sender.as_ref().map(|s| s.provider_id.as_str()),
           "account_uuid": m.sender.as_ref().map(|s| s.uuid.as_str()),
+          "stage_label": m.stage_label,
+          "hop_depth": m.hop_depth,
           "status": status_to_str(m.status),
           "content": m.content,
           "media": media_items_to_mcp_json(app, &m.media),
@@ -1853,7 +1915,8 @@ async fn snapshot_task_result(
       "kind": "group",
       "group_id": g.id,
       "group_name": g.name,
-      "done": !any_running,
+      "done": done,
+      "pipeline_active": pipeline_active,
       "replies": items,
     });
   }
@@ -2167,6 +2230,9 @@ async fn execute_diehao_mcp_tool_with_exclude(
       } else {
         return Err("请至少提供 group_id 或 group_name".to_string());
       };
+      if should_block_group_send_for_caller(&group.members, exclude_key) {
+        return Err("不能向包含当前内置大脑或执行账号的群聊递归发送消息".to_string());
+      }
       let group_id = group.id.clone();
       let group_name = group.name.clone();
       let attachments = load_local_attachments_for_mcp(args)?;
@@ -2212,14 +2278,39 @@ async fn execute_diehao_mcp_tool_with_exclude(
         }));
       }
       let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+      let mut stable_done_ticks: u8 = 0;
+      let mut last_sig: Option<(usize, usize)> = None;
       loop {
         let cur = snapshot_task_result(app, mgr, &rec).await;
-        if cur.get("done").and_then(|v| v.as_bool()).unwrap_or(false)
-          || tokio::time::Instant::now() >= deadline
-        {
+        let is_done = cur.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+        let pipeline_active = cur
+          .get("pipeline_active")
+          .and_then(|v| v.as_bool())
+          .unwrap_or(false);
+        let replies_arr = cur.get("replies").and_then(|v| v.as_array());
+        let cur_sig = replies_arr.map(|arr| {
+          let total_len: usize = arr
+            .iter()
+            .filter_map(|item| item.get("content").and_then(|c| c.as_str()))
+            .map(str::len)
+            .sum();
+          (arr.len(), total_len)
+        });
+        if is_done && !pipeline_active {
+          if last_sig == cur_sig {
+            stable_done_ticks = stable_done_ticks.saturating_add(1);
+          } else {
+            stable_done_ticks = 1;
+            last_sig = cur_sig;
+          }
+        } else {
+          stable_done_ticks = 0;
+          last_sig = cur_sig;
+        }
+        if stable_done_ticks >= 3 || tokio::time::Instant::now() >= deadline {
           return Ok(cur);
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
       }
     }
     "diehao_list_notes" => {
@@ -4669,5 +4760,61 @@ done
     let h_dead = build_account_health_json(&acc, "Muse", now_ms, false, false, None, None, Some(&dead));
     assert_eq!(h_dead["health_status"], "error");
     assert!(h_dead["issues"].as_array().unwrap().iter().any(|v| v == "proxy_unhealthy"));
+  }
+
+  #[test]
+  fn diehao_send_group_guards_brain_recursion_and_respects_active_pipeline() {
+    let brain_key = crate::storage::AccountKey {
+      provider_id: crate::providers::ProviderId::api(),
+      uuid: "brain-ext-1".to_string(),
+    };
+    let other_key = crate::storage::AccountKey {
+      provider_id: crate::providers::ProviderId::muse(),
+      uuid: "muse-1".to_string(),
+    };
+    assert!(should_block_group_send_for_caller(
+      &[other_key.clone(), brain_key.clone()],
+      Some(&brain_key)
+    ));
+    assert!(!should_block_group_send_for_caller(
+      &[other_key.clone()],
+      Some(&brain_key)
+    ));
+    assert!(!should_block_group_send_for_caller(
+      &[other_key.clone(), brain_key.clone()],
+      None
+    ));
+
+    let done_plan = crate::storage::GroupChatMessage {
+      id: "m-plan".to_string(),
+      role: "assistant".to_string(),
+      sender: Some(other_key),
+      sender_name: "指挥官".to_string(),
+      content: "拆解任务完成".to_string(),
+      created_at_ms: 1,
+      status: GroupReplyStatus::Done,
+      targets: Vec::new(),
+      error: None,
+      stage_label: Some("指挥拆解".to_string()),
+      hop_depth: 0,
+      auto_routed_channel: None,
+      media: Vec::new(),
+      pending_approval: None,
+      remote_id: None,
+      note_actions: Vec::new(),
+      reply_to_id: None,
+      task: Some(Box::new(crate::storage::GroupReplyTask::new(
+        "u-1",
+        "任务",
+        crate::storage::GroupTaskKind::CommanderPlan,
+      ))),
+    };
+    let replies = vec![&done_plan];
+    assert!(
+      !evaluate_group_task_done(&replies, true),
+      "active commander/A2A pipeline must not report done=true between rounds"
+    );
+    assert!(evaluate_group_task_done(&replies, false));
+    assert!(!evaluate_group_task_done(&[], false));
   }
 }
