@@ -1274,6 +1274,7 @@ export const english = {
   "重连/未连": "Connecting",
   "已停用": "Disabled",
   "绑定：群聊「{0}」": "Target: Group \"{0}\"",
+  "绑定：群聊（已删除，请重新选择）": "Target: Group (deleted, please reselect)",
   "绑定：单聊「{0}」": "Target: Direct \"{0}\"",
   "绑定：未选择目标": "Target: Unselected",
   "编辑通道：{0}": "Edit Channel: {0}",
