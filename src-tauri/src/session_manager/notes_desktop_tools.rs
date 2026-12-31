@@ -1267,6 +1267,20 @@ impl SessionManager {
     self.emit_snapshot(app, &push_info);
   }
 
+  pub(super) fn inherit_group_followup_task(parent: &GroupChatMessage) -> Option<Box<GroupReplyTask>> {
+    parent.task.as_ref().map(|pt| {
+      let mut inherited = (**pt).clone();
+      inherited.instruction = None;
+      inherited.fallback_instruction = None;
+      inherited.attachment = None;
+      inherited.dot_receipt = None;
+      inherited.submitted_prompt = None;
+      inherited.submission_unconfirmed = false;
+      inherited.has_dispatch = false;
+      Box::new(inherited)
+    })
+  }
+
   pub(super) async fn append_group_desktop_followup_message(
     &self,
     app: &AppHandle,
@@ -1282,9 +1296,10 @@ impl SessionManager {
       let alias = Self::resolve_member_alias_locked(&locked, member_key)
         .unwrap_or_else(|| member_key.uuid.chars().take(6).collect());
       let messages = &mut locked.store.group_chats[g_idx].messages;
-      if !messages.iter().any(|message| message.id == parent_msg_id) {
-        return None;
-      }
+      let inherited_task = {
+        let parent = messages.iter().find(|message| message.id == parent_msg_id)?;
+        Self::inherit_group_followup_task(parent)
+      };
       let fid = Uuid::new_v4().hyphenated().to_string();
       messages.push(GroupChatMessage {
         id: fid.clone(),
@@ -1304,7 +1319,7 @@ impl SessionManager {
         remote_id: None,
         note_actions: Vec::new(),
         reply_to_id: Some(parent_msg_id.to_string()),
-        task: None,
+        task: inherited_task,
       });
       if locked.persist().is_err() {
         locked.store.group_chats[g_idx].messages.pop();
@@ -1489,6 +1504,7 @@ impl SessionManager {
           allow_always_scope: None,
           input_mode: None,
           input_placeholder: None,
+          account_key: None,
           summary: if max_steps == 0 {
             format!("步骤 {step}（{target_name}）：{summary}")
           } else {
@@ -2534,9 +2550,10 @@ impl SessionManager {
       let alias = Self::resolve_member_alias_locked(&locked, member_key)
         .unwrap_or_else(|| member_key.uuid.chars().take(6).collect());
       let messages = &mut locked.store.group_chats[g_idx].messages;
-      if !messages.iter().any(|message| message.id == parent_msg_id) {
-        return None;
-      }
+      let inherited_task = {
+        let parent = messages.iter().find(|message| message.id == parent_msg_id)?;
+        Self::inherit_group_followup_task(parent)
+      };
       let fid = Uuid::new_v4().hyphenated().to_string();
       messages.push(GroupChatMessage {
         id: fid.clone(),
@@ -2556,7 +2573,7 @@ impl SessionManager {
         remote_id: None,
         note_actions: Vec::new(),
         reply_to_id: Some(parent_msg_id.to_string()),
-        task: None,
+        task: inherited_task,
       });
       if locked.persist().is_err() {
         locked.store.group_chats[g_idx].messages.pop();
