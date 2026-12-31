@@ -2165,6 +2165,7 @@ impl SessionManager {
       }
       let sync_user_msg = Self::sanitize_sync_message_for_event(&user_msg);
       let msgs = &mut locked.store.cue_direct_chats[pos].messages;
+      let mut mutated_prev_streaming = false;
       for prev in msgs.iter_mut() {
         if prev.role == "assistant"
           && prev.status == GroupReplyStatus::Streaming
@@ -2172,11 +2173,17 @@ impl SessionManager {
         {
           prev.status = GroupReplyStatus::Done;
           prev.stage_label = None;
+          mutated_prev_streaming = true;
         }
       }
       msgs.push(user_msg);
       msgs.push(assistant_msg);
-      if let Err(error) = locked.persist_metadata() {
+      let persist_res = if mutated_prev_streaming {
+        locked.persist()
+      } else {
+        locked.persist_metadata()
+      };
+      if let Err(error) = persist_res {
         let messages = &mut locked.store.cue_direct_chats[pos].messages;
         messages.truncate(messages.len() - 2);
         return Err(error);
@@ -2342,7 +2349,7 @@ impl SessionManager {
               None
             };
             let on_extra_tool: Option<crate::group_transport::ExtraToolExecutor> =
-              if is_brain_channel {
+              if is_brain_channel || (include_desktop_tools && cfg!(has_local_extensions)) {
                 let app_tool = app_handle.clone();
                 let mgr_tool = Arc::clone(mgr);
                 let exclude_ext_key = ext.account_key();
@@ -2351,14 +2358,25 @@ impl SessionManager {
                   let mgr_in = Arc::clone(&mgr_tool);
                   let ex_in = exclude_ext_key.clone();
                   Box::pin(async move {
-                    crate::mcp_bridge::execute_brain_orchestration_tool(
-                      &app_in,
-                      &mgr_in,
-                      &tname,
-                      &targs,
-                      Some(&ex_in),
-                    )
-                    .await
+                    if crate::mcp_bridge::is_studio_mcp_tool(&tname) {
+                      let val = crate::extensions::execute_studio_mcp_tool(
+                        &app_in, &mgr_in, &tname, &targs,
+                      )
+                      .await?;
+                      return Ok(serde_json::to_string(&val).unwrap_or_else(|_| val.to_string()));
+                    }
+                    if is_brain_channel {
+                      crate::mcp_bridge::execute_brain_orchestration_tool(
+                        &app_in,
+                        &mgr_in,
+                        &tname,
+                        &targs,
+                        Some(&ex_in),
+                      )
+                      .await
+                    } else {
+                      Err(format!("不允许调用内置大脑调度工具: {tname}"))
+                    }
                   })
                 }))
               } else {
@@ -2926,6 +2944,7 @@ impl SessionManager {
                     &key.provider_id,
                     None,
                     "",
+                    ext.kind == ExternalAgentKind::LocalCli,
                   )
                   .await;
                 let final_reply_copy = clean_text.clone();
@@ -2996,6 +3015,7 @@ impl SessionManager {
                   &target_key.provider_id,
                   t_proxy.as_ref(),
                   &cookie_header,
+                  false,
                 )
                 .await;
               reply.text = clean_text;
@@ -3199,6 +3219,7 @@ impl SessionManager {
                 &key.provider_id,
                 proxy_url.as_ref(),
                 "",
+                ext.kind == ExternalAgentKind::LocalCli,
               )
               .await;
             let final_reply_copy = clean_text.clone();
@@ -3631,6 +3652,7 @@ impl SessionManager {
               &effective_key.provider_id,
               effective_proxy_url.as_ref(),
               &effective_cookie_header,
+              false,
             )
             .await;
           reply.text = if let (Some(from_a), Some(to_a)) = (&switched_from_alias, &switched_to_alias) {
@@ -5629,13 +5651,8 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
-    if provider_id.is_cue() {
-      self.stop_cue_realtime_listener(&uuid);
-    }
-    if provider_id.is_dot() {
-      self.cancel_dot_watcher(&format!("direct:{uuid}"));
-    }
-    let snap = {
+    let clean_topic_id = topic_id.trim();
+    let (switched, snap) = {
       let mut locked = self.inner.lock().await;
       let chat = locked
         .store
@@ -5646,43 +5663,57 @@ impl SessionManager {
             && c.account_uuid == uuid
         })
         .ok_or_else(|| "未找到对应的直聊记录".to_string())?;
-      let pos = chat
-        .archived_topics
-        .iter()
-        .position(|t| t.id == topic_id)
-        .ok_or_else(|| "未找到目标历史话题".to_string())?;
-      let target = chat.archived_topics.remove(pos);
-      Self::archive_current_direct_topic(chat);
-      let switched_title = target.title.clone();
-      let role_agent_uid = target.id.strip_prefix("cue-agent-").map(str::to_string);
-      chat.active_topic_id = Some(target.id);
-      chat.active_topic_title = Some(target.title);
-      chat.thread_url = target.thread_url;
-      chat.last_remote_event_id = target.last_remote_event_id;
-      chat.messages = target.messages;
-      if provider_id.is_cue() {
-        if let Some(agent_uid) = role_agent_uid {
-          if let Some(acc) = locked
-            .store
-            .accounts
-            .iter_mut()
-            .find(|a| a.provider_id.is_cue() && a.uuid == uuid)
-          {
-            if acc.cue_agents.iter().any(|p| p.agent_uid == agent_uid) {
-              acc.active_cue_agent_uid = Some(agent_uid);
+      // 若目标已是当前活跃话题，直接无副作用返回，绝不误停 Cue/Dot 实时监听。
+      if !clean_topic_id.is_empty() && chat.active_topic_id.as_deref() == Some(clean_topic_id) {
+        (false, Self::snapshot_from_locked(&locked))
+      } else {
+        let pos = chat
+          .archived_topics
+          .iter()
+          .position(|t| t.id == clean_topic_id)
+          .ok_or_else(|| "未找到目标历史话题".to_string())?;
+        // 确认存在目标归档话题后再停止旧话题监听，避免查找失败导致监听永久死亡。
+        if provider_id.is_cue() {
+          self.stop_cue_realtime_listener(&uuid);
+        }
+        if provider_id.is_dot() {
+          self.cancel_dot_watcher(&format!("direct:{uuid}"));
+        }
+        let target = chat.archived_topics.remove(pos);
+        Self::archive_current_direct_topic(chat);
+        let switched_title = target.title.clone();
+        let role_agent_uid = target.id.strip_prefix("cue-agent-").map(str::to_string);
+        chat.active_topic_id = Some(target.id);
+        chat.active_topic_title = Some(target.title);
+        chat.thread_url = target.thread_url;
+        chat.last_remote_event_id = target.last_remote_event_id;
+        chat.messages = target.messages;
+        if provider_id.is_cue() {
+          if let Some(agent_uid) = role_agent_uid {
+            if let Some(acc) = locked
+              .store
+              .accounts
+              .iter_mut()
+              .find(|a| a.provider_id.is_cue() && a.uuid == uuid)
+            {
+              if acc.cue_agents.iter().any(|p| p.agent_uid == agent_uid) {
+                acc.active_cue_agent_uid = Some(agent_uid);
+              }
             }
           }
         }
+        locked.persist_metadata()?;
+        self.mark_store_dirty();
+        locked.notice = Some(format!("已切换到话题：{}", switched_title));
+        (true, Self::snapshot_from_locked(&locked))
       }
-      locked.persist_metadata()?;
-      self.mark_store_dirty();
-      locked.notice = Some(format!("已切换到话题：{}", switched_title));
-      Self::snapshot_from_locked(&locked)
     };
-    if provider_id.is_cue() {
-      self.ensure_cue_realtime_listener(app, uuid);
+    if switched {
+      if provider_id.is_cue() {
+        self.ensure_cue_realtime_listener(app, uuid);
+      }
+      self.emit_snapshot(app, &snap);
     }
-    self.emit_snapshot(app, &snap);
     Ok(snap)
   }
 
