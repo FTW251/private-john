@@ -994,8 +994,15 @@ impl SessionManager {
       if let Some(req_confirm) = require_write_confirmation {
         cfg.require_write_confirmation = req_confirm;
       }
-      if regenerate_token || cfg.token.trim().is_empty() {
+      if regenerate_token {
         cfg.token = crate::browser_bridge::generate_bridge_token();
+      } else if cfg.token.trim().is_empty() {
+        let runtime_tok = self.local_mcp.current_token();
+        cfg.token = if runtime_tok.is_empty() {
+          crate::browser_bridge::generate_bridge_token()
+        } else {
+          runtime_tok
+        };
       }
       locked.store.settings.local_mcp = cfg.clone();
       locked.persist_metadata()?;
@@ -1018,21 +1025,24 @@ impl SessionManager {
   }
 
   pub async fn get_search_index_status(&self) -> crate::search_index::SearchIndexStatus {
-    let (app_data_dir, fts_enabled, dirty) = {
+    let _io_guard = self.search_io_lock.lock().await;
+    let (app_data_dir, store_clone, fts_enabled, mem_dirty) = {
       let locked = self.inner.lock().await;
       (
         locked.app_data_dir.clone(),
+        locked.store.clone(),
         locked.store.settings.search_fts_enabled,
-        locked.search_index_dirty,
+        locked.is_search_index_dirty(),
       )
     };
     tokio::task::spawn_blocking(move || {
-      crate::search_index::get_index_status(&app_data_dir, fts_enabled, dirty)
+      let stale = mem_dirty || (fts_enabled && crate::search_index::is_index_stale(&app_data_dir, &store_clone));
+      crate::search_index::get_index_status(&app_data_dir, fts_enabled, stale)
     })
     .await
     .unwrap_or_else(|_| crate::search_index::SearchIndexStatus {
       fts_enabled,
-      dirty,
+      dirty: mem_dirty,
       ..Default::default()
     })
   }
@@ -1044,19 +1054,20 @@ impl SessionManager {
     clear_existing: bool,
   ) -> Result<(ManagerSnapshot, crate::search_index::SearchIndexStatus), String> {
     let _io_guard = self.search_io_lock.lock().await;
-    let (app_data_dir, store_clone, snap) = {
+    let (app_data_dir, store_clone, target_gen, snap) = {
       let mut locked = self.inner.lock().await;
       locked.store.settings.search_fts_enabled = enabled;
       if enabled {
-        locked.search_index_dirty = true;
+        locked.mark_search_index_dirty();
       }
       locked.persist_metadata()?;
+      let target_gen = locked.search_index_generation;
       let snap = Self::snapshot_from_locked(&locked);
-      (locked.app_data_dir.clone(), locked.store.clone(), snap)
+      (locked.app_data_dir.clone(), locked.store.clone(), target_gen, snap)
     };
     self.emit_snapshot(app, &snap);
 
-    let status = tokio::task::spawn_blocking(move || {
+    let mut status = tokio::task::spawn_blocking(move || {
       if !enabled && clear_existing {
         crate::search_index::clear_index(&app_data_dir, false)
       } else if enabled {
@@ -1070,25 +1081,33 @@ impl SessionManager {
 
     if enabled {
       let mut locked = self.inner.lock().await;
-      locked.search_index_dirty = false;
+      if locked.search_index_built_generation.is_none_or(|prev| prev < target_gen) {
+        locked.search_index_built_generation = Some(target_gen);
+      }
+      status.dirty = locked.is_search_index_dirty();
+    } else if clear_existing {
+      let mut locked = self.inner.lock().await;
+      locked.search_index_built_generation = None;
+      locked.mark_search_index_dirty();
     }
     Ok((snap, status))
   }
 
   pub async fn rebuild_search_index(&self) -> Result<crate::search_index::SearchIndexStatus, String> {
     let _io_guard = self.search_io_lock.lock().await;
-    let (app_data_dir, store_clone, fts_enabled) = {
+    let (app_data_dir, store_clone, fts_enabled, target_gen) = {
       let locked = self.inner.lock().await;
       (
         locked.app_data_dir.clone(),
         locked.store.clone(),
         locked.store.settings.search_fts_enabled,
+        locked.search_index_generation,
       )
     };
     if !fts_enabled {
       return Err("FTS 索引已关闭，请先开启后再重建索引".to_string());
     }
-    let status = tokio::task::spawn_blocking(move || {
+    let mut status = tokio::task::spawn_blocking(move || {
       crate::search_index::rebuild_index(&app_data_dir, &store_clone, true)
     })
     .await
@@ -1096,7 +1115,10 @@ impl SessionManager {
 
     {
       let mut locked = self.inner.lock().await;
-      locked.search_index_dirty = false;
+      if locked.search_index_built_generation.is_none_or(|prev| prev < target_gen) {
+        locked.search_index_built_generation = Some(target_gen);
+      }
+      status.dirty = locked.is_search_index_dirty();
     }
     Ok(status)
   }
@@ -1115,7 +1137,8 @@ impl SessionManager {
 
     {
       let mut locked = self.inner.lock().await;
-      locked.search_index_dirty = fts_enabled;
+      locked.search_index_built_generation = None;
+      locked.mark_search_index_dirty();
     }
     Ok(status)
   }
@@ -1129,22 +1152,23 @@ impl SessionManager {
     limit: Option<usize>,
   ) -> Result<crate::search_index::CrossAccountSearchResponse, String> {
     let _io_guard = self.search_io_lock.lock().await;
-    let (app_data_dir, store_clone, fts_enabled, dirty) = {
+    let (app_data_dir, store_clone, fts_enabled, mem_dirty, target_gen) = {
       let locked = self.inner.lock().await;
       (
         locked.app_data_dir.clone(),
         locked.store.clone(),
         locked.store.settings.search_fts_enabled,
-        locked.search_index_dirty,
+        locked.is_search_index_dirty(),
+        locked.search_index_generation,
       )
     };
     let max_limit = limit.unwrap_or(40);
-    let (resp, rebuilt) = tokio::task::spawn_blocking(move || {
+    let (mut resp, rebuilt) = tokio::task::spawn_blocking(move || {
       crate::search_index::search_local_data(
         &app_data_dir,
         &store_clone,
         fts_enabled,
-        dirty,
+        mem_dirty,
         &query,
         scope.as_deref(),
         provider_id.as_deref(),
@@ -1157,7 +1181,16 @@ impl SessionManager {
 
     if rebuilt {
       let mut locked = self.inner.lock().await;
-      locked.search_index_dirty = false;
+      if locked.search_index_built_generation.is_none_or(|prev| prev < target_gen) {
+        locked.search_index_built_generation = Some(target_gen);
+      }
+      resp.index_status.dirty = locked.is_search_index_dirty();
+    } else if fts_enabled && !mem_dirty {
+      let mut locked = self.inner.lock().await;
+      if locked.search_index_built_generation.is_none() && locked.search_index_generation == target_gen {
+        locked.search_index_built_generation = Some(target_gen);
+      }
+      resp.index_status.dirty = locked.is_search_index_dirty();
     }
     Ok(resp)
   }
