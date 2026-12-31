@@ -874,9 +874,11 @@ pub async fn spawn_lan_sync_server(
           let first_line = lines.next().unwrap_or("");
           let is_get_sync = first_line.starts_with("GET /sync ") || first_line.starts_with("GET /sync?");
           if !is_get_sync {
-            let _ = stream
-              .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-              .await;
+            let _ = tokio::time::timeout(
+              Duration::from_secs(5),
+              stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
             continue;
           }
           let mut got_token = String::new();
@@ -889,9 +891,11 @@ pub async fn spawn_lan_sync_server(
           }
           if got_token != expected_token {
             bad_attempts += 1;
-            let _ = stream
-              .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-              .await;
+            let _ = tokio::time::timeout(
+              Duration::from_secs(5),
+              stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            )
+            .await;
             continue;
           }
 
@@ -899,10 +903,14 @@ pub async fn spawn_lan_sync_server(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
             body_bytes.len()
           );
-          if stream.write_all(header.as_bytes()).await.is_ok()
-            && stream.write_all(&body_bytes).await.is_ok()
-          {
-            let _ = stream.flush().await;
+          let write_ok = tokio::time::timeout(Duration::from_secs(30), async {
+            stream.write_all(header.as_bytes()).await?;
+            stream.write_all(&body_bytes).await?;
+            stream.flush().await
+          })
+          .await
+          .is_ok_and(|res| res.is_ok());
+          if write_ok {
             remaining = remaining.saturating_sub(1);
           }
         }
