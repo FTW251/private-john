@@ -6258,6 +6258,12 @@ function renderDesktopQuickMenu(state: ManagerSnapshot): string {
         })
         .join("")}
       <div class="wx-plus-divider"></div>
+      ${GROUP_CHAT_ENABLED ? `
+      <button class="wx-plus-item" data-desktop-quick-action="create-group" type="button">
+        <span class="wx-plus-icon">${ICON_GROUP}</span>
+        <span>${tHtml("发起群聊")}</span>
+      </button>
+      ` : ""}
       <button class="wx-plus-item" data-desktop-quick-action="custom-provider" type="button">
         <span class="wx-plus-icon">${ICON_PLUS}</span>
         <span>${tHtml("添加自定义 AI 站点")}</span>
@@ -6665,22 +6671,26 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
 
   if (entries.length === 0 && searchHits.length === 0) {
     if (effectiveFilter !== "all") {
+      const isGroupFilter = GROUP_CHAT_ENABLED && effectiveFilter === "group";
       const filterProv = providerMap.get(effectiveFilter);
+      const hasPrimary = isGroupFilter || Boolean(filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv));
       return `
         <div class="wx-empty-col">
           <div class="wx-empty-text">${tHtml("当前分类下暂无匹配会话")}</div>
           <div class="wx-empty-actions">
-            ${filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv) ? `<button class="wx-pill-btn primary" data-desktop-quick-add="${escapeHtml(filterProv.id)}" type="button">${tHtml("新增 {0} 账号", escapeHtml(localizeProviderShortName(filterProv)))}</button>` : ""}
-            <button class="wx-pill-btn ${filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv) ? "" : "primary"}" data-chat-filter="all" type="button">${tHtml("查看全部会话")}</button>
+            ${isGroupFilter ? `<button class="wx-pill-btn primary" data-desktop-quick-action="create-group" type="button">${tHtml("+ 发起群聊")}</button>` : ""}
+            ${!isGroupFilter && filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv) ? `<button class="wx-pill-btn primary" data-desktop-quick-add="${escapeHtml(filterProv.id)}" type="button">${tHtml("新增 {0} 账号", escapeHtml(localizeProviderShortName(filterProv)))}</button>` : ""}
+            <button class="wx-pill-btn ${hasPrimary ? "" : "primary"}" data-chat-filter="all" type="button">${tHtml("查看全部会话")}</button>
           </div>
         </div>
       `;
     }
     return `
       <div class="wx-empty-col">
-        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : hasNoAiAccountsYet(state) ? t("右侧欢迎卡可添加第一位 AI 同事") : t("暂无账号")}</div>
+        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : hasNoAiAccountsYet(state) ? t("右侧欢迎卡可添加第一位 AI 同事") : t("暂无账号或群聊")}</div>
         <div class="wx-empty-actions">
           <button class="wx-pill-btn primary" data-desktop-quick-add="cue" type="button">${tHtml("+ 添加账号")}</button>
+          ${GROUP_CHAT_ENABLED && !q ? `<button class="wx-pill-btn" data-desktop-quick-action="create-group" type="button">${tHtml("+ 发起群聊")}</button>` : ""}
         </div>
       </div>
     `;
@@ -15166,6 +15176,7 @@ function renderMobileQuickMenu(state: ManagerSnapshot): string {
           return `<button class="mobile-quick-item ${unsupported ? "is-unsupported" : ""}" data-quick-add-provider="${escapeHtml(p.id)}" ${unsupported ? `title="${tHtml("暂未支持")}" disabled aria-disabled="true"` : ""} type="button">${renderProviderLogo(p, "mobile-quick-logo")}<span>${tHtml("新增 {0} 账号", escapeHtml(localizeProviderShortName(p)))}</span></button>`;
         })
         .join("")}
+      ${GROUP_CHAT_ENABLED ? `<button class="mobile-quick-item" data-quick-action="create-group" type="button">${ICON_GROUP}<span>${tHtml("发起群聊")}</span></button>` : ""}
       <button class="mobile-quick-item" data-quick-action="external" type="button">${ICON_USER_PLUS}<span>${tHtml("API / CLI 成员")}</span></button>
       <button class="mobile-quick-item" data-quick-action="sync" type="button">${ICON_SYNC}<span>${tHtml("多端加密同步")}</span></button>
     </div>
@@ -15457,15 +15468,18 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
     entries.length === 0 && mobSearchHits.length === 0
       ? effectiveFilter !== "all"
         ? (() => {
+            const isGroupFilter = GROUP_CHAT_ENABLED && effectiveFilter === "group";
             const filterProv = providerMap.get(effectiveFilter);
+            const hasPrimary = isGroupFilter || Boolean(filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv));
             return `
         <div class="empty-list">
           <div class="empty-icon-circle">${ICON_GROUP}</div>
           <div>${tHtml("当前分类下暂无匹配会话")}</div>
           <div>${q ? t("尝试切换为全部或更换关键词") : t("点击下方按钮切回全部会话")}</div>
           <div class="im-empty-actions">
-            ${filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv) ? `<button class="btn primary" data-quick-add-provider="${escapeHtml(filterProv.id)}" type="button">${tHtml("新增 {0} 账号", escapeHtml(localizeProviderShortName(filterProv)))}</button>` : ""}
-            <button class="btn ${filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv) ? "" : "primary"}" data-chat-filter="all" type="button">${tHtml("查看全部会话")}</button>
+            ${isGroupFilter ? `<button class="btn primary" data-quick-action="create-group" type="button">${tHtml("+ 发起群聊")}</button>` : ""}
+            ${!isGroupFilter && filterProv && filterProv.enabled && !isUnsupportedProvider(filterProv) ? `<button class="btn primary" data-quick-add-provider="${escapeHtml(filterProv.id)}" type="button">${tHtml("新增 {0} 账号", escapeHtml(localizeProviderShortName(filterProv)))}</button>` : ""}
+            <button class="btn ${hasPrimary ? "" : "primary"}" data-chat-filter="all" type="button">${tHtml("查看全部会话")}</button>
           </div>
         </div>
       `;
@@ -15479,6 +15493,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
           <div>${q ? t("换个关键词试试") : t("点击右上角 + 新增 AI 账号")}</div>
           <div class="im-empty-actions">
             <button id="mobile-goto-contacts-btn" class="btn primary" type="button">${tHtml("前往联系人")}</button>
+            ${GROUP_CHAT_ENABLED && !q ? `<button class="btn" data-quick-action="create-group" type="button">${tHtml("发起群聊")}</button>` : ""}
           </div>
         </div>
       `
@@ -17721,17 +17736,31 @@ function scanTextMentions<T extends { alias: string; providerShort?: string; key
   for (const m of members) {
     const trimmed = m.alias.trim();
     if (!trimmed) continue;
-    const tag = m.providerShort ?? (m.key ? memberProviderTag(m.key.providerId) : "");
-    if (tag) {
-      if (m.key) {
-        const shortId = m.key.uuid.slice(0, 6);
-        if (shortId) {
-          tokenEntries.push({ token: `${trimmed}(${tag}#${shortId})`, member: m });
-          tokenEntries.push({ token: `${trimmed}#${shortId}`, member: m });
-        }
+    const primaryTag = m.providerShort ?? (m.key ? memberProviderTag(m.key.providerId) : "");
+    const tags: string[] = [];
+    const pushTag = (cand: string) => {
+      const clean = cand.trim();
+      if (!clean) return;
+      if (!tags.some((existing) => existing.toLowerCase() === clean.toLowerCase())) {
+        tags.push(clean);
+      }
+    };
+    pushTag(primaryTag);
+    if (m.key?.providerId === "xiaodou") {
+      pushTag("小豆");
+      pushTag("Xiaodou");
+      pushTag("Doubao");
+    }
+    const shortId = m.key ? m.key.uuid.slice(0, 6) : "";
+    for (const tag of tags) {
+      if (shortId) {
+        tokenEntries.push({ token: `${trimmed}(${tag}#${shortId})`, member: m });
       }
       tokenEntries.push({ token: `${trimmed}(${tag})`, member: m });
       tokenEntries.push({ token: `${tag}:${trimmed}`, member: m });
+    }
+    if (shortId) {
+      tokenEntries.push({ token: `${trimmed}#${shortId}`, member: m });
     }
     tokenEntries.push({ token: trimmed, member: m });
   }
@@ -18620,7 +18649,9 @@ function renderGroupMessagesHtml(
                 !meta?.isExternal &&
                 !isRunning(msg) && msg.status !== "waiting_approval" &&
                 (isDot ? msg.task?.dotReceipt && unconfirmed
-                  : !isMobilePlatform(state.platform) && senderKey.providerId !== "cue")
+                  : !isMobilePlatform(state.platform) &&
+                    senderKey.providerId !== "cue" &&
+                    senderKey.providerId !== "gemini")
             );
             const isSyncing = syncingMsgIds.has(msg.id);
             const syncBtnHtml = canSyncReply
@@ -19436,7 +19467,7 @@ function render(): void {
     isMobile &&
     isGroupsView &&
     !mobileGroupListOpen &&
-    Boolean(snapshot.activeGroupId && snapshot.groupChats.some((g) => g.id === snapshot!.activeGroupId));
+    Boolean(resolveEffectiveActiveGroup(snapshot));
 
   const preservedVideos = new Map<string, HTMLVideoElement[]>();
   root.querySelectorAll<HTMLVideoElement>("video.group-media-video[data-video-key]").forEach((v) => {
@@ -19734,9 +19765,9 @@ function render(): void {
 let suppressMobileRowClickUntilMs = 0;
 
 function bindGroupLiveStatusEvents(): void {
-  const gid = snapshot?.activeGroupId;
+  const activeGroup = snapshot ? resolveEffectiveActiveGroup(snapshot) : undefined;
+  const gid = activeGroup?.id;
   if (!gid) return;
-  const activeGroup = snapshot?.groupChats.find((g) => g.id === gid);
 
   document.querySelector<HTMLButtonElement>("#group-task-summary-toggle")?.addEventListener("click", () => {
     groupTaskSummaryExpanded[gid] = !groupTaskSummaryExpanded[gid];
@@ -21625,7 +21656,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#drawer-task-create-submit-btn")?.addEventListener("click", async () => {
-    const gid = state.activeGroupId;
+    const gid = resolveEffectiveActiveGroup(state)?.id;
     if (!gid || !drawerTaskTitleDraft.trim()) {
       if (snapshot) {
         snapshot = { ...snapshot, notice: t("请填写任务卡标题") };
@@ -21670,7 +21701,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLSelectElement>("[data-task-card-status-id]").forEach((sel) => {
     sel.addEventListener("change", async () => {
-      const gid = state.activeGroupId;
+      const gid = resolveEffectiveActiveGroup(state)?.id;
       const cid = sel.dataset.taskCardStatusId;
       if (!gid || !cid) return;
       await callCommand("plugin:pro|update_group_task_card_status", {
@@ -21693,7 +21724,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-save-task-template-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const gid = state.activeGroupId;
+      const gid = resolveEffectiveActiveGroup(state)?.id;
       const cid = btn.dataset.saveTaskTemplateId;
       if (!gid || !cid) return;
       const ok = await callCommand("plugin:pro|save_task_as_relay_template", {
@@ -21710,7 +21741,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-delete-task-card-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const gid = state.activeGroupId;
+      const gid = resolveEffectiveActiveGroup(state)?.id;
       const cid = btn.dataset.deleteTaskCardId;
       if (!gid || !cid) return;
       await callCommand("plugin:pro|delete_group_task_card", { groupId: gid, cardId: cid });
@@ -22134,23 +22165,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     void invoke("window_control", { action: "close" }).catch(() => {});
   });
 
-  document.querySelector("#group-chat-rail-btn")?.addEventListener("click", async () => {
-    if (viewMode === "groups") {
-      if (isMobilePlatform(state.platform) && !mobileGroupListOpen) {
-        mobileGroupListOpen = true;
-        render();
-      }
-      return;
-    }
-    if (modal.kind !== "none") {
-      await setModal({ kind: "none" });
-    }
-    viewMode = "groups";
-    mobileGroupListOpen = isMobilePlatform(state.platform) && !state.activeGroupId;
-    const targetId = state.activeGroupId ?? state.groupChats[0]?.id ?? null;
-    await callCommand("select_group_chat", { groupId: targetId });
-  });
-
   document.querySelector("#mobile-group-back-btn")?.addEventListener("click", () => {
     mobileGroupToolsOpen = false;
     mobileGroupListOpen = true;
@@ -22280,9 +22294,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#group-knowledge-btn")?.addEventListener("click", async () => {
-    const activeGroup = state.activeGroupId
-      ? state.groupChats.find((g) => g.id === state.activeGroupId)
-      : undefined;
+    const activeGroup = resolveEffectiveActiveGroup(state);
     if (activeGroup) {
       await openGroupKnowledgeModal(activeGroup);
     }
@@ -22541,17 +22553,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#group-edit-members-btn")?.addEventListener("click", async () => {
-    const activeGroup = state.activeGroupId
-      ? state.groupChats.find((g) => g.id === state.activeGroupId)
-      : undefined;
+    const activeGroup = resolveEffectiveActiveGroup(state);
     if (activeGroup) {
       await openEditGroupModal(activeGroup);
     }
   });
 
   document.querySelector("#group-clear-msgs-btn")?.addEventListener("click", async () => {
-    if (!state.activeGroupId) return;
-    await callCommand("clear_group_messages", { groupId: state.activeGroupId });
+    const gid = resolveEffectiveActiveGroup(state)?.id;
+    if (!gid) return;
+    await callCommand("clear_group_messages", { groupId: gid });
   });
 
   document.querySelector("#group-search-toggle-btn")?.addEventListener("click", () => {
@@ -22577,9 +22588,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#group-export-md-btn")?.addEventListener("click", () => {
-    const activeGroup = state.activeGroupId
-      ? state.groupChats.find((g) => g.id === state.activeGroupId)
-      : undefined;
+    const activeGroup = resolveEffectiveActiveGroup(state);
     if (!activeGroup) return;
     void exportConversationMarkdown(
       `${activeGroup.name}.md`,
@@ -22645,8 +22654,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#group-quote-clear-btn")?.addEventListener("click", () => {
-    if (!state.activeGroupId) return;
-    groupReplyToMsgId[state.activeGroupId] = null;
+    const gid = resolveEffectiveActiveGroup(state)?.id;
+    if (!gid) return;
+    groupReplyToMsgId[gid] = null;
     rerenderPreservingScroll();
   });
 
@@ -22700,8 +22710,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#group-new-topic-btn")?.addEventListener("click", () => {
-    if (modal.kind !== "none" || !state.activeGroupId) return;
-    newTopicConfirmGroupId = state.activeGroupId;
+    const gid = resolveEffectiveActiveGroup(state)?.id;
+    if (modal.kind !== "none" || !gid) return;
+    newTopicConfirmGroupId = gid;
     rerenderPreservingScroll();
   });
 
@@ -22711,7 +22722,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   const startNewTopic = async (keepSharedContext: boolean) => {
-    const gid = state.activeGroupId;
+    const gid = resolveEffectiveActiveGroup(state)?.id;
     newTopicConfirmGroupId = null;
     if (!gid) return;
     groupDrafts[gid] = "";
@@ -22729,9 +22740,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector("#group-pin-round-btn")?.addEventListener("click", async () => {
-    if (modal.kind !== "none" || !state.activeGroupId) return;
-    const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-    if (!activeGroup) return;
+    const activeGroup = resolveEffectiveActiveGroup(state);
+    if (modal.kind !== "none" || !activeGroup) return;
     const round = getLatestRoundCompletedReplies(state, activeGroup);
     if (!round) return;
     const head = round.userText
@@ -22742,17 +22752,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     );
     const snippet = `${head}\n${lines.join("\n")}`.slice(0, 1800);
     await callCommand("append_group_shared_context", {
-      groupId: state.activeGroupId,
+      groupId: activeGroup.id,
       snippet,
     });
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-workflow-mode]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (modal.kind !== "none" || !state.activeGroupId) return;
+      const activeGroup = resolveEffectiveActiveGroup(state);
+      if (modal.kind !== "none" || !activeGroup) return;
       const mode = btn.dataset.workflowMode as GroupWorkflowMode | undefined;
-      const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-      if (!mode || !activeGroup || (activeGroup.workflowMode ?? "parallel") === mode) return;
+      if (!mode || (activeGroup.workflowMode ?? "parallel") === mode) return;
       await callCommand("update_group_workflow", {
         groupId: activeGroup.id,
         workflowMode: mode,
@@ -22763,12 +22773,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector<HTMLSelectElement>("#group-commander-select")?.addEventListener("change", async (ev) => {
-    if (modal.kind !== "none" || !state.activeGroupId) return;
+    const activeGroup = resolveEffectiveActiveGroup(state);
+    if (modal.kind !== "none" || !activeGroup) return;
     const raw = (ev.currentTarget as HTMLSelectElement).value;
     const sep = raw.indexOf("::");
     if (sep <= 0) return;
-    const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-    if (!activeGroup) return;
     await callCommand("update_group_workflow", {
       groupId: activeGroup.id,
       workflowMode: activeGroup.workflowMode ?? "commander",
@@ -22779,10 +22788,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-relay-hops]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (modal.kind !== "none" || !state.activeGroupId) return;
+      const activeGroup = resolveEffectiveActiveGroup(state);
+      if (modal.kind !== "none" || !activeGroup) return;
       const hops = Number(btn.dataset.relayHops ?? "2");
-      const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-      if (!activeGroup || !Number.isFinite(hops) || (activeGroup.maxRelayHops ?? 2) === hops) {
+      if (!Number.isFinite(hops) || (activeGroup.maxRelayHops ?? 2) === hops) {
         return;
       }
       await callCommand("update_group_workflow", {
@@ -22795,9 +22804,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector<HTMLInputElement>("#group-max-hops-input")?.addEventListener("change", async (ev) => {
-    if (modal.kind !== "none" || !state.activeGroupId) return;
-    const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-    if (!activeGroup) return;
+    const activeGroup = resolveEffectiveActiveGroup(state);
+    if (modal.kind !== "none" || !activeGroup) return;
     const raw = Number((ev.currentTarget as HTMLInputElement).value);
     const hops = Math.max(1, Math.min(15, Number.isFinite(raw) ? Math.round(raw) : (activeGroup.maxRelayHops ?? 2)));
     await callCommand("update_group_workflow", {
@@ -22810,9 +22818,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-toggle-relay-return]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (modal.kind !== "none" || !state.activeGroupId) return;
-      const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-      if (!activeGroup) return;
+      const activeGroup = resolveEffectiveActiveGroup(state);
+      if (modal.kind !== "none" || !activeGroup) return;
       const cur = activeGroup.allowRelayReturn !== false;
       await callCommand("update_group_workflow", {
         groupId: activeGroup.id,
@@ -22825,10 +22832,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector<HTMLSelectElement>("#group-relay-template-select")?.addEventListener("change", (ev) => {
-    if (!state.activeGroupId) return;
+    const gid = resolveEffectiveActiveGroup(state)?.id;
+    if (!gid) return;
     const val = (ev.currentTarget as HTMLSelectElement).value.trim();
-    if (val) groupSelectedTemplateIds[state.activeGroupId] = val;
-    else delete groupSelectedTemplateIds[state.activeGroupId];
+    if (val) groupSelectedTemplateIds[gid] = val;
+    else delete groupSelectedTemplateIds[gid];
   });
 
   document.querySelector("#group-open-tasks-drawer-btn")?.addEventListener("click", () => {
@@ -22839,9 +22847,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLButtonElement>("[data-toggle-cross-ctx]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (modal.kind !== "none" || !state.activeGroupId) return;
-      const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-      if (!activeGroup) return;
+      const activeGroup = resolveEffectiveActiveGroup(state);
+      if (modal.kind !== "none" || !activeGroup) return;
       const current = activeGroup.crossMemberContext !== false;
       await callCommand("update_group_workflow", {
         groupId: activeGroup.id,
@@ -22881,15 +22888,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelector('[data-group-target="all"]')?.addEventListener("click", () => {
-    if (!state.activeGroupId) return;
-    groupTargets[state.activeGroupId] = [];
-    groupAutoChannels[state.activeGroupId] = [];
+    const gid = resolveEffectiveActiveGroup(state)?.id;
+    if (!gid) return;
+    groupTargets[gid] = [];
+    groupAutoChannels[gid] = [];
     rerenderPreservingScroll();
   });
 
   document.querySelectorAll<HTMLElement>("[data-group-target-auto]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const gid = state.activeGroupId;
+      const gid = resolveEffectiveActiveGroup(state)?.id;
       const catId = btn.dataset.groupTargetAuto;
       if (!gid || !catId) return;
       const currentAuto = [...(groupAutoChannels[gid] ?? [])];
@@ -22910,11 +22918,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLElement>("[data-group-target-cat]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const gid = state.activeGroupId;
+      const activeGroup = resolveEffectiveActiveGroup(state);
+      const gid = activeGroup?.id;
       const catId = btn.dataset.groupTargetCat;
-      if (!gid || !catId) return;
-      const activeGroup = state.groupChats.find((g) => g.id === gid);
-      if (!activeGroup) return;
+      if (!gid || !activeGroup || !catId) return;
       const catMembers = activeGroup.members.filter((m) => {
         const meta = resolveMemberMeta(state, m);
         return !meta.loggedOut && resolveMemberCategory(state, m).id === catId;
@@ -22943,7 +22950,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLElement>("[data-group-target-provider]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const gid = state.activeGroupId;
+      const gid = resolveEffectiveActiveGroup(state)?.id;
       const pid = btn.dataset.groupTargetProvider;
       const uuid = btn.dataset.groupTargetUuid;
       if (!gid || !pid || !uuid) return;
@@ -23140,7 +23147,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   };
 
   const appendGroupFiles = async (files: FileList | File[] | null) => {
-    const gid = state.activeGroupId;
+    const gid = resolveEffectiveActiveGroup(state)?.id;
     if (!gid) return;
     await appendComposerFiles(files, groupAttachedFiles, gid, (msg) => {
       if (snapshot) snapshot.notice = msg;
@@ -23191,7 +23198,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   };
 
   document.querySelector("#group-attach-btn")?.addEventListener("click", () => {
-    const gid = state.activeGroupId;
+    const gid = resolveEffectiveActiveGroup(state)?.id;
     if (!gid) return;
     void pickDesktopComposerFiles(groupAttachedFiles, gid, "#group-file-input", (msg) => {
       if (snapshot) snapshot.notice = msg;
@@ -23207,7 +23214,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelectorAll<HTMLButtonElement>("[data-remove-group-attach-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const gid = state.activeGroupId;
+      const gid = resolveEffectiveActiveGroup(state)?.id;
       if (!gid) return;
       const idx = Number(btn.dataset.removeGroupAttachIdx ?? "-1");
       const arr = groupAttachedFiles[gid] ?? [];
@@ -31142,7 +31149,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             members: currentModal.selectedMembers,
           });
         } else {
-          viewMode = "groups";
           saved = await callCommand("create_group_chat", {
             name: currentModal.nameDraft.trim(),
             members: currentModal.selectedMembers,
@@ -31156,6 +31162,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
       }
       if (saved && modal === currentModal) {
+        if (!currentModal.group) {
+          viewMode = "groups";
+          if (isMobilePlatform(state.platform)) {
+            mobileQuickMenuOpen = false;
+            mobileGroupListOpen = false;
+          } else {
+            changeDesktopTab("chats");
+            desktopQuickMenuOpen = false;
+            if (desktopSplitViewMode === "right") {
+              desktopSplitViewMode = "both";
+              saveDesktopSplitSocialState();
+            }
+            syncDesktopOverlayActive();
+          }
+        }
         await setModal({ kind: "none" });
       }
     } else if (currentModal.kind === "group-knowledge") {
@@ -31421,9 +31442,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const note = (state.notes ?? []).find((n) => n.id === btn.dataset.pickNoteId);
       if (!note) return;
       const snippet = `[${t("笔记")}: ${note.title}]\n${note.content}`;
-      if (modal.target === "group" && state.activeGroupId) {
-        const cur = groupDrafts[state.activeGroupId] ?? "";
-        groupDrafts[state.activeGroupId] = cur.trim() ? `${cur}\n\n${snippet}` : snippet;
+      const effectiveGroupId = resolveEffectiveActiveGroup(state)?.id;
+      if (modal.target === "group" && effectiveGroupId) {
+        const cur = groupDrafts[effectiveGroupId] ?? "";
+        groupDrafts[effectiveGroupId] = cur.trim() ? `${cur}\n\n${snippet}` : snippet;
       } else if (state.activeAccount) {
         const key = `${state.activeAccount.providerId}:${state.activeAccount.uuid}`;
         const cur = cueDirectDrafts[key] ?? "";
@@ -31579,9 +31601,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (modal.kind !== "note-editor") return;
     const title = modal.titleDraft.trim() || t("笔记");
     const snippet = `[${title}]\n${modal.contentDraft.trim()}`;
-    if (viewMode === "groups" && state.activeGroupId) {
-      const cur = groupDrafts[state.activeGroupId] ?? "";
-      groupDrafts[state.activeGroupId] = cur.trim() ? `${cur}\n\n${snippet}` : snippet;
+    const effectiveGroupId = resolveEffectiveActiveGroup(state)?.id;
+    if (viewMode === "groups" && effectiveGroupId) {
+      const cur = groupDrafts[effectiveGroupId] ?? "";
+      groupDrafts[effectiveGroupId] = cur.trim() ? `${cur}\n\n${snippet}` : snippet;
     } else if (state.activeAccount) {
       const key = `${state.activeAccount.providerId}:${state.activeAccount.uuid}`;
       const cur = cueDirectDrafts[key] ?? "";
@@ -31591,7 +31614,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelector("#note-push-group-ctx-btn")?.addEventListener("click", async () => {
     const cur = modal;
-    if (cur.kind !== "note-editor" || cur.saving || !state.activeGroupId) return;
+    const effectiveGroupId = resolveEffectiveActiveGroup(state)?.id;
+    if (cur.kind !== "note-editor" || cur.saving || !effectiveGroupId) return;
     cur.saving = true;
     cur.error = undefined;
     render();
@@ -31599,7 +31623,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const title = cur.titleDraft.trim() || t("笔记");
       const snippet = `【${title}】\n${cur.contentDraft.trim()}`.slice(0, 1800);
       snapshot = await invoke<ManagerSnapshot>("append_group_shared_context", {
-        groupId: state.activeGroupId,
+        groupId: effectiveGroupId,
         snippet,
       });
       snapshot.notice = t("已写入当前群共享上下文");
@@ -32577,15 +32601,14 @@ async function bootstrap(): Promise<void> {
       modal.kind === "none" &&
       document.activeElement?.id === "group-chat-input" &&
       viewMode === "groups" &&
-      prevSnapshot &&
-      prevSnapshot.activeGroupId &&
-      prevSnapshot.activeGroupId === nextSnapshot.activeGroupId
+      prevSnapshot
     ) {
-      const prevGroup = prevSnapshot.groupChats.find((g) => g.id === prevSnapshot.activeGroupId);
-      const nextGroup = nextSnapshot.groupChats.find((g) => g.id === nextSnapshot.activeGroupId);
+      const prevGroup = resolveEffectiveActiveGroup(prevSnapshot);
+      const nextGroup = resolveEffectiveActiveGroup(nextSnapshot);
       const groupMetaSame =
         prevGroup &&
         nextGroup &&
+        prevGroup.id === nextGroup.id &&
         prevGroup.name === nextGroup.name &&
         prevGroup.members.length === nextGroup.members.length &&
         (prevGroup.workflowMode ?? "parallel") === (nextGroup.workflowMode ?? "parallel") &&
@@ -32598,6 +32621,14 @@ async function bootstrap(): Promise<void> {
         : null;
       if (groupMetaSame && nextGroup && msgContainer) {
         saveScrollPosition();
+        const preservedVideos = new Map<string, HTMLVideoElement[]>();
+        msgContainer.querySelectorAll<HTMLVideoElement>("video.group-media-video[data-video-key]").forEach((v) => {
+          const vk = v.dataset.videoKey;
+          if (!vk || !v.getAttribute("src")) return;
+          const queue = preservedVideos.get(vk);
+          if (queue) queue.push(v);
+          else preservedVideos.set(vk, [v]);
+        });
         acceptSnapshot(nextSnapshot);
         syncViewModeFromSnapshot(snapshot!);
         if (snapshot!.activeAccount || !snapshot!.switchingAccount) {
@@ -32605,6 +32636,19 @@ async function bootstrap(): Promise<void> {
         }
         const memberAliases = computeGroupMemberAliasesForRender(snapshot!, nextGroup);
         msgContainer.innerHTML = renderGroupMessagesHtml(snapshot!, nextGroup, memberAliases);
+        if (preservedVideos.size > 0) {
+          msgContainer.querySelectorAll<HTMLVideoElement>("video.group-media-video[data-video-key]").forEach((newVideo) => {
+            const vk = newVideo.dataset.videoKey;
+            if (!vk) return;
+            const queue = preservedVideos.get(vk);
+            const oldVideo = queue?.shift();
+            if (!oldVideo) return;
+            if (newVideo.style.width) oldVideo.style.width = newVideo.style.width;
+            if (newVideo.style.height) oldVideo.style.height = newVideo.style.height;
+            newVideo.replaceWith(oldVideo);
+          });
+        }
+        hydrateCachedMediaElements();
         bindGroupMessageRegionEvents(snapshot!, msgContainer);
         const liveSlot = document.querySelector<HTMLElement>("#group-live-status-slot");
         if (liveSlot) {
@@ -33680,7 +33724,11 @@ function renderImChannelsSettingsCard(
             let targetDesc = t("绑定：未选择目标");
             if (ch.targetKind === "group" && ch.targetGroupId) {
               const g = state.groupChats.find((x) => x.id === ch.targetGroupId);
-              targetDesc = g ? t("绑定：群聊「{0}」", g.name) : t("绑定：群聊（已下线，请改绑单聊）");
+              targetDesc = g
+                ? t("绑定：群聊「{0}」", g.name)
+                : GROUP_CHAT_ENABLED
+                  ? t("绑定：群聊（已删除，请重新选择）")
+                  : t("绑定：群聊（已下线，请改绑单聊）");
             } else if (ch.targetKind === "direct" && ch.targetAccount) {
               const k = `${ch.targetAccount.providerId}::${ch.targetAccount.uuid}`;
               const matched = directOptions.find((d) => d.val === k);
@@ -33726,7 +33774,11 @@ function renderImChannelsSettingsCard(
           })
           .join("")}
       </div>`
-    : `<div class="modal-hint">${tHtml("暂未配置外部消息通道。接入后可在微信或 QQ 里直接给Rainbow单聊账号发指令并接收回复。")}</div>`;
+    : `<div class="modal-hint">${
+        GROUP_CHAT_ENABLED
+          ? tHtml("暂未配置外部消息通道。接入后可在微信或 QQ 里直接给Rainbow群聊或单聊账号发指令并接收回复。")
+          : tHtml("暂未配置外部消息通道。接入后可在微信或 QQ 里直接给Rainbow单聊账号发指令并接收回复。")
+      }</div>`;
 
   const ed = m.imEditing;
   const editorHtml = ed
@@ -33837,6 +33889,7 @@ function renderImChannelsSettingsCard(
                 <label class="bridge-sub-label" for="modal-im-target-kind-select">${tHtml("转发目标类型")}</label>
                 <select id="modal-im-target-kind-select" class="modal-input" ${saving ? "disabled" : ""}>
                   <option value="direct" ${ed.targetKind === "direct" ? "selected" : ""}>${tHtml("单聊账号")}</option>
+                  ${GROUP_CHAT_ENABLED ? `<option value="group" ${ed.targetKind === "group" ? "selected" : ""}>${tHtml("群聊")}</option>` : ""}
                 </select>
               </div>
               <div>
@@ -34224,10 +34277,7 @@ function bindImChannelEvents(): void {
       const showGroupStage =
         viewMode === "groups" &&
         !mobileGroupListOpen &&
-        Boolean(
-          snapshot.activeGroupId &&
-            snapshot.groupChats.some((g) => g.id === snapshot!.activeGroupId)
-        );
+        Boolean(resolveEffectiveActiveGroup(snapshot));
       if (showGroupStage) {
         if (mobileGroupToolsOpen) {
           mobileGroupToolsOpen = false;
