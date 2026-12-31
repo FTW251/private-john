@@ -57,7 +57,6 @@ export function formatTimeShort(ms: number | null | undefined): string {
 }
 
 export function highlightSnippetHtml(snippet: string, query: string): string {
-  const escaped = escapeHtmlBasic(snippet);
   const terms = Array.from(
     new Set(
       query
@@ -67,15 +66,33 @@ export function highlightSnippetHtml(snippet: string, query: string): string {
         .filter((s) => s.length > 0)
     )
   ).sort((a, b) => b.length - a.length);
-  if (terms.length === 0) return escaped;
+  if (terms.length === 0) return escapeHtmlBasic(snippet);
   const pattern = terms
-    .map((term) => escapeHtmlBasic(term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("|");
   try {
-    const re = new RegExp(`(${pattern})`, "gi");
-    return escaped.replace(re, '<mark class="cs-hl">$1</mark>');
+    const re = new RegExp(pattern, "gi");
+    let out = "";
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(snippet)) !== null) {
+      const hit = match[0];
+      if (!hit) {
+        re.lastIndex += 1;
+        continue;
+      }
+      if (match.index > lastIndex) {
+        out += escapeHtmlBasic(snippet.slice(lastIndex, match.index));
+      }
+      out += `<mark class="cs-hl">${escapeHtmlBasic(hit)}</mark>`;
+      lastIndex = match.index + hit.length;
+    }
+    if (lastIndex < snippet.length) {
+      out += escapeHtmlBasic(snippet.slice(lastIndex));
+    }
+    return out;
   } catch {
-    return escaped;
+    return escapeHtmlBasic(snippet);
   }
 }
 
@@ -174,7 +191,7 @@ export function renderSettingsLocalMcpCard(params: SettingsMcpCardParams): strin
       </label>
 
       <label class="setting-row" for="settings-mcp-confirm-write">
-        <span class="setting-label">${escapeHtmlBasic(tr("写操作前弹窗人工确认（open_account / send_message / broadcast）"))}</span>
+        <span class="setting-label">${escapeHtmlBasic(tr("写操作与桌面控制前弹窗人工确认（open_account / send_message / broadcast / diehao_* / desktop_*）"))}</span>
         <input id="settings-mcp-confirm-write" class="setting-checkbox" type="checkbox" ${params.requireWriteConfirmation ? "checked" : ""} ${params.saving ? "disabled" : ""} />
       </label>
 
@@ -200,7 +217,7 @@ export function renderSettingsLocalMcpCard(params: SettingsMcpCardParams): strin
       </div>
 
       <div class="mcp-tools-matrix">
-        <span class="bridge-sub-label">${escapeHtmlBasic(tr("已暴露核心工具（3 只读 + 3 写操作）"))}</span>
+        <span class="bridge-sub-label">${escapeHtmlBasic(tr("已暴露核心工具（3 只读 + 3 写操作，另含受确认审计保护的 diehao_* 与桌面控制工具）"))}</span>
         <div class="mcp-tools-chips">${toolsHtml}</div>
       </div>
 
@@ -373,7 +390,7 @@ export interface CrossSearchModalRenderParams {
 }
 
 export function renderCrossAccountSearchModalHtml(params: CrossSearchModalRenderParams): string {
-  const st = params.response?.indexStatus ?? params.indexStatus;
+  const st = params.indexStatus ?? params.response?.indexStatus;
   const ftsEnabled = st ? st.ftsEnabled : params.ftsEnabledFallback;
   const counts = params.response?.counts ?? { all: 0, direct: 0, group: 0, note: 0 };
   const hits: CrossAccountSearchHit[] = params.response?.hits ?? [];
