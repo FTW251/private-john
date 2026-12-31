@@ -1724,6 +1724,7 @@ impl BrowserBridgeRuntime {
                 tags,
                 append,
                 Some(eff_source),
+                None,
               )
               .await
             {
@@ -2578,16 +2579,25 @@ async fn run_universal_react_loop(
         )
       };
       let target_hint = append_to.as_deref().map(str::trim).filter(|s| !s.is_empty());
+      let hint_looks_like_id = target_hint.is_some_and(|s| {
+        s.len() >= 6 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+      });
+      let target_note_id = if hint_looks_like_id { target_hint } else { None };
       let eff_title = target_hint.unwrap_or(title.trim());
+      let ai_caller_key = crate::storage::AccountKey {
+        provider_id: pid.clone(),
+        uuid: account_uuid.clone(),
+      };
       match mgr
         .save_bridge_note(
           &app,
-          target_hint,
+          target_note_id,
           eff_title,
           content,
           tags.clone(),
           target_hint.is_some(),
           Some(&src_lbl),
+          Some(&ai_caller_key),
         )
         .await
       {
