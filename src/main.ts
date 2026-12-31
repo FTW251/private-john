@@ -2990,6 +2990,7 @@ function renderMessageMediaHtml(
 
 let directTopicsOpen = false;
 let pendingScrollMessageId: string | null = null;
+let pendingScrollSeq = 0;
 let dashboardProviderFilter = "all";
 let dashboardStatusFilter: "all" | "alerts" | "available" = "all";
 let dashboardRefreshingAll = false;
@@ -6472,7 +6473,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           if (!loggedIn) {
             return `<button id="open-account-btn" class="glass-account-pill" title="${tHtml("登录或注册Rainbow账号")}" type="button"><span class="glass-account-icon">${ICON_ME}</span><span>${tHtml("登录")}</span></button>`;
           }
-          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理Rainbow账号：{0}", acctName)}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
+          return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理Rainbow账号：{0}", escapeHtml(acctName))}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
         })()}
         <button id="sync-btn" class="glass-icon-pill ${syncInd?.dotClass === "online" ? "active" : ""}" title="${escapeHtml(syncInd ? syncInd.tooltip : t("多端加密同步"))}" type="button">${ICON_SYNC}</button>
         ${updateState.result?.hasUpdate ? `<button id="check-update-btn" class="lg-topbar-chip active" title="${tHtml("发现新版本")}" type="button">${tHtml("更新")}</button>` : ""}
@@ -6909,7 +6910,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string): string {
         <div class="wx-search-deep-bar">
           <button class="wx-search-deep-btn" data-open-cross-search-query="${escapeHtml(query.trim())}" type="button">
             ${ICON_SEARCH}
-            <span>${tHtml("在全部本地历史与笔记中跨账号搜索「{0}」", query.trim().slice(0, 18))}</span>
+            <span>${tHtml("在全部本地历史与笔记中跨账号搜索「{0}」", escapeHtml(query.trim().slice(0, 18)))}</span>
           </button>
         </div>
       `
@@ -13476,7 +13477,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <div class="mcp-btn-row">
           <button id="mcp-local-save-btn" class="mini-btn primary" type="button" ${saving ? "disabled" : ""}>${tHtml("保存本地服务")}</button>
           <button id="mcp-local-regen-btn" class="mini-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("重置密钥")}</button>
-          <button id="mcp-local-copy-cfg-btn" class="mini-btn" type="button">${tHtml("复制 Claude / Codex 配置")}</button>
+          <button id="mcp-local-copy-cfg-btn" class="mini-btn" type="button" ${!localMcpSt?.token ? "disabled" : ""}>${tHtml("复制 Claude / Codex 配置")}</button>
         </div>
         ${localMcpSt?.lastError ? `<div class="mcp-test-err">${escapeHtml(localMcpSt.lastError)}</div>` : ""}
       </div>
@@ -14986,7 +14987,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>
               <div class="account-banner-sub">
                 ${escapeHtml(acct?.isOfficial ? t("官方服务") : acct?.serverUrl || "")}
-                ${showProUi && expLabel ? ` · ${tHtml("到期：{0}", expLabel)}` : ""}
+                ${showProUi && expLabel ? ` · ${tHtml("到期：{0}", escapeHtml(expLabel))}` : ""}
               </div>
             </div>
             <button id="account-refresh-btn" class="mini-btn" type="button" ${anyBusy ? "disabled" : ""}>${aModal.devicesBusy ? tHtml("刷新中") : tHtml("刷新")}</button>
@@ -15016,7 +15017,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 <span class="account-section-title">${tHtml("Pro 会员授权")}</span>
                 <span class="account-section-meta">${
                   licMode === "licensed"
-                    ? tHtml("本机已激活（{0}）", proLicenseStatus?.plan || "Pro")
+                    ? tHtml("本机已激活（{0}）", escapeHtml(proLicenseStatus?.plan || "Pro"))
                     : licMode === "locked"
                       ? tHtml("待激活")
                       : tHtml("内测可用")
@@ -16046,7 +16047,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
                 </div>
                 <div class="me-profile-sub">${
                   showProUi && isPro && expLabel
-                    ? tHtml("Pro 到期：{0} · {1} 个 AI 账号", expLabel, state.accounts.length)
+                    ? tHtml("Pro 到期：{0} · {1} 个 AI 账号", escapeHtml(expLabel), state.accounts.length)
                     : tHtml("{0} · {1} 个账号", acct?.isOfficial ? t("官方服务") : t("自建服务"), state.accounts.length)
                 }</div>
               </div>
@@ -16616,6 +16617,206 @@ function renderHistory({ owner, before, history }: ReturnType<typeof chatPage>):
       </div>
     </div>`;
   }).join("");
+}
+
+async function ensurePendingMessageVisibleAndScroll(
+  owner: string,
+  targetMsgId: string,
+  seq: number
+): Promise<void> {
+  if (!targetMsgId) return;
+  const tryScrollDom = (): boolean => {
+    const hitEl = document.querySelector<HTMLElement>(
+      `.group-msg[data-msg-id="${CSS.escape(targetMsgId)}"]`
+    );
+    if (!hitEl) return false;
+    if (pendingScrollMessageId === targetMsgId) {
+      pendingScrollMessageId = null;
+    }
+    hitEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    hitEl.classList.add("is-search-hit");
+    window.setTimeout(() => {
+      hitEl.classList.remove("is-search-hit");
+    }, 2200);
+    return true;
+  };
+
+  if (tryScrollDom()) return;
+  if (!snapshot || seq !== pendingScrollSeq) {
+    if (pendingScrollMessageId === targetMsgId) pendingScrollMessageId = null;
+    return;
+  }
+
+  const recent = getRecentMessagesForOwner(snapshot, owner);
+  if (
+    recent.some((m) => m.id === targetMsgId) ||
+    (earlierMessages?.owner === owner && earlierMessages.messages.some((m) => m.id === targetMsgId))
+  ) {
+    rerenderPreservingScroll();
+    if (!tryScrollDom() && pendingScrollMessageId === targetMsgId) {
+      pendingScrollMessageId = null;
+    }
+    return;
+  }
+
+  const start = snapshot.historyStarts?.[owner] ?? 0;
+  if (start <= 0) {
+    if (pendingScrollMessageId === targetMsgId) {
+      pendingScrollMessageId = null;
+    }
+    return;
+  }
+
+  let before = earlierMessages?.owner === owner ? earlierMessages.from : start;
+  let loaded = earlierMessages?.owner === owner ? earlierMessages.messages.slice() : [];
+  const existingIds = new Set<string>([...loaded.map((m) => m.id), ...recent.map((m) => m.id)]);
+  let found = false;
+
+  try {
+    const MAX_AUTO_PAGES = 50;
+    for (let i = 0; i < MAX_AUTO_PAGES && before > 0; i += 1) {
+      if (seq !== pendingScrollSeq) return;
+      const page = await invoke<GroupChatMessage[]>("load_chat_history", { owner, before });
+      if (seq !== pendingScrollSeq) return;
+      if (!page.length) break;
+      const fresh = page.filter((m) => !existingIds.has(m.id));
+      for (const m of fresh) existingIds.add(m.id);
+      loaded = [...fresh, ...loaded];
+      before = Math.max(0, before - page.length);
+      if (page.some((m) => m.id === targetMsgId)) {
+        found = true;
+        break;
+      }
+    }
+  } catch {
+    // 忽略冷历史加载异常，避免泄漏 pendingScrollMessageId
+  }
+
+  if (seq !== pendingScrollSeq) return;
+  if (found && snapshot) {
+    const curStart = snapshot.historyStarts?.[owner] ?? start;
+    const curRecent = getRecentMessagesForOwner(snapshot, owner).slice();
+    earlierMessages = {
+      owner,
+      from: before,
+      to: curStart,
+      messages: loaded,
+      lastRecent: curRecent,
+    };
+    rerenderPreservingScroll();
+    if (!tryScrollDom() && pendingScrollMessageId === targetMsgId) {
+      pendingScrollMessageId = null;
+    }
+  } else {
+    if (pendingScrollMessageId === targetMsgId) {
+      pendingScrollMessageId = null;
+    }
+    showInlineNotice(t("该历史消息超出当前可加载范围或已被清理"));
+  }
+}
+
+async function jumpToSearchMessageHit(params: {
+  kind: "group" | "direct";
+  providerId?: ProviderId;
+  accountUuid?: string;
+  groupId?: string;
+  topicId?: string;
+  msgId?: string;
+  closeModalFirst?: boolean;
+}): Promise<void> {
+  const { kind, providerId, accountUuid, groupId, topicId, msgId, closeModalFirst } = params;
+  if (closeModalFirst && modal.kind !== "none") {
+    await setModal({ kind: "none" });
+  }
+  const seq = ++pendingScrollSeq;
+  pendingScrollMessageId = msgId || null;
+  desktopSearchQuery = "";
+  mobileMessagesQuery = "";
+
+  const isMobile = Boolean(snapshot && isMobilePlatform(snapshot.platform));
+
+  if (kind === "group") {
+    if (!groupId) {
+      pendingScrollMessageId = null;
+      return;
+    }
+    clearUnreadForTarget(unreadKeyForGroup(groupId));
+    if (isMobile) {
+      mobileTab = "messages";
+      viewMode = "groups";
+      mobileGroupListOpen = false;
+    } else {
+      changeDesktopTab("chats");
+      if (desktopSplitViewMode === "right") {
+        desktopSplitViewMode = "both";
+        saveDesktopSplitSocialState();
+      }
+      if (!desktopSidebarLayout.listVisible) {
+        desktopSidebarLayout.listVisible = true;
+        saveDesktopSidebarLayout();
+      }
+    }
+    await callCommand("select_group_chat", { groupId });
+    if (msgId) {
+      await ensurePendingMessageVisibleAndScroll(`group:${groupId}`, msgId, seq);
+    }
+    return;
+  }
+
+  if (!providerId || !accountUuid) {
+    pendingScrollMessageId = null;
+    return;
+  }
+  clearUnreadForTarget(unreadKeyForAccount(providerId, accountUuid));
+  directTopicsOpen = false;
+  if (isMobile) {
+    mobileTab = "messages";
+    viewMode = "provider";
+  } else {
+    changeDesktopTab("chats");
+    if (desktopSplitViewMode === "right") {
+      desktopSplitViewMode = "both";
+      saveDesktopSplitSocialState();
+    }
+  }
+  if (topicId) {
+    const curChat = (snapshot?.cueDirectChats ?? []).find(
+      (c) => (c.providerId ?? "cue") === providerId && c.accountUuid === accountUuid
+    );
+    const alreadyActiveTopic = Boolean(curChat && (curChat.activeTopicId ?? "") === topicId);
+    if (!alreadyActiveTopic) {
+      try {
+        const nextSnap = await invoke<ManagerSnapshot>("switch_direct_chat_topic", {
+          providerId,
+          uuid: accountUuid,
+          topicId,
+        });
+        acceptSnapshot(nextSnap);
+      } catch {
+      }
+    }
+  }
+  await callCommand("switch_account", { providerId, uuid: accountUuid });
+  if (snapshot && isMobilePlatform(snapshot.platform)) {
+    const refreshed = snapshot.accounts.find(
+      (a) => a.providerId === providerId && a.uuid === accountUuid
+    );
+    const ext = (snapshot.externalAgents ?? []).find((e) => e.id === accountUuid);
+    if (usesNativeDirectStage(refreshed) || ext) {
+      await setModal({ kind: "cue-auth", providerId, uuid: accountUuid });
+    }
+  }
+  if (msgId) {
+    const refreshedChat = (snapshot?.cueDirectChats ?? []).find(
+      (c) => (c.providerId ?? "cue") === providerId && c.accountUuid === accountUuid
+    );
+    const effectiveTopicId = refreshedChat?.activeTopicId ?? topicId ?? "";
+    await ensurePendingMessageVisibleAndScroll(
+      `direct:${providerId}:${accountUuid}:${effectiveTopicId}`,
+      msgId,
+      seq
+    );
+  }
 }
 
 async function loadHistory(button: HTMLButtonElement): Promise<void> {
@@ -29247,6 +29448,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
       if (modal === cur) {
         cur.indexStatus = st;
+        if (cur.response) {
+          cur.response = { ...cur.response, indexStatus: st, ftsEnabled: st.ftsEnabled };
+        }
         showInlineNotice(enabled ? t("已启用 FTS5 本地索引") : t("已关闭 FTS5 索引"));
         if (cur.query.trim()) {
           void runCrossAccountSearch(cur);
@@ -29269,6 +29473,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const st = await invoke<SearchIndexStatus>("rebuild_search_index");
       if (modal === cur) {
         cur.indexStatus = st;
+        if (cur.response) {
+          cur.response = { ...cur.response, indexStatus: st, ftsEnabled: st.ftsEnabled };
+        }
         showInlineNotice(t("已重建 FTS5 索引（{0} 条）", st.indexedDocs));
         if (cur.query.trim()) void runCrossAccountSearch(cur);
       }
@@ -29289,6 +29496,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const st = await invoke<SearchIndexStatus>("clear_search_index");
       if (modal === cur) {
         cur.indexStatus = st;
+        if (cur.response) {
+          cur.response = { ...cur.response, indexStatus: st, ftsEnabled: st.ftsEnabled };
+        }
         showInlineNotice(t("已清除 FTS5 本地索引"));
       }
     } catch (err) {
@@ -29316,29 +29526,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
         return;
       }
-      await setModal({ kind: "none" });
-      if (msgId) pendingScrollMessageId = msgId;
-      desktopSearchQuery = "";
       if (kind === "group") {
-        desktopTab = "chats";
-        clearUnreadForTarget(unreadKeyForGroup(uuid));
-        await callCommand("select_group_chat", { groupId: uuid });
+        await jumpToSearchMessageHit({
+          kind: "group",
+          groupId: uuid,
+          msgId,
+          closeModalFirst: true,
+        });
         return;
       }
       if (kind === "direct" && pid) {
-        desktopTab = "chats";
-        clearUnreadForTarget(unreadKeyForAccount(pid, uuid));
-        directTopicsOpen = false;
-        if (topicId) {
-          try {
-            snapshot = await invoke<ManagerSnapshot>("switch_direct_chat_topic", {
-              providerId: pid,
-              uuid,
-              topicId,
-            });
-          } catch {}
-        }
-        await callCommand("switch_account", { providerId: pid, uuid });
+        await jumpToSearchMessageHit({
+          kind: "direct",
+          providerId: pid,
+          accountUuid: uuid,
+          topicId,
+          msgId,
+          closeModalFirst: true,
+        });
       }
     });
   });
@@ -30587,6 +30792,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const st = modal.localMcpStatus;
     const endpoint = st?.endpoint || `http://127.0.0.1:${modal.localMcpPortDraft || 19732}/mcp`;
     const token = st?.token || "";
+    if (!token) {
+      showInlineNotice(t("请先保存本地 MCP 服务以生成鉴权密钥"));
+      return;
+    }
     const jsonSnippet = buildRainbowMcpClientConfigJson(endpoint, token);
     void copyTextWithFlash(jsonSnippet, ev.currentTarget as HTMLButtonElement);
     showInlineNotice(t("已复制 MCP 配置 JSON"));
@@ -32221,15 +32430,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const gid = btn.dataset.jumpHitGroup;
       const msgId = btn.dataset.jumpMsgId;
       if (!gid || !msgId) return;
-      pendingScrollMessageId = msgId;
-      desktopSearchQuery = "";
-      mobileMessagesQuery = "";
-      clearUnreadForTarget(unreadKeyForGroup(gid));
-      if (isMobilePlatform(state.platform)) {
-        viewMode = "groups";
-        mobileGroupListOpen = false;
-      }
-      await callCommand("select_group_chat", { groupId: gid });
+      await jumpToSearchMessageHit({ kind: "group", groupId: gid, msgId });
     });
   });
   document.querySelectorAll<HTMLElement>("[data-jump-hit-provider]").forEach((btn) => {
@@ -32239,29 +32440,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const topicId = btn.dataset.jumpHitTopic;
       const msgId = btn.dataset.jumpMsgId;
       if (!pid || !uuid || !msgId) return;
-      pendingScrollMessageId = msgId;
-      desktopSearchQuery = "";
-      mobileMessagesQuery = "";
-      clearUnreadForTarget(unreadKeyForAccount(pid, uuid));
-      directTopicsOpen = false;
-      if (topicId) {
-        try {
-          snapshot = await invoke<ManagerSnapshot>("switch_direct_chat_topic", {
-            providerId: pid,
-            uuid,
-            topicId,
-          });
-        } catch {
-        }
-      }
-      await callCommand("switch_account", { providerId: pid, uuid });
-      if (isMobilePlatform(state.platform)) {
-        const refreshed = snapshot?.accounts.find((a) => a.providerId === pid && a.uuid === uuid);
-        const ext = (snapshot?.externalAgents ?? []).find((e) => e.id === uuid);
-        if (usesNativeDirectStage(refreshed) || ext) {
-          await setModal({ kind: "cue-auth", providerId: pid, uuid });
-        }
-      }
+      await jumpToSearchMessageHit({
+        kind: "direct",
+        providerId: pid,
+        accountUuid: uuid,
+        topicId,
+        msgId,
+      });
     });
   });
 
@@ -32998,6 +33183,13 @@ async function bootstrap(): Promise<void> {
       }),
       3000,
       "listen:download-event"
+    ),
+    withBootTimeout(
+      listen<string>("welfare-refresh", () => {
+        void refreshWelfareData(true, false);
+      }),
+      3000,
+      "listen:welfare-refresh"
     ),
   ]);
 
