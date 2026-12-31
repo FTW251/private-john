@@ -2234,4 +2234,11 @@ export const english = {
   "端到端加密口令已重置并重新加密上传本机数据": "E2EE passphrase reset and local data re-encrypted & uploaded",
   "请输入至少 4 位的新加密口令": "Please enter a new passphrase (at least 4 characters)",
   "两次输入的新加密口令不一致": "The new passphrases do not match",
+  "未找到匹配的账号": "No matching accounts",
+  "发送 ({0})": "Send ({0})",
+  "停止发送": "Stop Sending",
+  "正在停止…": "Stopping…",
+  "已停止：成功 {0} 个，失败 {1} 个，未发 {2} 个": "Stopped: {0} succeeded, {1} failed, {2} unsent",
+  "当前筛选已选 {0} / {1}（总已选 {2} / {3}）": "Filtered selected {0} / {1} (Total {2} / {3})",
+  "仅向当前筛选显示的 {0} 个已选账号发送（另有 {1} 个隐藏已选不会发送）": "Only sending to {0} visible selected account(s) ({1} hidden selected excluded)",
 } as const;
