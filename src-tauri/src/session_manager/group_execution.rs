@@ -699,6 +699,12 @@ impl SessionManager {
 
         match outcome {
             crate::protocol_client::ProtocolOutcome::Ok(reply) => {
+                let executed_key = if switched_to_alias.is_some() {
+                    &active_muse_key
+                } else {
+                    member_key
+                };
+                self.clear_proxy_error_if_present(app, executed_key).await;
                 eprintln!(
                     "[protocol] {:?} {} -> Ok (text_len={}, media={})",
                     member_key.provider_id,
@@ -2333,7 +2339,7 @@ impl SessionManager {
                     .unwrap_or("error");
                 if matches!(
                     status_str,
-                    "no_composer" | "logged_out" | "needs_auth" | "page_error"
+                    "no_composer" | "logged_out" | "needs_auth" | "page_error" | "proxy_error"
                 ) {
                     let _ = self
                         .store_group_submission(group_id, msg_id, None, false, None)
@@ -2349,6 +2355,16 @@ impl SessionManager {
                     self.apply_logged_out_state(app, member_key.clone(), view_instance_id)
                         .await;
                     GroupReplyStatus::NeedsAuth
+                } else if status_str == "proxy_error" {
+                    self.apply_account_error_state(
+                        app,
+                        member_key.clone(),
+                        view_instance_id,
+                        AccountErrorKind::ProxyError,
+                        err_msg.clone(),
+                    )
+                    .await;
+                    GroupReplyStatus::Error
                 } else if status_str == "page_error" {
                     self.apply_page_error_state(
                         app,
