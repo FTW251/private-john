@@ -2706,6 +2706,7 @@ fn build_muse_approval_request_with_sessions(
             allow_always_scope,
             input_mode: None,
             input_placeholder: None,
+            account_key: None,
             summary,
             options,
         },
@@ -9869,7 +9870,7 @@ fn muse_history_latest_seqs(hist_val: &Value) -> (i64, i64) {
 pub(crate) async fn run_muse_session_followup_watcher(
     proxy_url: Option<url::Url>,
     cookie_header: String,
-    session_id: String,
+    session_id: Option<String>,
     initial_reply_text: String,
     initial_media_count: usize,
     ignored_approval_ids: HashSet<String>,
@@ -9877,15 +9878,18 @@ pub(crate) async fn run_muse_session_followup_watcher(
     mut cancel_rx: tokio::sync::watch::Receiver<bool>,
     tx: tokio::sync::mpsc::UnboundedSender<MuseFollowupEvent>,
 ) {
-    let clean_sid = session_id.trim();
-    if cookie_header.trim().is_empty() || clean_sid.is_empty() {
+    let clean_sid = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if cookie_header.trim().is_empty() {
         return;
     }
     let Ok(client) = build_protocol_http_client(proxy_url.as_ref(), 25) else {
         return;
     };
     let mut conn: Option<MuseNoiseConn> = None;
-    let hist_path = muse_history_path_with_limit(Some(clean_sid), 40);
+    let hist_path = muse_history_path_with_limit(clean_sid, 40);
     let mut baseline_max_seq = 0i64;
     let mut baseline_user_seq = 0i64;
     let mut baseline_initialized = false;
@@ -9960,8 +9964,7 @@ pub(crate) async fn run_muse_session_followup_watcher(
         {
             let empty = HashSet::new();
             if let Some(mut approval) =
-                fetch_matching_pending_approval(c, &seen_approval_ids, &empty, Some(clean_sid))
-                    .await
+                fetch_matching_pending_approval(c, &seen_approval_ids, &empty, clean_sid).await
             {
                 if approval
                     .conversation_id
@@ -9969,7 +9972,7 @@ pub(crate) async fn run_muse_session_followup_watcher(
                     .map(str::trim)
                     .is_none_or(|s| s.is_empty())
                 {
-                    approval.conversation_id = Some(clean_sid.to_string());
+                    approval.conversation_id = clean_sid.map(ToString::to_string);
                 }
                 seen_approval_ids.insert(approval.approval_id.clone());
                 let _ = tx.send(MuseFollowupEvent::NeedsApproval { approval });
@@ -10004,7 +10007,7 @@ pub(crate) async fn run_muse_session_followup_watcher(
             studio_no_thumb: false,
             expected_media_kind: None,
             sent_node_id: String::new(),
-            session_id: Some(clean_sid.to_string()),
+            session_id: clean_sid.map(ToString::to_string),
             origin_id: None,
             execution_id: None,
             ignored_execution_ids: HashSet::new(),
