@@ -1526,6 +1526,8 @@ pub struct DirectApprovalRequest {
   pub input_mode: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub input_placeholder: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub account_key: Option<AccountKey>,
   pub summary: String,
   #[serde(default)]
   pub options: Vec<DirectApprovalOption>,
@@ -3580,7 +3582,12 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
             .or_else(|| tb_obj.get("thread_url"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
-            .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+            .filter(|s| {
+              s.starts_with("https://")
+                || s.starts_with("http://")
+                || (m_key.provider_id.is_muse() && s.starts_with("muse://"))
+                || (m_key.provider_id.is_gemini() && s.starts_with("gemini://"))
+            })
             .unwrap_or_default();
           if thread_url.is_empty()
             || !members.contains(&m_key)
