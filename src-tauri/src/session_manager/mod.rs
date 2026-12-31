@@ -489,23 +489,31 @@ impl InnerState {
     cache.clear();
   }
 
+  pub(crate) fn mark_search_index_dirty(&mut self) {
+    self.search_index_generation = self.search_index_generation.saturating_add(1);
+  }
+
+  pub(crate) fn is_search_index_dirty(&self) -> bool {
+    self.search_index_built_generation != Some(self.search_index_generation)
+  }
+
   pub(crate) fn persist(&mut self) -> Result<(), String> {
-    self.search_index_dirty = true;
+    self.mark_search_index_dirty();
     self.storage.save(&mut self.store, MessageWrites::All)
   }
 
   pub(crate) fn persist_metadata(&mut self) -> Result<(), String> {
-    self.search_index_dirty = true;
+    self.mark_search_index_dirty();
     self.storage.save(&mut self.store, MessageWrites::Unchanged)
   }
 
   fn persist_message(&mut self, id: &str) -> Result<(), String> {
-    self.search_index_dirty = true;
+    self.mark_search_index_dirty();
     self.storage.save(&mut self.store, MessageWrites::Only(id))
   }
 
   fn persist_or_notify(&mut self, changes: MessageWrites<'_>) {
-    self.search_index_dirty = true;
+    self.mark_search_index_dirty();
     if let Err(error) = self.storage.save(&mut self.store, changes) {
       self.notice = Some(error);
     }
@@ -516,7 +524,8 @@ pub(crate) struct InnerState {
   storage: AccountStorage,
   pub(crate) app_data_dir: PathBuf,
   pub(crate) store: AccountsStoreFile,
-  pub(crate) search_index_dirty: bool,
+  pub(crate) search_index_generation: u64,
+  pub(crate) search_index_built_generation: Option<u64>,
   conflicts: Vec<ConflictItem>,
   selected_provider_id: ProviderId,
   active_slot: Option<ActiveSessionSlot>,
@@ -1355,6 +1364,8 @@ impl SessionManager {
     }
     let initial_minimize = loaded.store.settings.minimize_to_tray;
     #[cfg(desktop)]
+    crate::desktop_tools::set_app_data_dir(app_data_dir.clone());
+    #[cfg(desktop)]
     crate::platform::set_prevent_sleep(loaded.store.settings.prevent_sleep);
     let initial_auto_approve = loaded.store.settings.auto_approve;
     let initial_ui_zoom = normalize_ui_zoom_percent(loaded.store.settings.ui_zoom_percent);
@@ -1444,7 +1455,8 @@ impl SessionManager {
         storage: loaded.storage,
         app_data_dir,
         store: loaded.store,
-        search_index_dirty: false,
+        search_index_generation: 0,
+        search_index_built_generation: None,
         conflicts: loaded.conflicts,
         selected_provider_id: initial_provider,
         active_slot: None,
@@ -3332,7 +3344,13 @@ impl SessionManager {
       }
       {
         let local_mcp_cfg = {
-          let locked = self.inner.lock().await;
+          let mut locked = self.inner.lock().await;
+          if locked.store.settings.local_mcp.enabled
+            && locked.store.settings.local_mcp.token.trim().is_empty()
+          {
+            locked.store.settings.local_mcp.token = crate::browser_bridge::generate_bridge_token();
+            let _ = locked.persist_metadata();
+          }
           locked.store.settings.local_mcp.clone()
         };
         if local_mcp_cfg.enabled {
