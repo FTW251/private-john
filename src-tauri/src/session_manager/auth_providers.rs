@@ -444,7 +444,7 @@ impl SessionManager {
         if locked.cue_browser_waiting_uuid.as_deref() == Some(target_uuid.as_str()) {
           locked.cue_browser_waiting_uuid = None;
         }
-        locked.account_page_errors.insert(key, err_msg.clone());
+        Self::set_account_error_locked(&mut locked, key, AccountErrorKind::PageError, err_msg);
         locked.notice = Some(err_msg.clone());
         #[cfg(desktop)]
         Self::apply_desktop_layout_locked(app, &locked);
@@ -1733,7 +1733,15 @@ impl SessionManager {
         self.apply_logged_out_state(app, key, 0).await;
       }
       crate::protocol_client::ProtocolOutcome::FallbackWebView(err) => {
+        crate::observability::log_account_audit(
+          key.provider_id.as_str(),
+          &key.uuid,
+          "refresh_status",
+          "proxy_error",
+          &err,
+        );
         let mut locked = self.inner.lock().await;
+        Self::set_account_error_locked(&mut locked, key, AccountErrorKind::ProxyError, &err);
         locked.notice = Some(err);
         let snap = Self::snapshot_from_locked(&locked);
         drop(locked);
