@@ -51,6 +51,7 @@ fn translate_thread_cache_key(provider_id: &ProviderId, uuid: &str) -> String {
 }
 
 impl SessionManager {
+  #[allow(clippy::too_many_arguments)]
   pub async fn upsert_note(
     &self,
     app: &AppHandle,
@@ -63,6 +64,35 @@ impl SessionManager {
     visibility: Option<NoteVisibility>,
     allowed_account_ids: Option<Vec<String>>,
   ) -> Result<ManagerSnapshot, String> {
+    let (snap, _note) = self
+      .upsert_note_returning_record(
+        app,
+        raw_id,
+        raw_title,
+        raw_content,
+        raw_tags,
+        pinned,
+        raw_source_label,
+        visibility,
+        allowed_account_ids,
+      )
+      .await?;
+    Ok(snap)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) async fn upsert_note_returning_record(
+    &self,
+    app: &AppHandle,
+    raw_id: Option<&str>,
+    raw_title: &str,
+    raw_content: &str,
+    raw_tags: Vec<String>,
+    pinned: bool,
+    raw_source_label: Option<&str>,
+    visibility: Option<NoteVisibility>,
+    allowed_account_ids: Option<Vec<String>>,
+  ) -> Result<(ManagerSnapshot, NoteRecord), String> {
     let trimmed_title: String = raw_title.trim().chars().take(120).collect();
     let content: String = raw_content.trim_end().chars().take(50_000).collect();
     if trimmed_title.is_empty() && content.trim().is_empty() {
@@ -98,17 +128,21 @@ impl SessionManager {
     let now = now_ms();
     let update_visibility = visibility.is_some();
     let vis = visibility.unwrap_or(NoteVisibility::All);
-    let mut allowed: Vec<String> = allowed_account_ids.unwrap_or_default();
-    allowed.retain(|id| !id.trim().is_empty());
+    let mut allowed: Vec<String> = allowed_account_ids
+      .unwrap_or_default()
+      .into_iter()
+      .map(|id| id.trim().to_string())
+      .filter(|id| !id.is_empty())
+      .collect();
     allowed.sort();
     allowed.dedup();
     if allowed.len() > 50 {
       allowed.truncate(50);
     }
 
-    let snap = {
+    let (snap, saved_note) = {
       let mut locked = self.inner.lock().await;
-      if let Some(id_val) = clean_id {
+      let saved_note = if let Some(id_val) = clean_id {
         if let Some(existing) = locked.store.notes.iter_mut().find(|n| n.id == id_val) {
           existing.title = title.clone();
           existing.content = content;
@@ -122,8 +156,9 @@ impl SessionManager {
             existing.allowed_account_ids = allowed.clone();
           }
           existing.updated_at_ms = now;
+          existing.clone()
         } else {
-          locked.store.notes.push(NoteRecord {
+          let record = NoteRecord {
             id: id_val.to_string(),
             title: title.clone(),
             content,
@@ -134,10 +169,12 @@ impl SessionManager {
             allowed_account_ids: allowed.clone(),
             created_at_ms: now,
             updated_at_ms: now,
-          });
+          };
+          locked.store.notes.push(record.clone());
+          record
         }
       } else {
-        locked.store.notes.push(NoteRecord {
+        let record = NoteRecord {
           id: Uuid::new_v4().hyphenated().to_string(),
           title: title.clone(),
           content,
@@ -148,40 +185,30 @@ impl SessionManager {
           allowed_account_ids: allowed.clone(),
           created_at_ms: now,
           updated_at_ms: now,
-        });
-      }
-      locked.store.notes.sort_by(|a, b| {
-        b.pinned
-          .cmp(&a.pinned)
-          .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-      });
-      if locked.store.notes.len() > 500 {
-        locked.store.notes.truncate(500);
-      }
+        };
+        locked.store.notes.push(record.clone());
+        record
+      };
+      Self::clear_note_tombstone(&mut locked.store, &saved_note.id);
+      Self::sort_notes_vec(&mut locked.store.notes);
       locked.persist_metadata()?;
       crate::observability::record_feature("note.save");
       self.mark_store_dirty();
-      let saved_note = locked
-        .store
-        .notes
-        .iter()
-        .find(|n| n.title == title && n.updated_at_ms == now)
-        .cloned();
-      if let Some(note) = saved_note {
-        let note_id = note.id.clone();
-        Self::spawn_self_hosted_event_push(
-          app,
-          &locked.store.settings.webdav,
-          &self.self_hosted_rt,
-          "note_upsert",
-          note_id,
-          crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
-        );
-      }
-      Self::snapshot_from_locked(&locked)
+      let note_id = saved_note.id.clone();
+      Self::spawn_self_hosted_event_push(
+        app,
+        &locked.store.settings.webdav,
+        &self.self_hosted_rt,
+        "note_upsert",
+        note_id,
+        crate::self_hosted_sync::SyncEventPayload::NoteUpsert {
+          note: saved_note.clone(),
+        },
+      );
+      (Self::snapshot_from_locked(&locked), saved_note)
     };
     self.emit_snapshot(app, &snap);
-    Ok(snap)
+    Ok((snap, saved_note))
   }
 
   pub async fn set_note_visibility(
@@ -192,8 +219,11 @@ impl SessionManager {
     allowed_account_ids: Vec<String>,
   ) -> Result<ManagerSnapshot, String> {
     let clean_id = note_id.trim();
-    let mut allowed: Vec<String> = allowed_account_ids;
-    allowed.retain(|id| !id.trim().is_empty());
+    let mut allowed: Vec<String> = allowed_account_ids
+      .into_iter()
+      .map(|id| id.trim().to_string())
+      .filter(|id| !id.is_empty())
+      .collect();
     allowed.sort();
     allowed.dedup();
     if allowed.len() > 50 {
@@ -210,6 +240,8 @@ impl SessionManager {
         existing.updated_at_ms = now_ms();
         existing.clone()
       };
+      Self::clear_note_tombstone(&mut locked.store, &note.id);
+      Self::sort_notes_vec(&mut locked.store.notes);
       locked.persist_metadata()?;
       self.mark_store_dirty();
       let note_id = note.id.clone();
@@ -238,6 +270,8 @@ impl SessionManager {
       let before = locked.store.notes.len();
       locked.store.notes.retain(|n| n.id != clean_id);
       if locked.store.notes.len() != before {
+        let deleted_at = now_ms();
+        Self::record_note_tombstone(&mut locked.store, clean_id, deleted_at);
         locked.persist_metadata()?;
         self.mark_store_dirty();
         Self::spawn_self_hosted_event_push(
@@ -248,7 +282,7 @@ impl SessionManager {
           clean_id.to_string(),
           crate::self_hosted_sync::SyncEventPayload::NoteDelete {
             note_id: clean_id.to_string(),
-            deleted_at_ms: now_ms(),
+            deleted_at_ms: deleted_at,
           },
         );
       }
@@ -297,6 +331,164 @@ impl SessionManager {
     });
     if notes.len() > 500 {
       notes.truncate(500);
+    }
+  }
+
+  pub(crate) fn prune_deleted_notes_tombstones(deleted_notes: &mut BTreeMap<String, u64>) {
+    const MAX_NOTE_TOMBSTONES: usize = 500;
+    if deleted_notes.len() <= MAX_NOTE_TOMBSTONES {
+      return;
+    }
+    let mut entries: Vec<(String, u64)> = deleted_notes
+      .iter()
+      .map(|(k, &v)| (k.clone(), v))
+      .collect();
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    entries.truncate(MAX_NOTE_TOMBSTONES);
+    *deleted_notes = entries.into_iter().collect();
+  }
+
+  pub(crate) fn record_note_tombstone(
+    store: &mut AccountsStoreFile,
+    note_id: &str,
+    deleted_at_ms: u64,
+  ) {
+    let clean = note_id.trim();
+    if clean.is_empty() {
+      return;
+    }
+    let ts = if deleted_at_ms > 0 {
+      deleted_at_ms
+    } else {
+      now_ms()
+    };
+    store
+      .deleted_notes
+      .entry(clean.to_string())
+      .and_modify(|prev| *prev = (*prev).max(ts))
+      .or_insert(ts);
+    Self::prune_deleted_notes_tombstones(&mut store.deleted_notes);
+  }
+
+  pub(crate) fn clear_note_tombstone(store: &mut AccountsStoreFile, note_id: &str) {
+    let clean = note_id.trim();
+    if !clean.is_empty() {
+      store.deleted_notes.remove(clean);
+    }
+  }
+
+  pub(crate) fn push_executed_note_actions_sync_events(
+    app: &AppHandle,
+    store: &AccountsStoreFile,
+    rt: &Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
+    records: &[AiNoteActionRecord],
+  ) {
+    let mut pushed_ids: HashSet<String> = HashSet::new();
+    for rec in records {
+      if rec.status != AiNoteActionStatus::Executed {
+        continue;
+      }
+      if !matches!(rec.kind, AiNoteActionKind::Create | AiNoteActionKind::Append) {
+        continue;
+      }
+      let Some(nid) = rec.note_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        continue;
+      };
+      if !pushed_ids.insert(nid.to_string()) {
+        continue;
+      }
+      if let Some(note) = store.notes.iter().find(|n| n.id == nid).cloned() {
+        Self::spawn_self_hosted_event_push(
+          app,
+          &store.settings.webdav,
+          rt,
+          "note_upsert",
+          note.id.clone(),
+          crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
+        );
+      }
+    }
+  }
+
+  pub(crate) fn push_single_note_action_sync_event(
+    app: &AppHandle,
+    store: &AccountsStoreFile,
+    rt: &Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
+    action: &AiNoteActionRecord,
+  ) {
+    match action.status {
+      AiNoteActionStatus::Executed => match action.kind {
+        AiNoteActionKind::Replace | AiNoteActionKind::Create | AiNoteActionKind::Append => {
+          if let Some(nid) = action.note_id.as_deref() {
+            if let Some(note) = store.notes.iter().find(|n| n.id == nid).cloned() {
+              Self::spawn_self_hosted_event_push(
+                app,
+                &store.settings.webdav,
+                rt,
+                "note_upsert",
+                note.id.clone(),
+                crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
+              );
+            }
+          }
+        }
+        AiNoteActionKind::Delete => {
+          if let Some(nid) = action.note_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let deleted_at = store.deleted_notes.get(nid).copied().unwrap_or_else(now_ms);
+            Self::spawn_self_hosted_event_push(
+              app,
+              &store.settings.webdav,
+              rt,
+              "note_delete",
+              nid.to_string(),
+              crate::self_hosted_sync::SyncEventPayload::NoteDelete {
+                note_id: nid.to_string(),
+                deleted_at_ms: deleted_at,
+              },
+            );
+          }
+        }
+        AiNoteActionKind::Read => {}
+      },
+      AiNoteActionStatus::Undone => match action.kind {
+        AiNoteActionKind::Create => {
+          if let Some(nid) = action.note_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let deleted_at = store.deleted_notes.get(nid).copied().unwrap_or_else(now_ms);
+            Self::spawn_self_hosted_event_push(
+              app,
+              &store.settings.webdav,
+              rt,
+              "note_delete",
+              nid.to_string(),
+              crate::self_hosted_sync::SyncEventPayload::NoteDelete {
+                note_id: nid.to_string(),
+                deleted_at_ms: deleted_at,
+              },
+            );
+          }
+        }
+        AiNoteActionKind::Append | AiNoteActionKind::Replace | AiNoteActionKind::Delete => {
+          let target_id = action
+            .previous_note
+            .as_ref()
+            .map(|n| n.id.as_str())
+            .or(action.note_id.as_deref());
+          if let Some(nid) = target_id {
+            if let Some(note) = store.notes.iter().find(|n| n.id == nid).cloned() {
+              Self::spawn_self_hosted_event_push(
+                app,
+                &store.settings.webdav,
+                rt,
+                "note_upsert",
+                note.id.clone(),
+                crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note },
+              );
+            }
+          }
+        }
+        AiNoteActionKind::Read => {}
+      },
+      _ => {}
     }
   }
 
@@ -434,6 +626,7 @@ impl SessionManager {
             created_at_ms: now,
             updated_at_ms: now,
           });
+          Self::clear_note_tombstone(store, &new_id);
           Self::sort_notes_vec(&mut store.notes);
           store_mutated = true;
           records.push(AiNoteActionRecord {
@@ -507,6 +700,7 @@ impl SessionManager {
             }
             existing.updated_at_ms = now;
             let note_title = existing.title.clone();
+            Self::clear_note_tombstone(store, &tid);
             Self::sort_notes_vec(&mut store.notes);
             store_mutated = true;
             records.push(AiNoteActionRecord {
@@ -720,11 +914,17 @@ impl SessionManager {
         return None;
       }
       if let Some(msg) = Self::find_message_mut_locked(&mut locked.store, "direct", &target_id, msg_id) {
-        msg.note_actions = records;
+        msg.note_actions = records.clone();
       }
       locked.persist_or_notify(MessageWrites::Only(msg_id));
       if store_mutated {
         self.mark_store_dirty();
+        Self::push_executed_note_actions_sync_events(
+          app,
+          &locked.store,
+          &self.self_hosted_rt,
+          &records,
+        );
       }
       let followup = if read_payloads.is_empty() {
         None
@@ -779,11 +979,17 @@ impl SessionManager {
         return None;
       }
       if let Some(msg) = Self::find_message_mut_locked(&mut locked.store, "group", group_id, msg_id) {
-        msg.note_actions = records;
+        msg.note_actions = records.clone();
       }
       locked.persist_or_notify(MessageWrites::Only(msg_id));
       if store_mutated {
         self.mark_store_dirty();
+        Self::push_executed_note_actions_sync_events(
+          app,
+          &locked.store,
+          &self.self_hosted_rt,
+          &records,
+        );
       }
       let followup = if read_payloads.is_empty() {
         None
@@ -2621,6 +2827,8 @@ impl SessionManager {
             target_mut.pinned = p;
           }
           target_mut.updated_at_ms = now_ms();
+          let target_id = target_mut.id.clone();
+          Self::clear_note_tombstone(store, &target_id);
           Self::sort_notes_vec(&mut store.notes);
           action.status = AiNoteActionStatus::Executed;
           action.summary = Some("已确认改写笔记".to_string());
@@ -2637,6 +2845,7 @@ impl SessionManager {
           .and_then(|id| store.notes.iter().position(|n| n.id == id));
         if let Some(idx) = found_idx {
           let removed = store.notes.remove(idx);
+          Self::record_note_tombstone(store, &removed.id, now_ms());
           action.previous_note = Some(removed);
           action.status = AiNoteActionStatus::Executed;
           action.summary = Some("已确认删除笔记".to_string());
@@ -2667,14 +2876,27 @@ impl SessionManager {
       AiNoteActionKind::Create => {
         if let Some(ref nid) = action.note_id {
           store.notes.retain(|n| &n.id != nid);
+          Self::record_note_tombstone(store, nid, now_ms());
         }
         action.summary = Some("已撤销新建（笔记已移除）".to_string());
       }
       AiNoteActionKind::Append | AiNoteActionKind::Replace => {
-        let prev = action
+        let mut prev = action
           .previous_note
           .clone()
           .ok_or_else(|| "缺少修改前快照，无法撤销".to_string())?;
+        let current_ts = store
+          .notes
+          .iter()
+          .find(|n| n.id == prev.id)
+          .map(|n| n.updated_at_ms)
+          .unwrap_or(0);
+        let tombstone_ts = store.deleted_notes.get(&prev.id).copied().unwrap_or(0);
+        prev.updated_at_ms = now_ms()
+          .max(current_ts.saturating_add(1))
+          .max(tombstone_ts.saturating_add(1))
+          .max(prev.updated_at_ms.saturating_add(1));
+        Self::clear_note_tombstone(store, &prev.id);
         if let Some(slot) = store.notes.iter_mut().find(|n| n.id == prev.id) {
           *slot = prev;
         } else {
@@ -2684,14 +2906,28 @@ impl SessionManager {
         action.summary = Some("已恢复修改前内容".to_string());
       }
       AiNoteActionKind::Delete => {
-        let prev = action
+        let mut prev = action
           .previous_note
           .clone()
           .ok_or_else(|| "缺少删除前快照，无法恢复".to_string())?;
-        if !store.notes.iter().any(|n| n.id == prev.id) {
+        let current_ts = store
+          .notes
+          .iter()
+          .find(|n| n.id == prev.id)
+          .map(|n| n.updated_at_ms)
+          .unwrap_or(0);
+        let tombstone_ts = store.deleted_notes.get(&prev.id).copied().unwrap_or(0);
+        prev.updated_at_ms = now_ms()
+          .max(current_ts.saturating_add(1))
+          .max(tombstone_ts.saturating_add(1))
+          .max(prev.updated_at_ms.saturating_add(1));
+        Self::clear_note_tombstone(store, &prev.id);
+        if let Some(slot) = store.notes.iter_mut().find(|n| n.id == prev.id) {
+          *slot = prev;
+        } else {
           store.notes.push(prev);
-          Self::sort_notes_vec(&mut store.notes);
         }
+        Self::sort_notes_vec(&mut store.notes);
         action.summary = Some("已恢复被删除笔记".to_string());
       }
       AiNoteActionKind::Read => unreachable!(),
@@ -2775,6 +3011,11 @@ impl SessionManager {
       locked.persist_message(msg_id)?;
       if store_mutated {
         self.mark_store_dirty();
+        let updated_action = Self::find_message_mut_locked(&mut locked.store, scope, target_id, msg_id)
+          .and_then(|msg| msg.note_actions.iter().find(|a| a.id == action_id).cloned());
+        if let Some(act) = updated_action {
+          Self::push_single_note_action_sync_event(app, &locked.store, &self.self_hosted_rt, &act);
+        }
       }
       Self::snapshot_from_locked(&locked)
     };
@@ -2795,6 +3036,11 @@ impl SessionManager {
       Self::undo_ai_note_action_locked(&mut locked.store, scope, target_id, msg_id, action_id)?;
       locked.persist_message(msg_id)?;
       self.mark_store_dirty();
+      let updated_action = Self::find_message_mut_locked(&mut locked.store, scope, target_id, msg_id)
+        .and_then(|msg| msg.note_actions.iter().find(|a| a.id == action_id).cloned());
+      if let Some(act) = updated_action {
+        Self::push_single_note_action_sync_event(app, &locked.store, &self.self_hosted_rt, &act);
+      }
       Self::snapshot_from_locked(&locked)
     };
     self.emit_snapshot(app, &snap);
