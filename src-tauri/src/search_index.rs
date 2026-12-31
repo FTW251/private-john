@@ -2,6 +2,7 @@ use crate::providers::ProviderId;
 use crate::storage::{AccountsStoreFile, GroupChatMessage, NoteRecord};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,6 +98,111 @@ fn now_epoch_ms() -> u64 {
 
 pub fn fts_db_path(app_data_dir: &Path) -> PathBuf {
   app_data_dir.join(SEARCH_FTS_DB_FILE)
+}
+
+fn hash_file_stamp(hasher: &mut Sha256, label: &str, path: &Path) {
+  hasher.update(label.as_bytes());
+  hasher.update(b":");
+  match fs::metadata(path) {
+    Ok(meta) => {
+      let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+      hasher.update(meta.len().to_le_bytes());
+      hasher.update(mtime_ms.to_le_bytes());
+    }
+    Err(_) => {
+      hasher.update(b"missing");
+    }
+  }
+  hasher.update(b";");
+}
+
+/// Computes a fast deterministic fingerprint over local accounts storage files and live in-memory
+/// chats/notes so stale FTS5 indexes are reliably detected across process restarts.
+pub fn compute_source_signature(app_data_dir: &Path, store: &AccountsStoreFile) -> String {
+  let mut hasher = Sha256::new();
+  hasher.update(b"fts-sig-v1:");
+  hash_file_stamp(&mut hasher, "db", &app_data_dir.join("accounts.db"));
+  hash_file_stamp(&mut hasher, "db-wal", &app_data_dir.join("accounts.db-wal"));
+  hash_file_stamp(&mut hasher, "json", &app_data_dir.join("accounts.json"));
+
+  hasher.update((store.group_chats.len() as u64).to_le_bytes());
+  for g in &store.group_chats {
+    hasher.update(g.id.as_bytes());
+    hasher.update(b"|");
+    hasher.update(g.name.as_bytes());
+    hasher.update((g.messages.len() as u64).to_le_bytes());
+    if let Some(last) = g.messages.last() {
+      hasher.update(last.id.as_bytes());
+      hasher.update(last.created_at_ms.to_le_bytes());
+      hasher.update((last.content.len() as u64).to_le_bytes());
+    }
+  }
+
+  hasher.update((store.cue_direct_chats.len() as u64).to_le_bytes());
+  for dc in &store.cue_direct_chats {
+    let pid = dc.provider_id.as_ref().map(|p| p.as_str()).unwrap_or("cue");
+    hasher.update(pid.as_bytes());
+    hasher.update(b":");
+    hasher.update(dc.account_uuid.as_bytes());
+    hasher.update(b":");
+    hasher.update(dc.active_topic_id.as_deref().unwrap_or("").as_bytes());
+    hasher.update((dc.messages.len() as u64).to_le_bytes());
+    if let Some(last) = dc.messages.last() {
+      hasher.update(last.id.as_bytes());
+      hasher.update(last.created_at_ms.to_le_bytes());
+      hasher.update((last.content.len() as u64).to_le_bytes());
+    }
+    hasher.update((dc.archived_topics.len() as u64).to_le_bytes());
+    for t in &dc.archived_topics {
+      hasher.update(t.id.as_bytes());
+      hasher.update((t.messages.len() as u64).to_le_bytes());
+      hasher.update(t.updated_at_ms.to_le_bytes());
+    }
+  }
+
+  hasher.update((store.notes.len() as u64).to_le_bytes());
+  for n in &store.notes {
+    hasher.update(n.id.as_bytes());
+    hasher.update(n.updated_at_ms.to_le_bytes());
+    hasher.update((n.title.len() as u64).to_le_bytes());
+    hasher.update((n.content.len() as u64).to_le_bytes());
+    hasher.update((n.tags.len() as u64).to_le_bytes());
+  }
+
+  let digest = hasher.finalize();
+  let mut hex = String::with_capacity(64);
+  for b in digest {
+    use std::fmt::Write as _;
+    let _ = write!(&mut hex, "{b:02x}");
+  }
+  hex
+}
+
+pub fn is_index_stale(app_data_dir: &Path, store: &AccountsStoreFile) -> bool {
+  let db_path = fts_db_path(app_data_dir);
+  if !db_path.exists() {
+    return true;
+  }
+  let Ok(conn) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+    return true;
+  };
+  let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+  let stored_sig = conn
+    .query_row(
+      "SELECT value FROM fts_meta WHERE key='source_signature'",
+      [],
+      |row| row.get::<_, String>(0),
+    )
+    .ok();
+  let Some(stored) = stored_sig else {
+    return true;
+  };
+  stored != compute_source_signature(app_data_dir, store)
 }
 
 fn fts_total_disk_bytes(app_data_dir: &Path) -> u64 {
@@ -415,30 +521,8 @@ fn collect_local_indexable_docs(app_data_dir: &Path, store: &AccountsStoreFile) 
     }
   };
 
-  // 1. Read ALL messages (including cold history beyond sliding cache window) from local accounts.db
-  let accounts_db = app_data_dir.join("accounts.db");
-  if accounts_db.exists() {
-    if let Ok(conn) = Connection::open_with_flags(&accounts_db, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-      let _ = conn.busy_timeout(std::time::Duration::from_secs(3));
-      if let Ok(mut stmt) = conn.prepare("SELECT owner, payload FROM messages ORDER BY rowid DESC") {
-        if let Ok(mut rows) = stmt.query([]) {
-          while let Ok(Some(row)) = rows.next() {
-            let Ok(owner) = row.get::<_, String>(0) else {
-              continue;
-            };
-            let Ok(payload) = row.get::<_, String>(1) else {
-              continue;
-            };
-            if let Ok(msg) = serde_json::from_str::<GroupChatMessage>(&payload) {
-              push_message(&mut docs, &mut seen_doc_ids, &owner, &msg);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // 2. Also scan in-memory live store (covers legacy JSON fallback or brand-new unsaved messages)
+  // 1. Scan in-memory live store FIRST so latest updates (e.g. Streaming -> Done) take precedence
+  //    over potentially older on-disk rows, then backfill cold history from accounts.db.
   for g in &store.group_chats {
     let owner = format!("group:{}", g.id);
     for msg in &g.messages {
@@ -463,6 +547,29 @@ fn collect_local_indexable_docs(app_data_dir: &Path, store: &AccountsStoreFile) 
       let owner = format!("direct:{pid}:{}:{}", dc.account_uuid, topic.id);
       for msg in &topic.messages {
         push_message(&mut docs, &mut seen_doc_ids, &owner, msg);
+      }
+    }
+  }
+
+  // 2. Backfill cold history (messages beyond the in-memory sliding window) from accounts.db
+  let accounts_db = app_data_dir.join("accounts.db");
+  if accounts_db.exists() {
+    if let Ok(conn) = Connection::open_with_flags(&accounts_db, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+      let _ = conn.busy_timeout(std::time::Duration::from_secs(3));
+      if let Ok(mut stmt) = conn.prepare("SELECT owner, payload FROM messages ORDER BY rowid DESC") {
+        if let Ok(mut rows) = stmt.query([]) {
+          while let Ok(Some(row)) = rows.next() {
+            let Ok(owner) = row.get::<_, String>(0) else {
+              continue;
+            };
+            let Ok(payload) = row.get::<_, String>(1) else {
+              continue;
+            };
+            if let Ok(msg) = serde_json::from_str::<GroupChatMessage>(&payload) {
+              push_message(&mut docs, &mut seen_doc_ids, &owner, &msg);
+            }
+          }
+        }
       }
     }
   }
@@ -575,6 +682,7 @@ pub fn rebuild_index(
     .map_err(|e| e.to_string())?;
   ensure_fts_schema(&conn)?;
 
+  let source_signature = compute_source_signature(app_data_dir, store);
   let docs = collect_local_indexable_docs(app_data_dir, store);
   let built_at_ms = now_epoch_ms();
   let mut direct_docs = 0usize;
@@ -651,6 +759,12 @@ pub fn rebuild_index(
     "INSERT INTO fts_meta(key, value) VALUES('last_built_at_ms', ?1)
      ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     [built_at_ms.to_string()],
+  )
+  .map_err(|e| e.to_string())?;
+  tx.execute(
+    "INSERT INTO fts_meta(key, value) VALUES('source_signature', ?1)
+     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    [source_signature],
   )
   .map_err(|e| e.to_string())?;
   tx.commit().map_err(|e| format!("提交 FTS5 索引失败: {e}"))?;
@@ -921,7 +1035,7 @@ pub fn search_local_data(
 
   let db_path = fts_db_path(app_data_dir);
   let mut rebuilt_now = false;
-  let index_status = if !db_path.exists() || needs_rebuild {
+  let index_status = if !db_path.exists() || needs_rebuild || is_index_stale(app_data_dir, store) {
     rebuilt_now = true;
     rebuild_index(app_data_dir, store, true)?
   } else {
@@ -1176,5 +1290,47 @@ mod tests {
     assert_eq!(res_scan.engine, "scan");
     assert_eq!(res_scan.total_hits, 2);
     assert!(!fts_db_path(&dir.0).exists());
+  }
+
+  #[test]
+  fn stale_fts_index_rebuilds_automatically_after_restart_without_memory_dirty_flag() {
+    let dir = TempDir::new("restart-stale");
+    let mut store = AccountsStoreFile::default();
+    store.notes.push(NoteRecord {
+      id: "n-1".to_string(),
+      title: "初版备忘".to_string(),
+      content: "旧内容 alpha".to_string(),
+      tags: vec![],
+      pinned: false,
+      source_label: None,
+      created_at_ms: 1_700_000_001_000,
+      updated_at_ms: 1_700_000_001_000,
+      visibility: crate::storage::NoteVisibility::All,
+      allowed_account_ids: Vec::new(),
+    });
+    rebuild_index(&dir.0, &store, true).unwrap();
+    assert!(!is_index_stale(&dir.0, &store));
+
+    // Simulate new note persisted before app restart, then process restarts with needs_rebuild=false
+    store.notes.push(NoteRecord {
+      id: "n-2".to_string(),
+      title: "重启后新笔记".to_string(),
+      content: "重启后新增关键词 nebula".to_string(),
+      tags: vec![],
+      pinned: false,
+      source_label: None,
+      created_at_ms: 1_700_000_005_000,
+      updated_at_ms: 1_700_000_005_000,
+      visibility: crate::storage::NoteVisibility::All,
+      allowed_account_ids: Vec::new(),
+    });
+    assert!(is_index_stale(&dir.0, &store));
+
+    let (res, rebuilt) =
+      search_local_data(&dir.0, &store, true, false, "nebula", None, None, None, 20).unwrap();
+    assert!(rebuilt);
+    assert_eq!(res.total_hits, 1);
+    assert_eq!(res.hits[0].msg_id, "n-2");
+    assert!(!is_index_stale(&dir.0, &store));
   }
 }
