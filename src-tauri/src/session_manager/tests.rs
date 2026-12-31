@@ -1198,10 +1198,35 @@
     .expect("should emit snapshot on page error");
     assert_eq!(snap_err.account_errors.len(), 1);
     assert_eq!(snap_err.account_errors[0].uuid, k1.uuid);
+    assert_eq!(snap_err.account_errors[0].kind, AccountErrorKind::PageError);
     assert_eq!(
       snap_err.account_errors[0].message,
       "页面出错，请检查代理或清理重登"
     );
+    // clear_proxy_error_locked must NOT clear non-proxy page errors
+    assert!(!SessionManager::clear_proxy_error_locked(&mut locked, &k1));
+
+    // Legacy "proxy:" prefix is stripped and upgraded to ProxyError, then cleared cleanly
+    assert!(SessionManager::set_account_error_locked(
+      &mut locked,
+      k1.clone(),
+      AccountErrorKind::PageError,
+      "proxy:连接代理超时",
+    ));
+    let snap_proxy_err = SessionManager::snapshot_from_locked(&locked);
+    assert_eq!(snap_proxy_err.account_errors[0].kind, AccountErrorKind::ProxyError);
+    assert_eq!(snap_proxy_err.account_errors[0].message, "连接代理超时");
+    assert!(!snap_proxy_err.account_errors[0].message.starts_with("proxy:"));
+    assert!(SessionManager::clear_proxy_error_locked(&mut locked, &k1));
+    assert!(locked.account_page_errors.is_empty());
+
+    let _ = SessionManager::apply_page_error_state_locked(
+      &mut locked,
+      k1.clone(),
+      vid,
+      "页面出错，请检查代理或清理重登",
+    )
+    .expect("re-apply page error for group exclusion test");
 
     let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
     assert_eq!(eligible, vec![(k2.clone(), "Muse-Ok".to_string())]);
