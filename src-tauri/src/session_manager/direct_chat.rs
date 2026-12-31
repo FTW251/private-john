@@ -787,18 +787,21 @@ impl SessionManager {
       }
     };
 
-    if qt.is_none() && qp.is_none() && qd.is_none() {
-      return false;
-    }
-    let changed = {
+    let (cleared_proxy_err, changed) = {
       let mut locked = self.inner.lock().await;
-      Self::apply_quota_only_locked(&mut locked, &key, qt, qp, qd, persist_and_emit)
+      let cleared = Self::clear_proxy_error_locked(&mut locked, &key);
+      let quota_changed = if qt.is_none() && qp.is_none() && qd.is_none() {
+        false
+      } else {
+        Self::apply_quota_only_locked(&mut locked, &key, qt, qp, qd, persist_and_emit)
+      };
+      (cleared, quota_changed)
     };
-    if changed && persist_and_emit {
+    if (changed || cleared_proxy_err) && persist_and_emit {
       let snap = self.get_snapshot().await;
       self.emit_snapshot(app, &snap);
     }
-    changed
+    changed || cleared_proxy_err
   }
 
   pub(crate) async fn refresh_web_accounts_quota_via_api(
@@ -1053,7 +1056,7 @@ impl SessionManager {
             &err,
           );
           let mut locked = self.inner.lock().await;
-          locked.account_page_errors.insert(key, format!("proxy:{err}"));
+          Self::set_account_error_locked(&mut locked, key, AccountErrorKind::ProxyError, &err);
           if emit_notice {
             locked.notice = Some(err);
           }
@@ -1125,7 +1128,7 @@ impl SessionManager {
             &err,
           );
           let mut locked = self.inner.lock().await;
-          locked.account_page_errors.insert(key, format!("proxy:{err}"));
+          Self::set_account_error_locked(&mut locked, key, AccountErrorKind::ProxyError, &err);
           if emit_notice {
             locked.notice = Some(err);
           }
@@ -1187,7 +1190,7 @@ impl SessionManager {
             &err,
           );
           let mut locked = self.inner.lock().await;
-          locked.account_page_errors.insert(key, format!("proxy:{err}"));
+          Self::set_account_error_locked(&mut locked, key, AccountErrorKind::ProxyError, &err);
           if emit_notice {
             locked.notice = Some(err);
           }
@@ -1255,7 +1258,7 @@ impl SessionManager {
             &err,
           );
           let mut locked = self.inner.lock().await;
-          locked.account_page_errors.insert(key, format!("proxy:{err}"));
+          Self::set_account_error_locked(&mut locked, key, AccountErrorKind::ProxyError, &err);
           if emit_notice {
             locked.notice = Some(err);
           }
@@ -1331,7 +1334,7 @@ impl SessionManager {
             &err,
           );
           let mut locked = self.inner.lock().await;
-          locked.account_page_errors.insert(key, format!("proxy:{err}"));
+          Self::set_account_error_locked(&mut locked, key, AccountErrorKind::ProxyError, &err);
           if emit_notice {
             locked.notice = Some(err);
           }
@@ -1704,6 +1707,7 @@ impl SessionManager {
         msg.pending_approval = ap_opt;
       }
       let has_content = !msg.content.trim().is_empty() || !msg.media.is_empty();
+      let should_clear_proxy_err = status == GroupReplyStatus::Done && msg.role == "assistant";
       let notify_info = if prev_status != GroupReplyStatus::Done
         && status == GroupReplyStatus::Done
         && msg.role == "assistant"
@@ -1732,6 +1736,13 @@ impl SessionManager {
       } else {
         None
       };
+      if should_clear_proxy_err {
+        let base_key = base_account_key(&AccountKey {
+          provider_id: provider_id.clone(),
+          uuid: account_uuid.to_string(),
+        });
+        Self::clear_proxy_error_locked(&mut locked, &base_key);
+      }
       let direct_sync_item = if need_snapshot_for_terminal {
         locked.last_direct_stream_push_ms.remove(&msg_id_copy);
         sync_candidate.map(|m| (m, thread_url_copy, true))
@@ -2975,6 +2986,9 @@ impl SessionManager {
             ..
           } => match outcome {
             crate::protocol_client::ProtocolOutcome::Ok(mut reply) => {
+              if target_key != key {
+                mgr.clear_proxy_error_if_present(&app_handle, &target_key).await;
+              }
               let (clean_text, cached_media) = mgr
                 .process_reply_text_and_media(
                   std::mem::take(&mut reply.text),
@@ -3605,6 +3619,11 @@ impl SessionManager {
 
       match outcome_opt.unwrap() {
         crate::protocol_client::ProtocolOutcome::Ok(mut reply) => {
+          if effective_key != key {
+            mgr
+              .clear_proxy_error_if_present(&app_handle, &effective_key)
+              .await;
+          }
           let (clean_text, cached_media) = mgr
             .process_reply_text_and_media(
               std::mem::take(&mut reply.text),
@@ -5133,6 +5152,9 @@ impl SessionManager {
 
       match outcome {
         crate::protocol_client::ProtocolOutcome::Ok(reply) => {
+          mgr
+            .clear_proxy_error_if_present(&app_handle, &member_key)
+            .await;
           let reply_thread_url = reply.thread_url.clone();
           if let Some(new_thread) = reply.thread_url {
             mgr
