@@ -811,6 +811,7 @@ impl SessionManager {
                         &active_muse_key.provider_id,
                         active_proxy_url.as_ref(),
                         &active_cookie_header,
+                        false,
                     )
                     .await;
                 let clean_text = if let (Some(from_a), Some(to_a)) =
@@ -1748,7 +1749,30 @@ impl SessionManager {
                         let app_ap = app.clone();
                         let gid_ap = group_id.to_string();
                         let mid_ap = msg_id.to_string();
-                        let loop_res = group_transport::execute_openai_computer_use_loop(
+                        let on_studio_tool: Option<group_transport::ExtraToolExecutor> =
+                            if include_desktop_tools && cfg!(has_local_extensions) {
+                                let app_st = app.clone();
+                                let mgr_st = Arc::clone(self);
+                                Some(Box::new(move |tname, targs| {
+                                    let app_in = app_st.clone();
+                                    let mgr_in = Arc::clone(&mgr_st);
+                                    Box::pin(async move {
+                                        if crate::mcp_bridge::is_studio_mcp_tool(&tname) {
+                                            let val = crate::extensions::execute_studio_mcp_tool(
+                                                &app_in, &mgr_in, &tname, &targs,
+                                            )
+                                            .await?;
+                                            Ok(serde_json::to_string(&val)
+                                                .unwrap_or_else(|_| val.to_string()))
+                                        } else {
+                                            Err(format!("群聊成员不允许调用该调度工具: {tname}"))
+                                        }
+                                    })
+                                }))
+                            } else {
+                                None
+                            };
+                        let loop_res = group_transport::execute_openai_computer_use_loop_with_extra_tools(
                             agent,
                             &system_section,
                             &user_section,
@@ -1756,6 +1780,9 @@ impl SessionManager {
                             &cu_settings,
                             &mcp_servers,
                             include_desktop_tools,
+                            &[],
+                            None,
+                            on_studio_tool,
                             move |step, max_steps, action, partial| {
                                 let _ = app_prog_ev.emit(
                                     "desktop-control-progress",
@@ -1876,7 +1903,14 @@ impl SessionManager {
             Ok(final_text) => {
                 let dummy_pid = ProviderId::parse("api").unwrap_or_else(ProviderId::muse);
                 let (clean_text, ext_media) = self
-                    .process_reply_text_and_media(final_text, Vec::new(), &dummy_pid, None, "")
+                    .process_reply_text_and_media(
+                        final_text,
+                        Vec::new(),
+                        &dummy_pid,
+                        None,
+                        "",
+                        agent.kind == ExternalAgentKind::LocalCli,
+                    )
                     .await;
                 if !ext_media.is_empty() {
                     self.update_group_message_media(app, group_id, msg_id, ext_media)
@@ -2617,6 +2651,7 @@ impl SessionManager {
                                 &base_key.provider_id,
                                 proxy_url.as_ref(),
                                 &cookie_header,
+                                false,
                             )
                             .await;
                         if !cached_media.is_empty() {
