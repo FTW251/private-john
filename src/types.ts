@@ -877,9 +877,12 @@ export interface ProLicenseStatusSnapshot {
   policyNotice?: string | null;
 }
 
+export type AccountErrorKind = "page_error" | "proxy_error";
+
 export interface AccountPageError {
   providerId: ProviderId;
   uuid: string;
+  kind?: AccountErrorKind;
   message: string;
 }
 
