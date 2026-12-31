@@ -957,18 +957,37 @@ impl SessionManager {
     if updated == locked.store.accounts[index] {
       return Ok(Self::snapshot_from_locked(&locked));
     }
+    let old_effective_proxy = if proxy_changed {
+      Self::resolve_account_effective_proxy(&locked.store, &locked.store.accounts[index])
+        .ok()
+        .flatten()
+    } else {
+      None
+    };
     let previous = std::mem::replace(&mut locked.store.accounts[index], updated);
     if let Err(err) = locked.persist_metadata() {
       locked.store.accounts[index] = previous;
       return Err(err);
     }
 
+    let key = AccountKey {
+      provider_id: provider_id.clone(),
+      uuid: uuid.clone(),
+    };
+    if proxy_changed {
+      let new_effective_proxy =
+        Self::resolve_account_effective_proxy(&locked.store, &locked.store.accounts[index])
+          .ok()
+          .flatten();
+      crate::protocol_client::evict_protocol_http_client(old_effective_proxy.as_ref());
+      if new_effective_proxy != old_effective_proxy {
+        crate::protocol_client::evict_protocol_http_client(new_effective_proxy.as_ref());
+      }
+      Self::clear_proxy_error_locked(&mut locked, &key);
+    }
+
     #[cfg(desktop)]
     if proxy_changed || timezone_changed {
-      let key = AccountKey {
-        provider_id: provider_id.clone(),
-        uuid: uuid.clone(),
-      };
       let native_stage = Self::uses_native_direct_stage(&locked.store.accounts[index]);
       let was_active = locked.active_slot.as_ref().is_some_and(|slot| slot.account_key == key);
       locked.prewarm_failed.remove(&key);
@@ -1242,20 +1261,40 @@ impl SessionManager {
       locked.persist_metadata()?;
       self.mark_store_dirty();
 
-      let evict_urls: Vec<Option<Url>> = locked
+      let relay_uses_this_pool = locked.store.settings.relay_proxy.pool_id.as_deref()
+        == Some(resolved_id.as_str());
+      let proxy_clear_keys: Vec<AccountKey> = locked
         .store
         .accounts
         .iter()
         .filter(|a| {
           a.proxy_pool_id.as_deref() == Some(resolved_id.as_str())
+            || (relay_uses_this_pool && a.proxy_via_relay)
             || affected_keys
               .iter()
               .any(|k| k.provider_id == a.provider_id && k.uuid == a.uuid)
+        })
+        .map(|a| AccountKey {
+          provider_id: a.provider_id.clone(),
+          uuid: a.uuid.clone(),
+        })
+        .collect();
+      let evict_urls: Vec<Option<Url>> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| {
+          proxy_clear_keys
+            .iter()
+            .any(|k| k.provider_id == a.provider_id && k.uuid == a.uuid)
         })
         .map(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
         .collect();
       for u in &evict_urls {
         crate::protocol_client::evict_protocol_http_client(u.as_ref());
+      }
+      for key in &proxy_clear_keys {
+        Self::clear_proxy_error_locked(&mut locked, key);
       }
 
       #[cfg(desktop)]
@@ -1363,6 +1402,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
+    Self::clear_proxy_error_locked(&mut locked, &key);
 
     #[cfg(desktop)]
     {
@@ -1404,8 +1444,18 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     let snap = {
       let mut locked = self.inner.lock().await;
+      let relay_used_pool = locked.store.settings.relay_proxy.pool_id.as_deref() == Some(pool_id);
+      let old_evict_urls: Vec<Option<Url>> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| {
+          a.proxy_pool_id.as_deref() == Some(pool_id) || (relay_used_pool && a.proxy_via_relay)
+        })
+        .map(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
+        .collect();
       locked.store.proxy_pools.retain(|p| p.id != pool_id);
-      if locked.store.settings.relay_proxy.pool_id.as_deref() == Some(pool_id) {
+      if relay_used_pool {
         locked.store.settings.relay_proxy.pool_id = None;
         locked.store.settings.relay_proxy.node_id = None;
         if locked
@@ -1428,10 +1478,21 @@ impl SessionManager {
             provider_id: acc.provider_id.clone(),
             uuid: acc.uuid.clone(),
           });
+        } else if relay_used_pool && acc.proxy_via_relay {
+          affected_keys.push(AccountKey {
+            provider_id: acc.provider_id.clone(),
+            uuid: acc.uuid.clone(),
+          });
         }
       }
       locked.persist_metadata()?;
       self.mark_store_dirty();
+      for u in &old_evict_urls {
+        crate::protocol_client::evict_protocol_http_client(u.as_ref());
+      }
+      for key in &affected_keys {
+        Self::clear_proxy_error_locked(&mut locked, key);
+      }
       #[cfg(desktop)]
       for key in affected_keys {
         locked.prewarm_failed.remove(&key);
@@ -1503,6 +1564,13 @@ impl SessionManager {
       {
         return Err("所选前置线路节点无效或当前代理池暂无可用节点".to_string());
       }
+      let old_relay_evict_urls: Vec<Option<Url>> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.proxy_via_relay)
+        .map(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
+        .collect();
       let prev = locked.store.settings.relay_proxy.clone();
       locked.store.settings.relay_proxy = next_cfg;
       if let Err(err) = locked.persist_metadata() {
@@ -1510,18 +1578,31 @@ impl SessionManager {
         return Err(err);
       }
       self.mark_store_dirty();
+      let affected_keys: Vec<AccountKey> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.proxy_via_relay)
+        .map(|a| AccountKey {
+          provider_id: a.provider_id.clone(),
+          uuid: a.uuid.clone(),
+        })
+        .collect();
+      let new_relay_evict_urls: Vec<Option<Url>> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.proxy_via_relay)
+        .map(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten())
+        .collect();
+      for u in old_relay_evict_urls.iter().chain(new_relay_evict_urls.iter()) {
+        crate::protocol_client::evict_protocol_http_client(u.as_ref());
+      }
+      for key in &affected_keys {
+        Self::clear_proxy_error_locked(&mut locked, key);
+      }
       #[cfg(desktop)]
       {
-        let affected_keys: Vec<AccountKey> = locked
-          .store
-          .accounts
-          .iter()
-          .filter(|a| a.proxy_via_relay)
-          .map(|a| AccountKey {
-            provider_id: a.provider_id.clone(),
-            uuid: a.uuid.clone(),
-          })
-          .collect();
         for key in affected_keys {
           locked.prewarm_failed.remove(&key);
           if let Some(entry) = locked.warm_pool.remove(&key) {
@@ -2009,7 +2090,7 @@ impl SessionManager {
                 node.map(|n| n.url.to_string()),
               )
             };
-            let mut probe_res = proxy_key
+            let probe_res = proxy_key
               .as_deref()
               .and_then(|k| result_map.get(k))
               .cloned()
@@ -2030,17 +2111,6 @@ impl SessionManager {
                   hard_proxy_error: true,
                 }
               });
-            if probe_res.status == platform::ProxyHealthStatus::Error
-              && !probe_res.hard_proxy_error
-              && runtime_sync_err.is_none()
-              && crate::singbox_sidecar::recent_runtime_stderr_hint().is_none()
-            {
-              probe_res.status = platform::ProxyHealthStatus::Degraded;
-              probe_res.message = format!(
-                "检测目标暂不可达（节点进程正常，未见代理故障：{}）",
-                probe_res.message
-              );
-            }
             let ok = probe_res.status != platform::ProxyHealthStatus::Error;
             let message = if ok && !fallback_suffix.is_empty() {
               format!("{}{fallback_suffix}", probe_res.message)
@@ -2062,7 +2132,6 @@ impl SessionManager {
           let mut best_ms: Option<u64> = None;
           let mut ok_count = 0usize;
           let mut total_nodes = 0usize;
-          let mut hard_err_count = 0usize;
           let mut first_err = None;
           for p in &pool.proxies {
             if crate::singbox_sidecar::parse_manual_singbox_node(p).is_some() {
@@ -2083,13 +2152,8 @@ impl SessionManager {
                 if let Some(m) = res.latency_ms {
                   best_ms = Some(best_ms.map_or(m, |prev| prev.min(m)));
                 }
-              } else {
-                if res.hard_proxy_error {
-                  hard_err_count += 1;
-                }
-                if first_err.is_none() {
-                  first_err = Some(res.message.clone());
-                }
+              } else if first_err.is_none() {
+                first_err = Some(res.message.clone());
               }
             }
           }
@@ -2113,13 +2177,8 @@ impl SessionManager {
                 if let Some(m) = res.latency_ms {
                   best_ms = Some(best_ms.map_or(m, |prev| prev.min(m)));
                 }
-              } else {
-                if res.hard_proxy_error {
-                  hard_err_count += 1;
-                }
-                if first_err.is_none() {
-                  first_err = Some(res.message.clone());
-                }
+              } else if first_err.is_none() {
+                first_err = Some(res.message.clone());
               }
             }
           }
@@ -2195,29 +2254,14 @@ impl SessionManager {
               .or_else(|| runtime_sync_err.clone())
               .or_else(|| sb_stderr.clone())
               .unwrap_or_else(|| "连接失败".to_string());
-            let probe_target_only_unreachable = total_nodes > 0
-              && hard_err_count == 0
-              && runtime_sync_err.is_none()
-              && sb_stderr.is_none();
-            if probe_target_only_unreachable {
-              (
-                true,
-                platform::ProxyHealthStatus::Degraded,
-                format!(
-                  "{route_prefix}代理池「{}」检测目标暂不可达（代理进程运行正常，未见代理故障：{err_detail}）",
-                  pool.name
-                ),
-              )
-            } else {
-              (
-                false,
-                platform::ProxyHealthStatus::Error,
-                format!(
-                  "{route_prefix}代理池「{}」全部节点不可用：{err_detail}",
-                  pool.name
-                ),
-              )
-            }
+            (
+              false,
+              platform::ProxyHealthStatus::Error,
+              format!(
+                "{route_prefix}代理池「{}」全部节点不可用 (0/{} 节点)：{err_detail}",
+                pool.name, total_nodes
+              ),
+            )
           };
           out.push(AccountProxyHealthResult {
             provider_id: acc.provider_id,
@@ -2237,7 +2281,7 @@ impl SessionManager {
         && (relay_enabled || acc.proxy_relay_url.is_some())
       {
         if let Some(chained) = crate::singbox_sidecar::get_chained_account_proxy(&acc.uuid) {
-          let mut probe_res = result_map
+          let probe_res = result_map
             .get(chained.as_str())
             .cloned()
             .unwrap_or_else(|| platform::ProxyHealthProbeResult {
@@ -2248,17 +2292,6 @@ impl SessionManager {
                 .unwrap_or_else(|| "中转链式代理未检测到状态".to_string()),
               hard_proxy_error: true,
             });
-          if probe_res.status == platform::ProxyHealthStatus::Error
-            && !probe_res.hard_proxy_error
-            && runtime_sync_err.is_none()
-            && crate::singbox_sidecar::recent_runtime_stderr_hint().is_none()
-          {
-            probe_res.status = platform::ProxyHealthStatus::Degraded;
-            probe_res.message = format!(
-              "检测目标暂不可达（中转代理进程正常，未见代理故障：{}）",
-              probe_res.message
-            );
-          }
           let ok = probe_res.status != platform::ProxyHealthStatus::Error;
           out.push(AccountProxyHealthResult {
             provider_id: acc.provider_id,
@@ -2294,7 +2327,7 @@ impl SessionManager {
         } else {
           resolved_single
         };
-        let mut probe_res = result_map
+        let probe_res = result_map
           .get(&probe_key)
           .cloned()
           .unwrap_or_else(|| platform::ProxyHealthProbeResult {
@@ -2303,13 +2336,6 @@ impl SessionManager {
             message: "未检测到代理状态".to_string(),
             hard_proxy_error: true,
           });
-        if probe_res.status == platform::ProxyHealthStatus::Error && !probe_res.hard_proxy_error {
-          probe_res.status = platform::ProxyHealthStatus::Degraded;
-          probe_res.message = format!(
-            "检测目标暂不可达（未见代理鉴权/建连故障：{}）",
-            probe_res.message
-          );
-        }
         let ok = probe_res.status != platform::ProxyHealthStatus::Error;
         out.push(AccountProxyHealthResult {
           provider_id: acc.provider_id,
@@ -2338,6 +2364,29 @@ impl SessionManager {
         });
       }
     }
+
+    let recovered_keys: Vec<AccountKey> = out
+      .iter()
+      .filter(|item| item.configured && item.ok && item.status.as_deref() == Some("ok"))
+      .map(|item| AccountKey {
+        provider_id: item.provider_id.clone(),
+        uuid: item.uuid.clone(),
+      })
+      .collect();
+    if !recovered_keys.is_empty() {
+      let snap_opt = {
+        let mut locked = self.inner.lock().await;
+        let mut cleared = false;
+        for key in &recovered_keys {
+          cleared |= Self::clear_proxy_error_locked(&mut locked, key);
+        }
+        cleared.then(|| Self::snapshot_from_locked(&locked))
+      };
+      if let Some(snap) = snap_opt {
+        self.emit_snapshot(app, &snap);
+      }
+    }
+
     Ok(out)
   }
 
@@ -3982,6 +4031,13 @@ impl SessionManager {
           return false;
         }
         if acc.video_quota_cooldown_until_ms.is_some_and(|u| u > now) {
+          return false;
+        }
+        let acc_key = AccountKey {
+          provider_id: acc.provider_id.clone(),
+          uuid: acc.uuid.clone(),
+        };
+        if locked.account_page_errors.contains_key(&acc_key) {
           return false;
         }
         let acc_group = acc
