@@ -2,7 +2,7 @@
   if (window.__diehaoBridge) return;
 
   const SENSITIVE_AUTOCOMPLETE_RE =
-    /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/i;
+    /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name|cc-given-name|cc-additional-name|cc-family-name|cc-type)\b/i;
 
   function isElementVisible(el) {
     if (!el || el.nodeType !== 1) return false;
@@ -160,15 +160,44 @@
           const lbl = document.querySelector(`label[for="${CSS.escape(idAttr)}"]`);
           if (lbl) labelText = trimText(lbl.innerText, 60);
         }
+        if (!labelText && typeof el.closest === "function") {
+          const parentLbl = el.closest("label");
+          if (parentLbl) {
+            labelText = trimText(parentLbl.innerText, 60);
+          }
+        }
         if (!labelText) {
-          labelText = trimText(el.innerText || el.value || "", 60);
+          const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+          if (labelledBy) {
+            const parts = labelledBy
+              .split(/\s+/)
+              .map((refId) => document.getElementById(refId)?.innerText || "")
+              .filter(Boolean);
+            if (parts.length > 0) {
+              labelText = trimText(parts.join(" "), 60);
+            }
+          }
+        }
+        if (!labelText) {
+          labelText = trimText(
+            el.getAttribute("aria-label") || el.getAttribute("placeholder") || "",
+            60
+          );
+        }
+        // Only button-type inputs may fall back to el.value (never text/password/sensitive fields)
+        if (
+          !labelText &&
+          tag === "input" &&
+          (type === "button" || type === "submit" || type === "reset")
+        ) {
+          labelText = trimText(el.value || "", 60);
         }
       } else {
         labelText = trimText(el.innerText || el.textContent || "", 80);
       }
 
       let safeValue = "";
-      if (sens.isPassword) {
+      if (sens.isPassword || sens.isSensitive) {
         safeValue = "";
       } else if (tag === "input" || tag === "textarea") {
         safeValue = trimText(el.value || "", 80);
