@@ -12,21 +12,97 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 const MCP_DISCOVER_TIMEOUT: Duration = Duration::from_secs(25);
 #[cfg(desktop)]
 const MCP_HTTP_DISCOVER_TIMEOUT: Duration = Duration::from_secs(20);
+// 写操作确认超时与客户端调用超时对齐：确认超时 <= 客户端调用超时，并预留写操作执行时间
+const MCP_WRITE_CONFIRM_TIMEOUT_SECS: u64 = 60;
 #[cfg(desktop)]
-const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(60);
-const MCP_WRITE_CONFIRM_TIMEOUT_SECS: u64 = 120;
+const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const MCP_MAX_PENDING_CONFIRMATIONS: usize = 8;
+const MCP_MAX_CONCURRENT_WRITES: usize = 8;
+const MCP_CONFIRM_REJECT_WINDOW_SECS: u64 = 60;
+const MCP_CONFIRM_REJECT_COOLDOWN_SECS: u64 = 30;
+const MCP_CONFIRM_REJECT_LIMIT: usize = 3;
 const MCP_AUDIT_LOG_MAX: usize = 60;
+
+static CONFIGURED_LOCAL_MCP_PORT: AtomicU16 = AtomicU16::new(0);
+static ACTIVE_LOCAL_MCP_PORT: AtomicU16 = AtomicU16::new(0);
+
+pub fn is_local_mcp_loopback_url(raw_url: &str, local_port: u16) -> bool {
+  if local_port == 0 {
+    return false;
+  }
+  let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+    return false;
+  };
+  if !matches!(parsed.scheme(), "http" | "https") {
+    return false;
+  }
+  if parsed.port_or_known_default() != Some(local_port) {
+    return false;
+  }
+  match parsed.host() {
+    Some(url::Host::Domain(host)) => {
+      let lower = host.trim_end_matches('.').to_ascii_lowercase();
+      lower == "localhost" || lower.ends_with(".localhost")
+    }
+    Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+    Some(url::Host::Ipv6(ip)) => {
+      ip.is_loopback()
+        || ip.is_unspecified()
+        || ip
+          .to_ipv4_mapped()
+          .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+    }
+    None => false,
+  }
+}
+
+pub fn is_self_local_mcp_url(raw_url: &str) -> bool {
+  let active = ACTIVE_LOCAL_MCP_PORT.load(Ordering::Relaxed);
+  if active != 0 && is_local_mcp_loopback_url(raw_url, active) {
+    return true;
+  }
+  let configured = CONFIGURED_LOCAL_MCP_PORT.load(Ordering::Relaxed);
+  if configured != 0 && is_local_mcp_loopback_url(raw_url, configured) {
+    return true;
+  }
+  false
+}
+
+pub fn is_mcp_confirmation_rejected_or_timed_out(err: &str) -> bool {
+  let trimmed = err.trim();
+  if trimmed.is_empty() {
+    return false;
+  }
+  if trimmed.contains("用户已拒绝")
+    || trimmed.contains("人工确认超时")
+    || trimmed.contains("确认已取消")
+    || trimmed.contains("确认已自动取消")
+    || trimmed.contains("防循环熔断")
+    || trimmed.contains("递归或重入")
+    || trimmed.contains("相同的 MCP 写操作确认请求已在等待处理中")
+    || trimmed.contains("待处理的 MCP 写操作确认队列已达上限")
+  {
+    return true;
+  }
+  let lower = trimmed.to_ascii_lowercase();
+  lower.contains("confirmation timeout")
+    || lower.contains("confirmation denied")
+    || lower.contains("user denied")
+    || lower.contains("user rejected")
+    || lower.contains("denied by user")
+    || lower.contains("rejected by user")
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredMcpBinding {
@@ -125,8 +201,12 @@ fn extract_jsonrpc_result(resp: Value) -> Result<Value, String> {
   Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
 
-fn format_mcp_call_result_text(result: &Value) -> String {
-  if let Some(arr) = result.get("content").and_then(|v| v.as_array()) {
+fn parse_mcp_call_result(result: &Value) -> Result<String, String> {
+  let is_error = result
+    .get("isError")
+    .and_then(|v| v.as_bool())
+    .unwrap_or(false);
+  let text = if let Some(arr) = result.get("content").and_then(|v| v.as_array()) {
     let parts: Vec<String> = arr
       .iter()
       .filter_map(|item| {
@@ -139,14 +219,23 @@ fn format_mcp_call_result_text(result: &Value) -> String {
       })
       .collect();
     if !parts.is_empty() {
-      let joined = parts.join("\n");
-      if result.get("isError").and_then(|v| v.as_bool()) == Some(true) {
-        return format!("ERROR: {joined}");
-      }
-      return joined;
+      parts.join("\n")
+    } else {
+      serde_json::to_string_pretty(result).unwrap_or_else(|_| result.to_string())
     }
+  } else {
+    serde_json::to_string_pretty(result).unwrap_or_else(|_| result.to_string())
+  };
+  if is_error {
+    let trimmed = text.trim();
+    Err(if trimmed.is_empty() {
+      "MCP 工具执行返回错误（isError=true）".to_string()
+    } else {
+      trimmed.to_string()
+    })
+  } else {
+    Ok(text)
   }
-  serde_json::to_string_pretty(result).unwrap_or_else(|_| result.to_string())
 }
 
 struct StdioMcpSession {
@@ -453,6 +542,11 @@ async fn http_jsonrpc_exchange(
   if url.is_empty() {
     return Err("HTTP MCP URL 不能为空".to_string());
   }
+  if is_self_local_mcp_url(url) {
+    return Err(
+      "不能将叠号本地 MCP 服务回环接入外部 MCP 扩展（会引发自环递归确认循环）".to_string(),
+    );
+  }
   let client = crate::platform::new_reqwest_client_builder()
     .connect_timeout(Duration::from_secs(8))
     .timeout(timeout)
@@ -603,6 +697,9 @@ impl McpClientPool {
         if url.is_empty() {
           return Err("HTTP MCP URL 不能为空".to_string());
         }
+        if is_self_local_mcp_url(url) {
+          return Err("已阻止连接叠号本地 MCP 回环地址（防止自环递归确认循环）".to_string());
+        }
         let client = crate::platform::new_reqwest_client_builder()
           .connect_timeout(Duration::from_secs(8))
           .timeout(MCP_HTTP_DISCOVER_TIMEOUT)
@@ -713,6 +810,9 @@ impl McpClientPool {
         if url.is_empty() {
           return Err("HTTP MCP URL 不能为空".to_string());
         }
+        if is_self_local_mcp_url(url) {
+          return Err("禁止通过外部 MCP 客户端调用叠号本地 MCP 回环地址（已阻止自环递归）".to_string());
+        }
         let client = crate::platform::new_reqwest_client_builder()
           .connect_timeout(Duration::from_secs(8))
           .timeout(MCP_CALL_TIMEOUT)
@@ -740,7 +840,8 @@ impl McpClientPool {
         .await
         {
           Ok(val) => val,
-          Err((code, msg)) if code == 400 || code == 404 => {
+          // 仅在携带 Mcp-Session-Id 且服务端返回 404（会话过期）时重建会话重放，避免 400 或无会话时重复触发非幂等写操作
+          Err((code, msg)) if code == 404 && sid.is_some() => {
             let new_sid = http_initialize_session(&client, &binding.server, url).await?;
             if let Some(ref s) = new_sid {
               self
@@ -766,7 +867,7 @@ impl McpClientPool {
         }
       }
     };
-    Ok(format_mcp_call_result_text(&result))
+    parse_mcp_call_result(&result)
   }
 }
 
@@ -1058,7 +1159,7 @@ pub fn rainbow_core_mcp_tools_to_mcp_list() -> Vec<Value> {
           "account_uuid": { "type": "string", "description": "可选，精确指定账号 UUID。" },
           "alias": { "type": "string", "description": "可选，按账号别名匹配。" },
           "provider_id": { "type": "string", "description": "可选，按平台筛选。" },
-          "only_low_or_limited": { "type": "boolean", "description": "可选，为 true 时仅返回低额（>=80% 已用）或已限额/冷却账号。" }
+          "only_low_or_limited": { "type": "boolean", "description": "可选，为 true 时仅返回低额（剩余 <=15% / 已用 >=85%）或已限额/冷却账号。" }
         }
       }
     }),
@@ -1227,26 +1328,88 @@ fn account_matches_filters(
   true
 }
 
+struct McpQuotaMetrics {
+  eval: crate::session_manager::AccountQuotaEval,
+  video_cooldown_active: bool,
+  used_pct: Option<u8>,
+  remaining_pct: Option<u8>,
+  quota_status: &'static str,
+}
+
+fn derive_mcp_quota_metrics(acc: &AccountRecord, now_ms: u64) -> McpQuotaMetrics {
+  let eval = crate::session_manager::evaluate_account_quota(acc);
+  let video_cooldown_active = acc
+    .video_quota_cooldown_until_ms
+    .is_some_and(|until| until > now_ms);
+  let has_quota_info = acc.quota_detail.is_some()
+    || acc.quota_percent.is_some()
+    || acc
+      .quota_text
+      .as_deref()
+      .is_some_and(|s| !s.trim().is_empty());
+
+  let detail_has_numeric = acc.quota_detail.as_ref().is_some_and(|d| {
+    let extra_is_cap = d.extra_label.as_deref().is_some_and(|lbl| {
+      let lower = lbl.to_ascii_lowercase();
+      lbl.contains('月')
+        || lbl.contains('周')
+        || lower.contains("monthly")
+        || lower.contains("weekly")
+    });
+    if extra_is_cap {
+      d.plan_used_percent.is_some() || d.extra_used_percent.is_some()
+    } else {
+      let plan_depleted_like = d.plan_used_percent.is_some_and(|p| p >= 100)
+        || d.plan_value.contains("用尽")
+        || d.plan_value.contains("耗尽")
+        || d.plan_value.contains("已限额")
+        || d.plan_value.contains("DEPLETED");
+      if plan_depleted_like {
+        d.extra_used_percent.is_some()
+      } else {
+        d.plan_used_percent.is_some()
+      }
+    }
+  });
+
+  // AccountRecord.quota_percent 全仓权威语义为「剩余百分比」（100=满额，0=用尽）
+  let used_pct = if eval.depleted {
+    Some(100)
+  } else if detail_has_numeric {
+    Some(eval.effective_used_pct.min(100))
+  } else {
+    acc
+      .quota_percent
+      .map(|rem| 100u8.saturating_sub(rem.min(100)))
+  };
+  let remaining_pct = used_pct.map(|u| 100u8.saturating_sub(u.min(100)));
+
+  let quota_status = if video_cooldown_active || eval.depleted {
+    "limited"
+  } else if !eval.sticky_ok {
+    "low"
+  } else if has_quota_info {
+    "healthy"
+  } else {
+    "unknown"
+  };
+
+  McpQuotaMetrics {
+    eval,
+    video_cooldown_active,
+    used_pct,
+    remaining_pct,
+    quota_status,
+  }
+}
+
 pub fn build_account_quota_json(acc: &AccountRecord, provider_name: &str, now_ms: u64) -> Value {
   let auth_state = match acc.auth_state {
     AuthState::Authenticated => "logged_in",
     AuthState::LoggedOut => "logged_out",
     AuthState::Unknown => "unknown",
   };
-  let video_cooldown_active = acc
-    .video_quota_cooldown_until_ms
-    .is_some_and(|until| until > now_ms);
-  let used_pct = acc.quota_percent;
-  let remaining_pct = used_pct.map(|u| 100u8.saturating_sub(u.min(100)));
-  let quota_status = if video_cooldown_active || used_pct.is_some_and(|u| u >= 100) {
-    "limited"
-  } else if used_pct.is_some_and(|u| u >= 80) {
-    "low"
-  } else if used_pct.is_some() || acc.quota_text.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-    "healthy"
-  } else {
-    "unknown"
-  };
+  let metrics = derive_mcp_quota_metrics(acc, now_ms);
   let quota_detail = acc
     .quota_detail
     .as_ref()
@@ -1258,13 +1421,13 @@ pub fn build_account_quota_json(acc: &AccountRecord, provider_name: &str, now_ms
     "alias": acc.alias,
     "group_name": acc.group_name,
     "auth_state": auth_state,
-    "quota_status": quota_status,
+    "quota_status": metrics.quota_status,
     "quota_text": acc.quota_text.clone().unwrap_or_default(),
-    "quota_used_percent": used_pct,
-    "quota_remaining_percent": remaining_pct,
+    "quota_used_percent": metrics.used_pct,
+    "quota_remaining_percent": metrics.remaining_pct,
     "quota_detail": quota_detail,
     "video_quota_cooldown_until_ms": acc.video_quota_cooldown_until_ms,
-    "video_cooldown_active": video_cooldown_active,
+    "video_cooldown_active": metrics.video_cooldown_active,
   })
 }
 
@@ -1283,9 +1446,7 @@ pub fn build_account_health_json(
     AuthState::LoggedOut => "logged_out",
     AuthState::Unknown => "unknown",
   };
-  let video_cooldown_active = acc
-    .video_quota_cooldown_until_ms
-    .is_some_and(|until| until > now_ms);
+  let metrics = derive_mcp_quota_metrics(acc, now_ms);
   let cookie_status = if acc.cookie_session_only {
     "session_only"
   } else if let Some(exp) = acc.cookie_expires_at_ms {
@@ -1312,9 +1473,9 @@ pub fn build_account_health_json(
   } else if cookie_status == "expiring_soon" {
     issues.push("cookie_expiring_soon");
   }
-  if video_cooldown_active || acc.quota_percent.is_some_and(|u| u >= 100) {
+  if metrics.quota_status == "limited" {
     issues.push("quota_limited");
-  } else if acc.quota_percent.is_some_and(|u| u >= 80) {
+  } else if metrics.quota_status == "low" {
     issues.push("quota_low");
   }
   if let Some(ph) = proxy_health {
@@ -1368,8 +1529,9 @@ pub fn build_account_health_json(
     "is_active": is_active,
     "is_warm": is_warm,
     "lightweight_chat": acc.lightweight_chat,
-    "quota_used_percent": acc.quota_percent,
-    "video_cooldown_active": video_cooldown_active,
+    "quota_used_percent": metrics.used_pct,
+    "quota_remaining_percent": metrics.remaining_pct,
+    "video_cooldown_active": metrics.video_cooldown_active,
     "page_error": page_error,
     "proxy_configured": proxy_configured,
     "proxy_pool_name": proxy_pool_name,
@@ -1388,6 +1550,7 @@ fn sanitize_account_for_mcp(acc: &AccountRecord, provider_name: &str) -> Value {
     .quota_text
     .clone()
     .unwrap_or_default();
+  let metrics = derive_mcp_quota_metrics(acc, now_epoch_ms());
   let quota_detail = acc.quota_detail.as_ref().map(|d| serde_json::to_value(d).unwrap_or(Value::Null));
   json!({
     "provider_id": pid,
@@ -1397,18 +1560,21 @@ fn sanitize_account_for_mcp(acc: &AccountRecord, provider_name: &str) -> Value {
     "group_name": acc.group_name,
     "auth_state": auth_state,
     "quota_summary": quota_summary,
-    "quota_percent": acc.quota_percent,
+    "quota_percent": metrics.remaining_pct.or(acc.quota_percent),
+    "quota_remaining_percent": metrics.remaining_pct,
+    "quota_used_percent": metrics.used_pct,
     "quota_detail": quota_detail,
     "supports_direct_chat": supports_direct_chat_provider(pid),
     "capabilities": account_capabilities_for_provider(pid),
   })
 }
 
-fn resolve_target_account<'a>(
+fn resolve_target_account_at<'a>(
   accounts: &'a [AccountRecord],
   account_uuid: Option<&str>,
   alias: Option<&str>,
   provider_id: Option<&str>,
+  now_ms: u64,
 ) -> Result<&'a AccountRecord, String> {
   if let Some(uid) = account_uuid.map(str::trim).filter(|s| !s.is_empty()) {
     return accounts
@@ -1433,7 +1599,7 @@ fn resolve_target_account<'a>(
       .find(|a| a.alias.to_lowercase().contains(&lower))
       .ok_or_else(|| format!("未找到别名匹配「{name}」的账号"));
   }
-  let mut candidates: Vec<&AccountRecord> = accounts
+  let mut candidates: Vec<(&AccountRecord, McpQuotaMetrics)> = accounts
     .iter()
     .filter(|a| supports_direct_chat_provider(a.provider_id.as_str()))
     .filter(|a| {
@@ -1444,16 +1610,27 @@ fn resolve_target_account<'a>(
         .unwrap_or(true)
     })
     .filter(|a| a.auth_state != AuthState::LoggedOut)
+    .map(|a| (a, derive_mcp_quota_metrics(a, now_ms)))
+    .filter(|(_, m)| !m.eval.depleted)
     .collect();
   if candidates.is_empty() {
-    return Err("未找到可用的在线账号，请先在叠号中登录账号".to_string());
+    return Err("未找到可用且额度未耗尽的在线账号，请先在叠号中登录或检查账号额度".to_string());
   }
-  candidates.sort_by_key(|a| {
+  candidates.sort_by_key(|(a, m)| {
     let online_rank = if a.auth_state == AuthState::Authenticated { 0u8 } else { 1u8 };
-    let used_pct = a.quota_percent.unwrap_or(50);
-    (online_rank, used_pct)
+    let cooldown_rank = if m.video_cooldown_active { 1u8 } else { 0u8 };
+    (online_rank, cooldown_rank, m.eval.tier, m.eval.effective_used_pct)
   });
-  Ok(candidates[0])
+  Ok(candidates[0].0)
+}
+
+fn resolve_target_account<'a>(
+  accounts: &'a [AccountRecord],
+  account_uuid: Option<&str>,
+  alias: Option<&str>,
+  provider_id: Option<&str>,
+) -> Result<&'a AccountRecord, String> {
+  resolve_target_account_at(accounts, account_uuid, alias, provider_id, now_epoch_ms())
 }
 
 fn load_local_attachments_for_mcp(
@@ -2404,6 +2581,57 @@ pub fn strip_brain_dispatch_blocks_for_display(text: &str) -> String {
 type PendingWriteConfirmMap =
   Arc<StdMutex<HashMap<String, (PendingMcpWriteConfirmation, oneshot::Sender<bool>)>>>;
 
+struct PendingConfirmGuard {
+  pending: PendingWriteConfirmMap,
+  app: AppHandle,
+  confirmation_id: String,
+  active: bool,
+}
+
+impl Drop for PendingConfirmGuard {
+  fn drop(&mut self) {
+    if !self.active {
+      return;
+    }
+    let removed = self
+      .pending
+      .lock()
+      .ok()
+      .and_then(|mut guard| guard.remove(&self.confirmation_id))
+      .is_some();
+    if removed {
+      let mut list: Vec<PendingMcpWriteConfirmation> = self
+        .pending
+        .lock()
+        .map(|g| g.values().map(|(item, _)| item.clone()).collect())
+        .unwrap_or_default();
+      list.sort_by_key(|item| item.created_at_ms);
+      let _ = self.app.emit("mcp-write-confirmations-changed", &list);
+    }
+  }
+}
+
+struct WriteTargetGuard {
+  targets: Arc<StdMutex<HashSet<String>>>,
+  key: String,
+}
+
+impl Drop for WriteTargetGuard {
+  fn drop(&mut self) {
+    if let Ok(mut guard) = self.targets.lock() {
+      guard.remove(&self.key);
+    }
+  }
+}
+
+struct AbortOnDrop(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+  fn drop(&mut self) {
+    self.0.abort();
+  }
+}
+
 pub struct LocalMcpServerRuntime {
   config: StdMutex<LocalMcpServerConfig>,
   running: AtomicBool,
@@ -2413,6 +2641,8 @@ pub struct LocalMcpServerRuntime {
   lifecycle_lock: tokio::sync::Mutex<()>,
   mcp_tasks: LocalMcpTaskMap,
   pending_confirmations: PendingWriteConfirmMap,
+  recent_confirm_rejects: StdMutex<HashMap<String, VecDeque<Instant>>>,
+  in_flight_write_targets: Arc<StdMutex<HashSet<String>>>,
   audit_log: Arc<StdMutex<VecDeque<McpAuditLogEntry>>>,
 }
 
@@ -2424,6 +2654,7 @@ impl LocalMcpServerRuntime {
     if initial_cfg.token.trim().is_empty() {
       initial_cfg.token = generate_bridge_token();
     }
+    CONFIGURED_LOCAL_MCP_PORT.store(initial_cfg.port, Ordering::Relaxed);
     Arc::new(Self {
       config: StdMutex::new(initial_cfg),
       running: AtomicBool::new(false),
@@ -2433,6 +2664,8 @@ impl LocalMcpServerRuntime {
       lifecycle_lock: tokio::sync::Mutex::new(()),
       mcp_tasks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
       pending_confirmations: Arc::new(StdMutex::new(HashMap::new())),
+      recent_confirm_rejects: StdMutex::new(HashMap::new()),
+      in_flight_write_targets: Arc::new(StdMutex::new(HashSet::new())),
       audit_log: Arc::new(StdMutex::new(VecDeque::with_capacity(MCP_AUDIT_LOG_MAX))),
     })
   }
@@ -2533,6 +2766,64 @@ impl LocalMcpServerRuntime {
     Ok(remaining)
   }
 
+  fn is_confirm_throttled(&self, key: &str) -> bool {
+    let now = Instant::now();
+    let window = Duration::from_secs(MCP_CONFIRM_REJECT_WINDOW_SECS);
+    let cooldown = Duration::from_secs(MCP_CONFIRM_REJECT_COOLDOWN_SECS);
+    let Ok(mut map) = self.recent_confirm_rejects.lock() else {
+      return false;
+    };
+    let Some(q) = map.get_mut(key) else {
+      return false;
+    };
+    while q.front().is_some_and(|t| now.duration_since(*t) > window) {
+      q.pop_front();
+    }
+    if q.is_empty() {
+      map.remove(key);
+      return false;
+    }
+    q.len() >= MCP_CONFIRM_REJECT_LIMIT
+      && q.back().is_some_and(|t| now.duration_since(*t) < cooldown)
+  }
+
+  fn record_confirm_reject(&self, key: &str) {
+    let now = Instant::now();
+    let window = Duration::from_secs(MCP_CONFIRM_REJECT_WINDOW_SECS);
+    if let Ok(mut map) = self.recent_confirm_rejects.lock() {
+      let q = map.entry(key.to_string()).or_default();
+      while q.front().is_some_and(|t| now.duration_since(*t) > window) {
+        q.pop_front();
+      }
+      q.push_back(now);
+    }
+  }
+
+  fn clear_confirm_rejects(&self, key: &str) {
+    if let Ok(mut map) = self.recent_confirm_rejects.lock() {
+      map.remove(key);
+    }
+  }
+
+  fn acquire_write_target_guard(&self, key: String) -> Result<WriteTargetGuard, String> {
+    let mut guard = self
+      .in_flight_write_targets
+      .lock()
+      .map_err(|_| "写操作并发状态异常".to_string())?;
+    if guard.len() >= MCP_MAX_CONCURRENT_WRITES {
+      return Err(format!(
+        "本地 MCP 并发写操作已达上限（{MCP_MAX_CONCURRENT_WRITES}），请等待当前操作完成后再试"
+      ));
+    }
+    if !guard.insert(key.clone()) {
+      return Err("检测到对同一目标的递归或重入 MCP 写操作调用，已拦截防止死循环".to_string());
+    }
+    Ok(WriteTargetGuard {
+      targets: Arc::clone(&self.in_flight_write_targets),
+      key,
+    })
+  }
+
   pub async fn request_write_confirmation(
     &self,
     app: &AppHandle,
@@ -2542,10 +2833,27 @@ impl LocalMcpServerRuntime {
     summary: String,
     targets: Vec<String>,
     content_preview: Option<String>,
+    mut client_disconnected: Option<watch::Receiver<bool>>,
   ) -> Result<(), String> {
     if !self.require_write_confirmation() {
       self.record_audit(tool_name, true, "auto", summary);
       return Ok(());
+    }
+    if client_disconnected.as_ref().is_some_and(|rx| *rx.borrow()) {
+      self.record_audit(tool_name, true, "cancelled", format!("{summary}（客户端已断连）"));
+      return Err("MCP 客户端已断开连接，写操作确认已自动取消".to_string());
+    }
+    let throttle_key = format!("{tool_name}::{}", targets.join("|"));
+    if self.is_confirm_throttled(&throttle_key) {
+      self.record_audit(
+        tool_name,
+        true,
+        "throttled",
+        format!("{summary}（短时间多次拒绝或超时已限流）"),
+      );
+      return Err(
+        "该 MCP 写操作短时间内已被连续拒绝或超时多次，已触发防循环熔断，请稍后再试".to_string(),
+      );
     }
     let confirmation_id = format!("mcp_cfm_{}", uuid::Uuid::new_v4().simple());
     let created_at_ms = now_epoch_ms();
@@ -2556,45 +2864,91 @@ impl LocalMcpServerRuntime {
       risk_level: risk_level.to_string(),
       title,
       summary: summary.clone(),
-      targets,
-      content_preview,
+      targets: targets.clone(),
+      content_preview: content_preview.clone(),
       created_at_ms,
       expires_at_ms,
     };
     let (tx, rx) = oneshot::channel::<bool>();
-    if let Ok(mut guard) = self.pending_confirmations.lock() {
+    {
+      let mut guard = self
+        .pending_confirmations
+        .lock()
+        .map_err(|_| "确认队列状态异常".to_string())?;
+      if guard.values().any(|(existing, _)| {
+        existing.tool_name == tool_name
+          && existing.targets == targets
+          && existing.content_preview == content_preview
+      }) {
+        return Err("相同的 MCP 写操作确认请求已在等待处理中，请先处理当前弹窗".to_string());
+      }
+      if guard.len() >= MCP_MAX_PENDING_CONFIRMATIONS {
+        return Err(format!(
+          "待处理的 MCP 写操作确认队列已达上限（{MCP_MAX_PENDING_CONFIRMATIONS} 条），请先处理后再试"
+        ));
+      }
       guard.insert(confirmation_id.clone(), (item, tx));
     }
+    let mut pending_guard = PendingConfirmGuard {
+      pending: Arc::clone(&self.pending_confirmations),
+      app: app.clone(),
+      confirmation_id: confirmation_id.clone(),
+      active: true,
+    };
     self.emit_pending_confirmations(app);
 
-    let wait_res = tokio::time::timeout(
-      Duration::from_secs(MCP_WRITE_CONFIRM_TIMEOUT_SECS),
-      rx,
-    )
-    .await;
+    let wait_res = tokio::select! {
+      res = tokio::time::timeout(
+        Duration::from_secs(MCP_WRITE_CONFIRM_TIMEOUT_SECS),
+        rx,
+      ) => Some(res),
+      _ = async {
+        if let Some(ref mut disc_rx) = client_disconnected {
+          if *disc_rx.borrow() {
+            return;
+          }
+          while disc_rx.changed().await.is_ok() {
+            if *disc_rx.borrow() {
+              return;
+            }
+          }
+        }
+        std::future::pending::<()>().await
+      } => None,
+    };
 
     match wait_res {
-      Ok(Ok(true)) => {
+      Some(Ok(Ok(true))) => {
+        pending_guard.active = false;
+        self.clear_confirm_rejects(&throttle_key);
         self.record_audit(tool_name, true, "allowed", summary);
         Ok(())
       }
-      Ok(Ok(false)) => {
+      Some(Ok(Ok(false))) => {
+        pending_guard.active = false;
+        self.record_confirm_reject(&throttle_key);
         self.record_audit(tool_name, true, "denied", summary);
         Err("用户已拒绝本次本地 MCP 写操作确认".to_string())
       }
-      Ok(Err(_)) => {
+      Some(Ok(Err(_))) => {
+        drop(pending_guard);
+        self.record_confirm_reject(&throttle_key);
         self.record_audit(tool_name, true, "denied", format!("{summary}（确认通道关闭）"));
         Err("本地 MCP 写操作确认已取消".to_string())
       }
-      Err(_) => {
-        if let Ok(mut guard) = self.pending_confirmations.lock() {
-          guard.remove(&confirmation_id);
-        }
-        self.emit_pending_confirmations(app);
+      Some(Err(_)) => {
+        drop(pending_guard);
+        self.record_confirm_reject(&throttle_key);
         self.record_audit(tool_name, true, "timeout", summary);
         Err(format!(
           "等待 Rainbow 客户端人工确认超时（{MCP_WRITE_CONFIRM_TIMEOUT_SECS} 秒），写操作已自动取消"
         ))
+      }
+      None => {
+        drop(pending_guard);
+        self.record_confirm_reject(&throttle_key);
+        self.record_audit(tool_name, true, "cancelled", format!("{summary}（客户端已断连）"));
+        Err("MCP 客户端已断开连接，写操作确认已自动取消".to_string())
       }
     }
   }
@@ -2610,6 +2964,7 @@ impl LocalMcpServerRuntime {
         let _ = tx.send(false);
       }
     }
+    ACTIVE_LOCAL_MCP_PORT.store(0, Ordering::Relaxed);
     self.running.store(false, Ordering::SeqCst);
   }
 
@@ -2621,6 +2976,7 @@ impl LocalMcpServerRuntime {
   ) {
     let _guard = self.lifecycle_lock.lock().await;
     self.stop();
+    self.emit_pending_confirmations(&app);
     if let Some(prev) = self.server_handle.lock().await.take() {
       let _ = tokio::time::timeout(Duration::from_millis(600), prev).await;
     }
@@ -2630,6 +2986,7 @@ impl LocalMcpServerRuntime {
     if next_cfg.token.trim().is_empty() {
       next_cfg.token = generate_bridge_token();
     }
+    CONFIGURED_LOCAL_MCP_PORT.store(next_cfg.port, Ordering::Relaxed);
     if let Ok(mut g) = self.config.lock() {
       *g = next_cfg.clone();
     }
@@ -2639,7 +2996,8 @@ impl LocalMcpServerRuntime {
     if !next_cfg.enabled {
       return;
     }
-    let bind_addr = format!("127.0.0.1:{}", next_cfg.port);
+    let bound_port = next_cfg.port;
+    let bind_addr = format!("127.0.0.1:{bound_port}");
     let listener = match TcpListener::bind(&bind_addr).await {
       Ok(l) => l,
       Err(err) => {
@@ -2654,6 +3012,7 @@ impl LocalMcpServerRuntime {
     if let Ok(mut sg) = self.server_stop.lock() {
       *sg = Some(stop_tx);
     }
+    ACTIVE_LOCAL_MCP_PORT.store(bound_port, Ordering::Relaxed);
     self.running.store(true, Ordering::SeqCst);
     let rt = Arc::clone(self);
     let expected_token = next_cfg.token.clone();
@@ -2684,14 +3043,30 @@ impl LocalMcpServerRuntime {
           }
         }
       }
+      let _ = ACTIVE_LOCAL_MCP_PORT.compare_exchange(
+        bound_port,
+        0,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+      );
       rt.running.store(false, Ordering::SeqCst);
     });
     *self.server_handle.lock().await = Some(handle);
   }
 }
 
-async fn write_http_response(
-  stream: &mut TcpStream,
+async fn wait_tcp_client_disconnect<R: AsyncRead + Unpin>(reader: &mut R) {
+  let mut buf = [0u8; 64];
+  loop {
+    match reader.read(&mut buf).await {
+      Ok(0) | Err(_) => return,
+      Ok(_) => continue,
+    }
+  }
+}
+
+async fn write_http_response<W: AsyncWrite + Unpin>(
+  stream: &mut W,
   status: &str,
   body: &str,
 ) -> Result<(), std::io::Error> {
@@ -2705,7 +3080,9 @@ async fn write_http_response(
   stream.flush().await
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
+async fn read_http_request<R: AsyncRead + Unpin>(
+  stream: &mut R,
+) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
   let mut buf = Vec::with_capacity(4096);
   let mut tmp = [0u8; 2048];
   let header_end = loop {
@@ -2817,6 +3194,7 @@ async fn execute_rainbow_core_mcp_tool(
   tasks: &LocalMcpTaskMap,
   tool_name: &str,
   args: &Value,
+  client_disconnected: Option<watch::Receiver<bool>>,
 ) -> Result<Value, String> {
   match tool_name {
     "list_accounts" => {
@@ -3101,6 +3479,8 @@ async fn execute_rainbow_core_mcp_tool(
         .map(|p| p.name.clone())
         .unwrap_or_else(|| pid.clone());
 
+      let _write_target_guard =
+        runtime.acquire_write_target_guard(format!("open:{pid}:{uuid}"))?;
       runtime
         .request_write_confirmation(
           app,
@@ -3110,6 +3490,7 @@ async fn execute_rainbow_core_mcp_tool(
           format!("外部 MCP 请求切换并打开 {pname} 账号「{alias}」"),
           vec![format!("{pname} · {alias}")],
           None,
+          client_disconnected,
         )
         .await?;
 
@@ -3185,6 +3566,8 @@ async fn execute_rainbow_core_mcp_tool(
         clip_preview_text(content, 180)
       };
 
+      let _write_target_guard =
+        runtime.acquire_write_target_guard(format!("direct:{pid}:{target_uuid}"))?;
       runtime
         .request_write_confirmation(
           app,
@@ -3194,6 +3577,7 @@ async fn execute_rainbow_core_mcp_tool(
           format!("外部 MCP 请求向 {pname} 账号「{target_alias}」发送消息"),
           vec![format!("{pname} · {target_alias}")],
           Some(preview),
+          client_disconnected,
         )
         .await?;
 
@@ -3368,6 +3752,8 @@ async fn execute_rainbow_core_mcp_tool(
         clip_preview_text(content, 180)
       };
 
+      let _write_target_guard =
+        runtime.acquire_write_target_guard("broadcast:all".to_string())?;
       runtime
         .request_write_confirmation(
           app,
@@ -3377,6 +3763,7 @@ async fn execute_rainbow_core_mcp_tool(
           format!("外部 MCP 请求向 {} 个账号群发消息", resolved.len()),
           target_labels,
           Some(preview),
+          client_disconnected,
         )
         .await?;
 
@@ -3477,14 +3864,15 @@ async fn execute_rainbow_core_mcp_tool(
 }
 
 async fn handle_local_mcp_http(
-  mut stream: TcpStream,
+  stream: TcpStream,
   app: tauri::AppHandle,
   mgr: Arc<SessionManager>,
   runtime: Arc<LocalMcpServerRuntime>,
   expected_token: &str,
   tasks: LocalMcpTaskMap,
 ) -> Result<(), String> {
-  let (req_line, headers, body) = read_http_request(&mut stream).await?;
+  let (mut read_half, mut write_half) = stream.into_split();
+  let (req_line, headers, body) = read_http_request(&mut read_half).await?;
   let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
   let presented_token = auth_header
     .strip_prefix("Bearer ")
@@ -3492,12 +3880,12 @@ async fn handle_local_mcp_http(
     .map(str::trim)
     .unwrap_or("");
   if expected_token.is_empty() || !constant_time_eq(presented_token, expected_token) {
-    let _ = write_http_response(&mut stream, "401 Unauthorized", r#"{"error":"unauthorized"}"#).await;
+    let _ = write_http_response(&mut write_half, "401 Unauthorized", r#"{"error":"unauthorized"}"#).await;
     return Ok(());
   }
   if req_line.starts_with("GET ") {
     let _ = write_http_response(
-      &mut stream,
+      &mut write_half,
       "200 OK",
       &json!({ "ok": true, "server": "rainbow-desktop", "protocol": "mcp-jsonrpc-2.0" }).to_string(),
     )
@@ -3508,7 +3896,7 @@ async fn handle_local_mcp_http(
     Ok(v) => v,
     Err(err) => {
       let _ = write_http_response(
-        &mut stream,
+        &mut write_half,
         "400 Bad Request",
         &json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32700, "message": err.to_string() } }).to_string(),
       )
@@ -3522,7 +3910,7 @@ async fn handle_local_mcp_http(
   let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
 
   if method == "notifications/initialized" || id.is_null() {
-    let _ = write_http_response(&mut stream, "202 Accepted", "{}").await;
+    let _ = write_http_response(&mut write_half, "202 Accepted", "{}").await;
     return Ok(());
   }
 
@@ -3547,10 +3935,25 @@ async fn handle_local_mcp_http(
       })
     }
     "tools/call" => {
+      let (disconnect_tx, disconnect_rx) = watch::channel(false);
+      let _disconnect_watcher = AbortOnDrop(tauri::async_runtime::spawn(async move {
+        wait_tcp_client_disconnect(&mut read_half).await;
+        let _ = disconnect_tx.send(true);
+      }));
       let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
       let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
       if is_rainbow_core_mcp_tool(tool_name) {
-        match execute_rainbow_core_mcp_tool(&app, &mgr, &runtime, &tasks, tool_name, &tool_args).await {
+        match execute_rainbow_core_mcp_tool(
+          &app,
+          &mgr,
+          &runtime,
+          &tasks,
+          tool_name,
+          &tool_args,
+          Some(disconnect_rx),
+        )
+        .await
+        {
           Ok(val) => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -3569,28 +3972,46 @@ async fn handle_local_mcp_http(
           }),
         }
       } else if tool_name.starts_with("diehao_") {
-        let confirm_gate = if is_mcp_write_tool(tool_name) {
-          let preview = tool_args
-            .get("prompt")
-            .or_else(|| tool_args.get("content"))
+        let confirm_gate: Result<Option<WriteTargetGuard>, String> = if is_mcp_write_tool(tool_name) {
+          let target_hint = tool_args
+            .get("account_uuid")
+            .or_else(|| tool_args.get("group_id"))
+            .or_else(|| tool_args.get("alias"))
+            .or_else(|| tool_args.get("group_name"))
+            .or_else(|| tool_args.get("id"))
             .or_else(|| tool_args.get("title"))
             .and_then(|v| v.as_str())
-            .map(|s| clip_preview_text(s, 160));
-          let summary = summarize_brain_orchestration_tool(tool_name, &tool_args);
-          runtime
-            .request_write_confirmation(
-              &app,
-              tool_name,
-              "write",
-              format!("执行本地 MCP 写工具：{tool_name}"),
-              summary,
-              vec![tool_name.to_string()],
-              preview,
-            )
-            .await
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+          match runtime.acquire_write_target_guard(format!("diehao:{tool_name}:{target_hint}")) {
+            Err(err) => Err(err),
+            Ok(write_guard) => {
+              let preview = tool_args
+                .get("prompt")
+                .or_else(|| tool_args.get("content"))
+                .or_else(|| tool_args.get("title"))
+                .and_then(|v| v.as_str())
+                .map(|s| clip_preview_text(s, 160));
+              let summary = summarize_brain_orchestration_tool(tool_name, &tool_args);
+              runtime
+                .request_write_confirmation(
+                  &app,
+                  tool_name,
+                  "write",
+                  format!("执行本地 MCP 写工具：{tool_name}"),
+                  summary,
+                  vec![tool_name.to_string()],
+                  preview,
+                  Some(disconnect_rx),
+                )
+                .await
+                .map(|()| Some(write_guard))
+            }
+          }
         } else {
           runtime.record_audit(tool_name, false, "allowed", format!("只读调用 {tool_name}"));
-          Ok(())
+          Ok(None)
         };
         match confirm_gate {
           Err(err) => json!({
@@ -3601,7 +4022,7 @@ async fn handle_local_mcp_http(
               "isError": true
             }
           }),
-          Ok(()) => match execute_diehao_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
+          Ok(_write_guard) => match execute_diehao_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
             Ok(val) => json!({
               "jsonrpc": "2.0",
               "id": id,
@@ -3688,7 +4109,7 @@ async fn handle_local_mcp_http(
     }),
   };
 
-  let _ = write_http_response(&mut stream, "200 OK", &reply.to_string()).await;
+  let _ = write_http_response(&mut write_half, "200 OK", &reply.to_string()).await;
   Ok(())
 }
 
@@ -3777,8 +4198,8 @@ mod tests {
       proxy_session_nonce: Some("secret-nonce".to_string()),
       timezone: None,
       avatar_url: None,
-      quota_text: Some("80%".to_string()),
-      quota_percent: Some(20),
+      quota_text: Some("剩余 80%".to_string()),
+      quota_percent: Some(80),
       quota_detail: None,
       auth_state: AuthState::Authenticated,
       auth_updated_at_ms: 0,
@@ -3797,6 +4218,9 @@ mod tests {
     assert!(!raw.contains("secret-nonce"));
     assert_eq!(clean["account_uuid"], "u-123");
     assert_eq!(clean["auth_state"], "logged_in");
+    assert_eq!(clean["quota_percent"], 80);
+    assert_eq!(clean["quota_remaining_percent"], 80);
+    assert_eq!(clean["quota_used_percent"], 20);
   }
 
   #[test]
@@ -3966,7 +4390,8 @@ done
       timezone: None,
       avatar_url: None,
       quota_text: Some("余 15%".to_string()),
-      quota_percent: Some(85),
+      // 全仓权威语义：quota_percent 为剩余百分比（15 = 剩余 15%，已用 85%）
+      quota_percent: Some(15),
       quota_detail: None,
       auth_state: AuthState::Authenticated,
       auth_updated_at_ms: 1_700_000_000_000,
@@ -3979,6 +4404,7 @@ done
     };
     let q = build_account_quota_json(&acc, "Muse", 1_700_000_000_000);
     assert_eq!(q["quota_status"], "low");
+    assert_eq!(q["quota_used_percent"], 85);
     assert_eq!(q["quota_remaining_percent"], 15);
     assert!(!q.to_string().contains("supersecret"));
     assert!(!q.to_string().contains("nonce-secret"));
@@ -3994,11 +4420,153 @@ done
       None,
     );
     assert_eq!(h["health_status"], "warning");
+    assert_eq!(h["quota_used_percent"], 85);
+    assert_eq!(h["quota_remaining_percent"], 15);
+    assert!(h["issues"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|v| v == "quota_low"));
     assert_eq!(h["proxy_configured"], true);
     assert_eq!(h["proxy_pool_name"], "美西住宅池");
     let raw = h.to_string();
     assert!(!raw.contains("supersecret"));
     assert!(!raw.contains("nonce-secret"));
     assert!(!raw.contains("hidden@example.com"));
+  }
+
+  #[test]
+  fn pending_mcp_write_confirmation_serializes_camel_case() {
+    let item = PendingMcpWriteConfirmation {
+      confirmation_id: "mcp_cfm_1".to_string(),
+      tool_name: "send_message".to_string(),
+      risk_level: "write".to_string(),
+      title: "发送消息".to_string(),
+      summary: "摘要".to_string(),
+      targets: vec!["Muse · 1号".to_string()],
+      content_preview: Some("你好".to_string()),
+      created_at_ms: 1_700_000_000_000,
+      expires_at_ms: 1_700_000_060_000,
+    };
+    let val = serde_json::to_value(&item).expect("serialize PendingMcpWriteConfirmation");
+    assert_eq!(val["confirmationId"], "mcp_cfm_1");
+    assert_eq!(val["toolName"], "send_message");
+    assert_eq!(val["riskLevel"], "write");
+    assert_eq!(val["contentPreview"], "你好");
+    assert_eq!(val["createdAtMs"], 1_700_000_000_000_u64);
+    assert_eq!(val["expiresAtMs"], 1_700_000_060_000_u64);
+    assert!(val.get("confirmation_id").is_none());
+    assert!(val.get("expires_at_ms").is_none());
+    let roundtrip: PendingMcpWriteConfirmation =
+      serde_json::from_value(val).expect("deserialize camelCase");
+    assert_eq!(roundtrip, item);
+  }
+
+  #[test]
+  fn parse_mcp_call_result_rejects_is_error_and_aligns_timeouts_and_loopback_guard() {
+    let denied = json!({
+      "content": [{ "type": "text", "text": "用户已拒绝本次本地 MCP 写操作确认" }],
+      "isError": true
+    });
+    let err = parse_mcp_call_result(&denied).expect_err("isError=true must return Err");
+    assert!(err.contains("用户已拒绝"));
+    assert!(is_mcp_confirmation_rejected_or_timed_out(&err));
+
+    let timed_out = json!({
+      "content": [{ "type": "text", "text": "等待 Rainbow 客户端人工确认超时（60 秒），写操作已自动取消" }],
+      "isError": true
+    });
+    let err2 = parse_mcp_call_result(&timed_out).expect_err("timeout must return Err");
+    assert!(is_mcp_confirmation_rejected_or_timed_out(&err2));
+
+    let ok_val = json!({
+      "content": [{ "type": "text", "text": "ok" }],
+      "isError": false
+    });
+    assert_eq!(parse_mcp_call_result(&ok_val).unwrap(), "ok");
+
+    assert!(
+      MCP_CALL_TIMEOUT.as_secs() >= MCP_WRITE_CONFIRM_TIMEOUT_SECS,
+      "MCP_CALL_TIMEOUT must be >= MCP_WRITE_CONFIRM_TIMEOUT_SECS"
+    );
+    assert!(is_local_mcp_loopback_url("http://127.0.0.1:19732/mcp", 19732));
+    assert!(is_local_mcp_loopback_url("http://localhost:19732/mcp", 19732));
+    assert!(is_local_mcp_loopback_url("http://[::1]:19732/mcp", 19732));
+    assert!(!is_local_mcp_loopback_url("http://127.0.0.1:3000/mcp", 19732));
+    assert!(!is_local_mcp_loopback_url("https://mcp.example.com:19732/mcp", 19732));
+  }
+
+  #[test]
+  fn quota_remaining_semantics_unified_across_get_quota_health_and_resolve_target() {
+    let make_acc = |uuid: &str, alias: &str, rem: Option<u8>, cooldown: Option<u64>| AccountRecord {
+      provider_id: crate::providers::ProviderId::muse(),
+      uuid: uuid.to_string(),
+      alias: alias.to_string(),
+      account_email: None,
+      group_name: None,
+      created_at_ms: 0,
+      auto_alias: false,
+      proxy_url: None,
+      proxy_via_relay: false,
+      proxy_relay_url: None,
+      proxy_skip_system_proxy: false,
+      proxy_pool_id: None,
+      proxy_pool_node_id: None,
+      proxy_session_nonce: None,
+      timezone: None,
+      avatar_url: None,
+      quota_text: rem.map(|r| format!("剩余 {r}%")),
+      quota_percent: rem,
+      quota_detail: None,
+      auth_state: AuthState::Authenticated,
+      auth_updated_at_ms: 1_700_000_000_000,
+      cookie_expires_at_ms: None,
+      cookie_session_only: false,
+      lightweight_chat: false,
+      cue_agents: vec![],
+      active_cue_agent_uid: None,
+      video_quota_cooldown_until_ms: cooldown,
+    };
+
+    let now_ms = 1_700_000_000_000;
+    let depleted = make_acc("u-0", "耗尽号", Some(0), None);
+    let low = make_acc("u-15", "低额号", Some(15), None);
+    let healthy = make_acc("u-100", "满额号", Some(100), None);
+    let cooled = make_acc("u-cool", "冷却满额号", Some(100), Some(now_ms + 60_000));
+    let unknown = make_acc("u-unk", "未知号", None, None);
+
+    let q_full = build_account_quota_json(&healthy, "Muse", now_ms);
+    assert_eq!(q_full["quota_status"], "healthy");
+    assert_eq!(q_full["quota_used_percent"], 0);
+    assert_eq!(q_full["quota_remaining_percent"], 100);
+
+    let q_zero = build_account_quota_json(&depleted, "Muse", now_ms);
+    assert_eq!(q_zero["quota_status"], "limited");
+    assert_eq!(q_zero["quota_used_percent"], 100);
+    assert_eq!(q_zero["quota_remaining_percent"], 0);
+
+    let q_unk = build_account_quota_json(&unknown, "Muse", now_ms);
+    assert_eq!(q_unk["quota_status"], "unknown");
+    assert!(q_unk["quota_used_percent"].is_null());
+    assert!(q_unk["quota_remaining_percent"].is_null());
+
+    let h_full = build_account_health_json(&healthy, "Muse", now_ms, false, false, None, None, None);
+    assert_eq!(h_full["health_status"], "healthy");
+    assert_eq!(h_full["quota_used_percent"], 0);
+    assert_eq!(h_full["quota_remaining_percent"], 100);
+
+    let h_zero = build_account_health_json(&depleted, "Muse", now_ms, false, false, None, None, None);
+    assert_eq!(h_zero["health_status"], "warning");
+    assert!(h_zero["issues"].as_array().unwrap().iter().any(|v| v == "quota_limited"));
+
+    // 自动选号必须排除 0% 耗尽号、冷却号靠后、优先挑 100% 满额号
+    let pool = [depleted.clone(), cooled, low, unknown, healthy];
+    let picked = resolve_target_account_at(&pool, None, None, Some("muse"), now_ms)
+      .expect("should pick healthy full account");
+    assert_eq!(picked.uuid, "u-100");
+
+    // 全部耗尽时自动选号应报错而非选 0% 耗尽号
+    let all_depleted = [depleted];
+    assert!(resolve_target_account_at(&all_depleted, None, None, Some("muse"), now_ms).is_err());
   }
 }
