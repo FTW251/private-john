@@ -1051,15 +1051,25 @@ where
         .unwrap_or("{}");
       let args_val: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| serde_json::json!({}));
 
-      let is_extra_tool = on_extra_tool.is_some()
-        && crate::mcp_bridge::is_brain_orchestration_tool(&tool_name);
+      let is_brain_tool = crate::mcp_bridge::is_brain_orchestration_tool(&tool_name);
+      let is_studio_tool = crate::mcp_bridge::is_studio_mcp_tool(&tool_name);
+      let is_extra_tool = on_extra_tool.is_some() && (is_brain_tool || is_studio_tool);
       let mcp_binding = if is_extra_tool {
         None
       } else {
         mcp_bindings.get(&tool_name).cloned()
       };
-      let risk = if is_extra_tool {
+      let risk = if is_brain_tool {
         DesktopToolRisk::ReadOnly
+      } else if is_studio_tool {
+        if matches!(
+          tool_name.as_str(),
+          "diehao_studio_list_projects" | "diehao_studio_get_status"
+        ) {
+          DesktopToolRisk::ReadOnly
+        } else {
+          DesktopToolRisk::Gui
+        }
       } else if mcp_binding.is_some() {
         DesktopToolRisk::Gui
       } else {
