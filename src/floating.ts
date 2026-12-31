@@ -843,12 +843,20 @@ function resolveAccountStatus(
     (e) => e.providerId === acc.providerId && e.uuid === acc.uuid
   );
   if (pageError) {
-    return {
-      tone: "danger",
-      label: t("异常"),
-      quotaLine: tBackend(pageError.message),
-      barPct: null,
-    };
+    let isProxyErr = pageError.kind === "proxy_error";
+    let cleanMsg = pageError.message.trim();
+    while (cleanMsg.startsWith("proxy:")) {
+      isProxyErr = true;
+      cleanMsg = cleanMsg.slice("proxy:".length).trim();
+    }
+    if (cleanMsg) {
+      return {
+        tone: "danger",
+        label: isProxyErr ? t("代理异常") : t("异常"),
+        quotaLine: tBackend(cleanMsg),
+        barPct: null,
+      };
+    }
   }
   if (acc.authState === "logged_out") {
     return {
