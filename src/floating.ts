@@ -1395,7 +1395,7 @@ function renderFloatingDockHtml(): string {
           class="fl-dock-pill is-minimized"
           type="button"
           data-fl-dock-restore="${escapeHtml(win.id)}"
-          title="${tHtml("恢复浮窗：{0}", t(def.title))}"
+          title="${tHtml("恢复浮窗：{0}", escapeHtml(t(def.title)))}"
         >
           <span class="fl-dock-dot" aria-hidden="true"></span>
           <span>${escapeHtml(t(def.title))}</span>
