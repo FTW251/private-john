@@ -356,29 +356,36 @@ impl SessionManager {
     let nonce = url
       .query_pairs()
       .find(|(key, _)| key == "nonce")
-      .map(|(_, v)| v.into_owned());
-    let (pending, expected_nonce) = {
+      .map(|(_, v)| v.trim().to_string())
+      .filter(|s| !s.is_empty());
+    let (pending, expected_nonce, nonce_rejected) = {
       let mut state = self.cue_login_state.lock().unwrap();
       let now = std::time::Instant::now();
       state.nonces.retain(|_, p| p.expires_at > now);
       if let Some(ref n) = nonce {
         if let Some(p) = state.nonces.remove(n.as_str()) {
-          (Some(p), Some(n.clone()))
-        } else if state.nonces.len() == 1 {
-          let only_key = state.nonces.keys().next().cloned();
-          let p = only_key.and_then(|k| state.nonces.remove(&k));
-          (p, None)
+          (Some(p), Some(n.clone()), false)
         } else {
-          (None, None)
+          // nonce 存在但不匹配任何待登录会话：直接拒绝防止登录 CSRF，不消耗也不回退到其他 pending 会话
+          (None, None, true)
         }
-      } else if state.nonces.len() == 1 {
-        let only_key = state.nonces.keys().next().cloned();
-        let p = only_key.and_then(|k| state.nonces.remove(&k));
-        (p, None)
+      } else if !state.nonces.is_empty() {
+        // 当前存在带 nonce 保护的待登录会话，拒绝剥离 nonce 的回调以防止登录 CSRF
+        (None, None, true)
       } else {
-        (None, None)
+        (None, None, false)
       }
     };
+
+    if nonce_rejected {
+      let snap = {
+        let mut locked = self.inner.lock().await;
+        locked.notice = Some("Cue 登录回调 nonce 校验失败，已拒绝本次授权回调，请在应用内重新发起登录".to_string());
+        Self::snapshot_from_locked(&locked)
+      };
+      self.emit_snapshot(app, &snap);
+      return;
+    }
 
     let fallback_uuid = if pending.is_none() {
       let locked = self.inner.lock().await;
@@ -2814,17 +2821,41 @@ impl SessionManager {
     let proxy_task = proxy_url.clone();
     tauri::async_runtime::spawn(async move {
       use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+      struct DotOauthPendingGuard {
+        mgr: Arc<SessionManager>,
+        uuid: String,
+        expected_state: String,
+      }
+      impl Drop for DotOauthPendingGuard {
+        fn drop(&mut self) {
+          if let Ok(mut guard) = self.mgr.dot_oauth_pending.lock() {
+            if guard
+              .as_ref()
+              .is_some_and(|p| p.uuid == self.uuid && p.state == self.expected_state)
+            {
+              *guard = None;
+            }
+          }
+        }
+      }
+
+      enum DotCallbackMsg {
+        Error(String, tokio::net::TcpStream),
+        Code(String, tokio::net::TcpStream),
+      }
+
+      let _pending_guard = DotOauthPendingGuard {
+        mgr: Arc::clone(&mgr_task),
+        uuid: uuid_task.clone(),
+        expected_state: expected_state.clone(),
+      };
+      let (cb_tx, mut cb_rx) = tokio::sync::mpsc::channel::<DotCallbackMsg>(8);
       let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
       loop {
-        let accept_res = tokio::select! {
+        tokio::select! {
           _ = &mut cancel_rx => break,
           _ = tokio::time::sleep_until(deadline) => {
-            {
-              let mut guard = mgr_task.dot_oauth_pending.lock().unwrap();
-              if guard.as_ref().is_some_and(|p| p.uuid == uuid_task && p.state == expected_state) {
-                *guard = None;
-              }
-            }
             let mut locked = mgr_task.inner.lock().await;
             if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
               locked.dot_browser_waiting_uuid = None;
@@ -2836,149 +2867,188 @@ impl SessionManager {
             }
             break;
           }
-          res = listener.accept() => res,
-        };
-        let Ok((mut stream, _)) = accept_res else {
-          break;
-        };
-        let mut buf = [0u8; 8192];
-        let Ok(n) = stream.read(&mut buf).await else {
-          continue;
-        };
-        if n == 0 {
-          continue;
-        }
-        let req_text = String::from_utf8_lossy(&buf[..n]);
-        let first_line = req_text.lines().next().unwrap_or("");
-        let req_target = first_line.split_whitespace().nth(1).unwrap_or("/");
-        let Ok(parsed_req) = Url::parse(&format!("http://localhost:{port}{req_target}")) else {
-          let _ = stream
-            .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nBad Request")
-            .await;
-          continue;
-        };
-        if parsed_req.path() != crate::protocol_dot::DOT_OAUTH_CALLBACK_PATH {
-          let _ = stream
-            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
-            .await;
-          continue;
-        }
-
-        let mut code_opt: Option<String> = None;
-        let mut state_opt: Option<String> = None;
-        let mut err_opt: Option<String> = None;
-        for (k, v) in parsed_req.query_pairs() {
-          if k == "code" && !v.trim().is_empty() {
-            code_opt = Some(v.trim().to_string());
-          } else if k == "state" && !v.trim().is_empty() {
-            state_opt = Some(v.trim().to_string());
-          } else if (k == "error_description" || k == "error") && !v.trim().is_empty() {
-            err_opt = Some(v.trim().to_string());
-          }
-        }
-
-        if let Some(err_msg) = err_opt {
-          let html = Self::format_dot_oauth_callback_html(
-            false,
-            "OpenAI 授权未完成",
-            &err_msg,
-          );
-          let resp = format!(
-            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(),
-            html
-          );
-          let _ = stream.write_all(resp.as_bytes()).await;
-          let _ = stream.shutdown().await;
-          let mut locked = mgr_task.inner.lock().await;
-          if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
-            locked.dot_browser_waiting_uuid = None;
-            locked.dot_oauth_authorize_url = None;
-            locked.notice = Some(format!("OpenAI 授权失败: {err_msg}"));
-            let s = Self::snapshot_from_locked(&locked);
-            drop(locked);
-            mgr_task.emit_snapshot(&app_task, &s);
-          }
-          break;
-        }
-
-        let state_ok = state_opt.as_deref() == Some(expected_state.as_str());
-        let Some(code) = code_opt.filter(|_| state_ok) else {
-          let html = Self::format_dot_oauth_callback_html(
-            false,
-            "授权校验失败",
-            "回调缺少授权码或 state 不匹配，请返回「叠号」重新发起登录。",
-          );
-          let resp = format!(
-            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(),
-            html
-          );
-          let _ = stream.write_all(resp.as_bytes()).await;
-          let _ = stream.shutdown().await;
-          continue;
-        };
-
-        let exchange_res = crate::protocol_dot::exchange_oauth_code(
-          proxy_task.as_ref(),
-          &code,
-          &verifier_task,
-          &redirect_task,
-        )
-        .await;
-        match exchange_res {
-          Ok(creds) => {
-            let html = Self::format_dot_oauth_callback_html(
-              true,
-              "授权成功，可关闭此标签页",
-              "已完成 ChatGPT Dot 凭据同步，请返回「叠号」继续对话。",
-            );
-            let resp = format!(
-              "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-              html.len(),
-              html
-            );
-            let _ = stream.write_all(resp.as_bytes()).await;
-            let _ = stream.shutdown().await;
-            {
-              let mut guard = mgr_task.dot_oauth_pending.lock().unwrap();
-              if guard.as_ref().is_some_and(|p| p.uuid == uuid_task && p.state == expected_state) {
-                *guard = None;
-              }
-            }
-            let _ = mgr_task
-              .apply_dot_oauth_credentials(
-                &app_task,
-                &uuid_task,
-                creds,
-                "ChatGPT Dot 授权登录成功",
+          res = listener.accept() => {
+            let Ok((mut stream, _)) = res else {
+              break;
+            };
+            let tx_conn = cb_tx.clone();
+            let expected_state_conn = expected_state.clone();
+            tauri::async_runtime::spawn(async move {
+              let mut buf = [0u8; 8192];
+              let read_res = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                stream.read(&mut buf),
               )
               .await;
-            break;
+              let Ok(Ok(n)) = read_res else {
+                return;
+              };
+              if n == 0 {
+                return;
+              }
+              let req_text = String::from_utf8_lossy(&buf[..n]);
+              let first_line = req_text.lines().next().unwrap_or("");
+              let req_target = first_line.split_whitespace().nth(1).unwrap_or("/");
+              let Ok(parsed_req) = Url::parse(&format!("http://localhost:{port}{req_target}")) else {
+                let _ = tokio::time::timeout(
+                  std::time::Duration::from_secs(5),
+                  stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nBad Request"),
+                )
+                .await;
+                return;
+              };
+              if parsed_req.path() != crate::protocol_dot::DOT_OAUTH_CALLBACK_PATH {
+                let _ = tokio::time::timeout(
+                  std::time::Duration::from_secs(5),
+                  stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"),
+                )
+                .await;
+                return;
+              }
+              let mut code_opt: Option<String> = None;
+              let mut state_opt: Option<String> = None;
+              let mut err_opt: Option<String> = None;
+              for (k, v) in parsed_req.query_pairs() {
+                if k == "code" && !v.trim().is_empty() {
+                  code_opt = Some(v.trim().to_string());
+                } else if k == "state" && !v.trim().is_empty() {
+                  state_opt = Some(v.trim().to_string());
+                } else if (k == "error_description" || k == "error") && !v.trim().is_empty() {
+                  err_opt = Some(v.trim().to_string());
+                }
+              }
+              if let Some(err_msg) = err_opt {
+                let _ = tx_conn.send(DotCallbackMsg::Error(err_msg, stream)).await;
+                return;
+              }
+              let state_ok = state_opt.as_deref() == Some(expected_state_conn.as_str());
+              let Some(code) = code_opt.filter(|_| state_ok) else {
+                let html = Self::format_dot_oauth_callback_html(
+                  false,
+                  "授权校验失败",
+                  "回调缺少授权码或 state 不匹配，请返回「叠号」重新发起登录。",
+                );
+                let resp = format!(
+                  "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                  html.len(),
+                  html
+                );
+                let _ = tokio::time::timeout(
+                  std::time::Duration::from_secs(5),
+                  async {
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                  },
+                )
+                .await;
+                return;
+              };
+              let _ = tx_conn.send(DotCallbackMsg::Code(code, stream)).await;
+            });
           }
-          Err(err) => {
-            let html = Self::format_dot_oauth_callback_html(
-              false,
-              "换取登录凭据失败",
-              &err,
-            );
-            let resp = format!(
-              "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-              html.len(),
-              html
-            );
-            let _ = stream.write_all(resp.as_bytes()).await;
-            let _ = stream.shutdown().await;
-            let mut locked = mgr_task.inner.lock().await;
-            if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
-              locked.dot_browser_waiting_uuid = None;
-              locked.dot_oauth_authorize_url = None;
-              locked.notice = Some(err);
-              let s = Self::snapshot_from_locked(&locked);
-              drop(locked);
-              mgr_task.emit_snapshot(&app_task, &s);
+          Some(msg) = cb_rx.recv() => {
+            match msg {
+              DotCallbackMsg::Error(err_msg, mut stream) => {
+                let html = Self::format_dot_oauth_callback_html(
+                  false,
+                  "OpenAI 授权未完成",
+                  &err_msg,
+                );
+                let resp = format!(
+                  "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                  html.len(),
+                  html
+                );
+                let _ = tokio::time::timeout(
+                  std::time::Duration::from_secs(5),
+                  async {
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                  },
+                )
+                .await;
+                let mut locked = mgr_task.inner.lock().await;
+                if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
+                  locked.dot_browser_waiting_uuid = None;
+                  locked.dot_oauth_authorize_url = None;
+                  locked.notice = Some(format!("OpenAI 授权失败: {err_msg}"));
+                  let s = Self::snapshot_from_locked(&locked);
+                  drop(locked);
+                  mgr_task.emit_snapshot(&app_task, &s);
+                }
+                break;
+              }
+              DotCallbackMsg::Code(code, mut stream) => {
+                let exchange_res = crate::protocol_dot::exchange_oauth_code(
+                  proxy_task.as_ref(),
+                  &code,
+                  &verifier_task,
+                  &redirect_task,
+                )
+                .await;
+                match exchange_res {
+                  Ok(creds) => {
+                    let html = Self::format_dot_oauth_callback_html(
+                      true,
+                      "授权成功，可关闭此标签页",
+                      "已完成 ChatGPT Dot 凭据同步，请返回「叠号」继续对话。",
+                    );
+                    let resp = format!(
+                      "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                      html.len(),
+                      html
+                    );
+                    let _ = tokio::time::timeout(
+                      std::time::Duration::from_secs(5),
+                      async {
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                      },
+                    )
+                    .await;
+                    let _ = mgr_task
+                      .apply_dot_oauth_credentials(
+                        &app_task,
+                        &uuid_task,
+                        creds,
+                        "ChatGPT Dot 授权登录成功",
+                      )
+                      .await;
+                    break;
+                  }
+                  Err(err) => {
+                    let html = Self::format_dot_oauth_callback_html(
+                      false,
+                      "换取登录凭据失败",
+                      &err,
+                    );
+                    let resp = format!(
+                      "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                      html.len(),
+                      html
+                    );
+                    let _ = tokio::time::timeout(
+                      std::time::Duration::from_secs(5),
+                      async {
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                      },
+                    )
+                    .await;
+                    let mut locked = mgr_task.inner.lock().await;
+                    if locked.dot_browser_waiting_uuid.as_deref() == Some(uuid_task.as_str()) {
+                      locked.dot_browser_waiting_uuid = None;
+                      locked.dot_oauth_authorize_url = None;
+                      locked.notice = Some(err);
+                      let s = Self::snapshot_from_locked(&locked);
+                      drop(locked);
+                      mgr_task.emit_snapshot(&app_task, &s);
+                    }
+                    break;
+                  }
+                }
+              }
             }
-            break;
           }
         }
       }
