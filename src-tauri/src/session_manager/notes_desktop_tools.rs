@@ -3241,7 +3241,7 @@ impl SessionManager {
 
     #[cfg(not(desktop))]
     {
-      let locked = self.inner.lock().await;
+      let mut locked = self.inner.lock().await;
       let Some(acc) = locked
         .store
         .accounts
@@ -3259,6 +3259,7 @@ impl SessionManager {
         drop(locked);
         return self.refresh_lightweight_account_status(app, key, true).await;
       }
+      Self::clear_proxy_error_locked(&mut locked, &key);
       Ok(Self::snapshot_from_locked(&locked))
     }
   }
