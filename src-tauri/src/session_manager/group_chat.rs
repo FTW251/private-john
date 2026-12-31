@@ -149,7 +149,7 @@ impl SessionManager {
     None
   }
 
-  pub(super) fn member_mention_provider_tag(provider_id: &ProviderId) -> &'static str {
+  pub(super) fn member_mention_provider_tag(provider_id: &ProviderId) -> &str {
     if provider_id.is_muse() {
       "Muse"
     } else if provider_id.is_hark() {
@@ -160,30 +160,64 @@ impl SessionManager {
       "小豆"
     } else if provider_id.is_dot() {
       "Dot"
+    } else if provider_id.is_gemini() {
+      "Gemini"
     } else if provider_id.is_api() {
       "API"
     } else if provider_id.is_cli() {
       "CLI"
     } else {
-      "AI"
+      let raw = provider_id.as_str().trim();
+      if raw.is_empty() {
+        "AI"
+      } else {
+        raw
+      }
     }
   }
 
+  pub(super) fn member_mention_provider_tags(provider_id: &ProviderId) -> Vec<&str> {
+    let mut tags = Vec::with_capacity(3);
+    let canonical = Self::member_mention_provider_tag(provider_id);
+    tags.push(canonical);
+    if provider_id.is_xiaodou() {
+      for extra in ["Xiaodou", "Doubao"] {
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(extra)) {
+          tags.push(extra);
+        }
+      }
+    } else if !provider_id.is_muse()
+      && !provider_id.is_hark()
+      && !provider_id.is_cue()
+      && !provider_id.is_dot()
+      && !provider_id.is_gemini()
+      && !provider_id.is_api()
+      && !provider_id.is_cli()
+      && !tags.iter().any(|t| t.eq_ignore_ascii_case("AI"))
+    {
+      tags.push("AI");
+    }
+    tags
+  }
+
   pub(super) fn build_member_mention_tokens(members: &[(AccountKey, String)]) -> Vec<(&AccountKey, String)> {
-    let mut out = Vec::with_capacity(members.len() * 5);
+    let mut out = Vec::with_capacity(members.len() * 6);
     for (k, alias) in members {
       let trimmed = alias.trim();
       if trimmed.is_empty() {
         continue;
       }
-      let tag = Self::member_mention_provider_tag(&k.provider_id);
       let short_id: String = k.uuid.chars().take(6).collect();
+      for tag in Self::member_mention_provider_tags(&k.provider_id) {
+        if !short_id.is_empty() {
+          out.push((k, format!("{trimmed}({tag}#{short_id})")));
+        }
+        out.push((k, format!("{trimmed}({tag})")));
+        out.push((k, format!("{tag}:{trimmed}")));
+      }
       if !short_id.is_empty() {
-        out.push((k, format!("{trimmed}({tag}#{short_id})")));
         out.push((k, format!("{trimmed}#{short_id}")));
       }
-      out.push((k, format!("{trimmed}({tag})")));
-      out.push((k, format!("{tag}:{trimmed}")));
       out.push((k, trimmed.to_string()));
     }
     out.sort_by_key(|(_, token)| std::cmp::Reverse(token.chars().count()));
@@ -2308,7 +2342,9 @@ impl SessionManager {
           let gid = group_id.clone();
           let uid = user_msg_id.clone();
           let raw_content = effective_raw_content.clone();
+          let pipeline_guard = self.enter_group_pipeline(&gid, &uid);
           tauri::async_runtime::spawn(async move {
+            let _pipeline_guard = pipeline_guard;
             mgr
               .run_group_review_pipeline(app_handle, gid, uid, raw_content, dispatch_jobs)
               .await;
@@ -2321,7 +2357,9 @@ impl SessionManager {
           let gid = group_id.clone();
           let uid = user_msg_id.clone();
           let raw_content = effective_raw_content.clone();
+          let pipeline_guard = self.enter_group_pipeline(&gid, &uid);
           tauri::async_runtime::spawn(async move {
+            let _pipeline_guard = pipeline_guard;
             mgr
               .run_group_commander_pipeline(
                 app_handle,
@@ -2343,7 +2381,9 @@ impl SessionManager {
             let gid = group_id.clone();
             let uid = user_msg_id.clone();
             let raw_content = effective_raw_content.clone();
+            let pipeline_guard = self.enter_group_pipeline(&gid, &uid);
             tauri::async_runtime::spawn(async move {
+              let _pipeline_guard = pipeline_guard;
               if order_idx > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 150))
                   .await;
@@ -2370,7 +2410,9 @@ impl SessionManager {
             let gid = group_id.clone();
             let uid = user_msg_id.clone();
             let raw_content = effective_raw_content.clone();
+            let pipeline_guard = self.enter_group_pipeline(&gid, &uid);
             tauri::async_runtime::spawn(async move {
+              let _pipeline_guard = pipeline_guard;
               if order_idx > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis((order_idx as u64) * 150))
                   .await;
@@ -2670,6 +2712,44 @@ impl SessionManager {
     Some(joined)
   }
 
+  pub(super) fn is_assistant_followup_msg(
+    group: &GroupChatRecord,
+    message: &GroupChatMessage,
+  ) -> bool {
+    message.role == "assistant"
+      && message.reply_to_id.as_deref().is_some_and(|rid| {
+        group
+          .messages
+          .iter()
+          .any(|parent| parent.id == rid && parent.role == "assistant")
+      })
+  }
+
+  pub(super) fn resolve_root_group_task_message<'a>(
+    group: &'a GroupChatRecord,
+    message: &'a GroupChatMessage,
+  ) -> &'a GroupChatMessage {
+    let mut cur = message;
+    let mut seen: HashSet<&str> = HashSet::from([cur.id.as_str()]);
+    for _ in 0..16 {
+      let Some(rid) = cur.reply_to_id.as_deref() else {
+        break;
+      };
+      let Some(parent) = group
+        .messages
+        .iter()
+        .find(|m| m.id == rid && m.role == "assistant")
+      else {
+        break;
+      };
+      if !seen.insert(parent.id.as_str()) {
+        break;
+      }
+      cur = parent;
+    }
+    cur
+  }
+
   pub(super) fn commander_worker_results(
     group: &GroupChatRecord,
     user_msg_id: &str,
@@ -2677,6 +2757,9 @@ impl SessionManager {
   ) -> Result<Vec<(String, String, Result<String, String>)>, String> {
     let mut results = Vec::new();
     for message in &group.messages {
+      if Self::is_assistant_followup_msg(group, message) {
+        continue;
+      }
       let Some(task) = message.task.as_ref().filter(|task| {
         task.kind == GroupTaskKind::CommanderWorker && task.user_msg_id == user_msg_id
           && message.hop_depth == round
@@ -2735,7 +2818,9 @@ impl SessionManager {
     let app = app.clone();
     let group_id = group_id.to_string();
     let msg_id = msg_id.to_string();
+    let pipeline_guard = self.enter_group_pipeline(&group_id, &task.user_msg_id);
     tauri::async_runtime::spawn(async move {
+      let _pipeline_guard = pipeline_guard;
       manager.run_group_commander_pipeline(
         app, group_id, task.user_msg_id, task.prompt, member, msg_id, None, Some((text, round)),
       ).await;
@@ -2763,7 +2848,7 @@ impl SessionManager {
         completed: Vec<(String, String)>,
         remaining_jobs: Vec<(usize, AccountKey, String, Option<String>, Option<ProviderId>)>,
       },
-      Commander,
+      Commander(String),
     }
     let action = {
       let locked = self.inner.lock().await;
@@ -2775,12 +2860,13 @@ impl SessionManager {
         .and_then(|group| {
           let message = group.messages.iter().find(|m| m.id == msg_id)?;
           if message.status != GroupReplyStatus::Done {
-            return Some(ResumeWorkflow::Commander);
+            return None;
           }
-          let task = message.task.as_ref()?;
+          let root_msg = Self::resolve_root_group_task_message(group, message);
+          let task = message.task.as_ref().or(root_msg.task.as_ref())?;
           if task.kind == GroupTaskKind::A2aRelay {
             return Some(ResumeWorkflow::A2a {
-              member: message.sender.clone()?,
+              member: message.sender.clone().or_else(|| root_msg.sender.clone())?,
               user_msg_id: task.user_msg_id.clone(),
               prompt: task.prompt.clone(),
               hop_depth: message.hop_depth,
@@ -2788,14 +2874,15 @@ impl SessionManager {
             });
           }
           if task.kind == GroupTaskKind::Reply
-            && Self::is_group_review_stage(message.stage_label.as_deref())
+            && (Self::is_group_review_stage(message.stage_label.as_deref())
+              || Self::is_group_review_stage(root_msg.stage_label.as_deref()))
           {
             let user_msg_id = task.user_msg_id.clone();
             let prompt = task.prompt.clone();
             let mut completed: Vec<(String, String)> = Vec::new();
             let mut remaining_jobs = Vec::new();
             for (idx, m) in group.messages.iter().enumerate() {
-              if m.role != "assistant" {
+              if m.role != "assistant" || Self::is_assistant_followup_msg(group, m) {
                 continue;
               }
               let Some(t) = m.task.as_ref() else {
@@ -2811,9 +2898,10 @@ impl SessionManager {
                 let Some(ref mk) = m.sender else {
                   continue;
                 };
+                let full_text = Self::completed_group_reply_text(group, m)?;
                 let alias = Self::resolve_member_alias_locked(&locked, mk)
                   .unwrap_or_else(|| mk.uuid.chars().take(6).collect());
-                completed.push((alias, m.content.clone()));
+                completed.push((alias, full_text));
               } else if m.status == GroupReplyStatus::Queued {
                 let Some(ref mk) = m.sender else {
                   continue;
@@ -2836,7 +2924,34 @@ impl SessionManager {
               remaining_jobs,
             });
           }
-          Some(ResumeWorkflow::Commander)
+          if task.kind == GroupTaskKind::CommanderWorker && message.hop_depth > 0 {
+            let prev_round = message.hop_depth - 1;
+            let commander_mid = group
+              .messages
+              .iter()
+              .rev()
+              .find(|m| {
+                m.status == GroupReplyStatus::Done
+                  && m.hop_depth == prev_round
+                  && m.task.as_ref().is_some_and(|t| {
+                    t.user_msg_id == task.user_msg_id
+                      && t.has_dispatch
+                      && matches!(
+                        t.kind,
+                        GroupTaskKind::CommanderPlan | GroupTaskKind::CommanderSummary
+                      )
+                  })
+              })
+              .map(|m| m.id.clone())?;
+            return Some(ResumeWorkflow::Commander(commander_mid));
+          }
+          if task.has_dispatch {
+            return Some(ResumeWorkflow::Commander(message.id.clone()));
+          }
+          if root_msg.id != message.id && root_msg.task.as_ref().is_some_and(|t| t.has_dispatch) {
+            return Some(ResumeWorkflow::Commander(root_msg.id.clone()));
+          }
+          None
         })
     };
     match action {
@@ -2847,16 +2962,17 @@ impl SessionManager {
         hop_depth,
         text,
       }) => {
-        tauri::async_runtime::spawn(Arc::clone(self).run_group_a2a_chain(
-          app.clone(),
-          group_id.to_string(),
-          member,
-          msg_id.to_string(),
-          user_msg_id,
-          prompt,
-          hop_depth,
-          Some(text),
-        ));
+        let pipeline_guard = self.enter_group_pipeline(group_id, &user_msg_id);
+        let mgr = Arc::clone(self);
+        let app_h = app.clone();
+        let gid = group_id.to_string();
+        let mid = msg_id.to_string();
+        tauri::async_runtime::spawn(async move {
+          let _pipeline_guard = pipeline_guard;
+          mgr
+            .run_group_a2a_chain(app_h, gid, member, mid, user_msg_id, prompt, hop_depth, Some(text))
+            .await;
+        });
       }
       Some(ResumeWorkflow::Review {
         user_msg_id,
@@ -2864,18 +2980,21 @@ impl SessionManager {
         completed,
         remaining_jobs,
       }) if !remaining_jobs.is_empty() => {
-        tauri::async_runtime::spawn(Arc::clone(self).run_group_review_pipeline_from(
-          app.clone(),
-          group_id.to_string(),
-          user_msg_id,
-          prompt,
-          completed,
-          remaining_jobs,
-        ));
+        let pipeline_guard = self.enter_group_pipeline(group_id, &user_msg_id);
+        let mgr = Arc::clone(self);
+        let app_h = app.clone();
+        let gid = group_id.to_string();
+        tauri::async_runtime::spawn(async move {
+          let _pipeline_guard = pipeline_guard;
+          mgr
+            .run_group_review_pipeline_from(app_h, gid, user_msg_id, prompt, completed, remaining_jobs)
+            .await;
+        });
       }
-      _ => {
-        let _ = self.continue_group_commander(app, group_id, msg_id).await;
+      Some(ResumeWorkflow::Commander(target_cmd_mid)) => {
+        let _ = self.continue_group_commander(app, group_id, &target_cmd_mid).await;
       }
+      _ => {}
     }
   }
 
@@ -3156,7 +3275,9 @@ impl SessionManager {
       let app_handle = app.clone();
       let gid = group_id.clone();
       let mid = run_msg_id;
+      let pipeline_guard = self.enter_group_pipeline(&gid, &task.user_msg_id);
       tauri::async_runtime::spawn(async move {
+        let _pipeline_guard = pipeline_guard;
         if task.kind == GroupTaskKind::CommanderPlan {
           mgr.run_group_commander_pipeline(
             app_handle, gid, task.user_msg_id, task.prompt, member_key, mid, auto_ch, None,
@@ -3426,6 +3547,9 @@ impl SessionManager {
         }
         if member_key.provider_id.is_cue() {
           return Err("Cue 使用原生协议通道，请直接点击「重试」".to_string());
+        }
+        if member_key.provider_id.is_gemini() {
+          return Err("Gemini 使用原生协议通道，请直接点击「重试」".to_string());
         }
         let member_available = Self::find_group_member_account_locked(&locked, &member_key).is_some_and(|acc| {
           acc.auth_state != AuthState::LoggedOut
@@ -3836,24 +3960,30 @@ impl SessionManager {
       let locked = self.inner.lock().await;
       let spec = resolve_provider(&member_key.provider_id);
       let group_opt = locked.store.group_chats.iter().find(|g| g.id == group_id);
-      let bound = group_opt
-        .and_then(|g| g.thread_bindings.iter().find(|tb| &tb.member == member_key))
-        .map(|tb| tb.thread_url.clone())
-        .or_else(|| {
-          if !member_key.provider_id.is_cue() {
-            return None;
-          }
-          let aid = group_opt
-            .and_then(|g| g.member_roles.iter().find(|mr| &mr.member == member_key))
-            .and_then(|mr| mr.cue_agent_uid.as_deref())?;
-          locked
-            .store
-            .accounts
-            .iter()
-            .find(|a| a.provider_id == member_key.provider_id && a.uuid == member_key.uuid)
-            .and_then(|a| a.cue_agents.iter().find(|p| p.agent_uid == aid))
-            .map(|p| format!("https://cue.im/chat/{}", p.session_uid))
-        });
+      let bound = if member_key.provider_id.is_muse()
+        && group_opt.is_some_and(|g| g.effective_muse_session_mode(member_key) == "main")
+      {
+        None
+      } else {
+        group_opt
+          .and_then(|g| g.thread_bindings.iter().find(|tb| &tb.member == member_key))
+          .map(|tb| tb.thread_url.clone())
+          .or_else(|| {
+            if !member_key.provider_id.is_cue() {
+              return None;
+            }
+            let aid = group_opt
+              .and_then(|g| g.member_roles.iter().find(|mr| &mr.member == member_key))
+              .and_then(|mr| mr.cue_agent_uid.as_deref())?;
+            locked
+              .store
+              .accounts
+              .iter()
+              .find(|a| a.provider_id == member_key.provider_id && a.uuid == member_key.uuid)
+              .and_then(|a| a.cue_agents.iter().find(|p| p.agent_uid == aid))
+              .map(|p| format!("https://cue.im/chat/{}", p.session_uid))
+          })
+      };
       (locked.app_data_dir.clone(), spec, bound)
     };
     let Some(spec) = spec_opt else {
@@ -3925,6 +4055,11 @@ impl SessionManager {
       && crate::protocol_muse::parse_muse_session_id_from_thread_url(thread_url).is_some()
     {
       return true;
+    }
+    if member_key.provider_id.is_gemini() {
+      return Url::parse(thread_url.trim())
+        .ok()
+        .is_some_and(|u| u.scheme() == "gemini" && u.host_str().is_some());
     }
     let Ok(parsed_url) = Url::parse(thread_url) else {
       return false;
@@ -4955,7 +5090,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn valid_group_thread_binding_url_accepts_muse_custom_scheme_only_for_muse() {
+  fn valid_group_thread_binding_url_accepts_muse_and_gemini_custom_schemes_only_for_own_provider() {
     let muse_key = AccountKey {
       provider_id: ProviderId::muse(),
       uuid: "u-muse".to_string(),
@@ -4963,6 +5098,10 @@ mod tests {
     let hark_key = AccountKey {
       provider_id: ProviderId::hark(),
       uuid: "u-hark".to_string(),
+    };
+    let gemini_key = AccountKey {
+      provider_id: ProviderId::gemini(),
+      uuid: "u-gemini".to_string(),
     };
     assert!(SessionManager::is_valid_group_thread_binding_url(
       &muse_key,
@@ -4973,8 +5112,66 @@ mod tests {
       "muse://session/abc123"
     ));
     assert!(SessionManager::is_valid_group_thread_binding_url(
+      &gemini_key,
+      "gemini://c_abc/r_123/rc_456"
+    ));
+    assert!(!SessionManager::is_valid_group_thread_binding_url(
+      &gemini_key,
+      "gemini://"
+    ));
+    assert!(!SessionManager::is_valid_group_thread_binding_url(
+      &hark_key,
+      "gemini://c_abc/r_123/rc_456"
+    ));
+    assert!(SessionManager::is_valid_group_thread_binding_url(
       &hark_key,
       "https://app.hark.com/chat/conv-1"
     ));
+  }
+
+  #[test]
+  fn at_mentions_disambiguate_gemini_english_xiaodou_and_custom_provider_tags() {
+    let k_gem = AccountKey {
+      provider_id: ProviderId::gemini(),
+      uuid: "11111111-1111-4111-8111-111111111111".to_string(),
+    };
+    let k_xd = AccountKey {
+      provider_id: ProviderId::xiaodou(),
+      uuid: "22222222-2222-4222-8222-222222222222".to_string(),
+    };
+    let k_custom = AccountKey {
+      provider_id: ProviderId::parse("custom-kimi").expect("valid custom provider id"),
+      uuid: "33333333-3333-4333-8333-333333333333".to_string(),
+    };
+    let members = vec![
+      (k_gem.clone(), "助手".to_string()),
+      (k_xd.clone(), "助手".to_string()),
+      (k_custom.clone(), "助手".to_string()),
+    ];
+
+    let (_, picked_gem) = SessionManager::parse_at_mentions("@助手(Gemini) 请总结", &members);
+    assert_eq!(picked_gem, vec![k_gem.clone()]);
+    assert_eq!(
+      SessionManager::strip_routing_mentions("@助手(Gemini) 请总结", &members),
+      "请总结"
+    );
+
+    let (_, picked_xd_en) = SessionManager::parse_at_mentions("@助手(Xiaodou) 帮查一下", &members);
+    assert_eq!(picked_xd_en, vec![k_xd.clone()]);
+    assert_eq!(
+      SessionManager::strip_routing_mentions("@助手(Xiaodou) 帮查一下", &members),
+      "帮查一下"
+    );
+
+    let (_, picked_xd_zh) = SessionManager::parse_at_mentions("@助手(小豆) 帮查一下", &members);
+    assert_eq!(picked_xd_zh, vec![k_xd.clone()]);
+
+    let (_, picked_custom) =
+      SessionManager::parse_at_mentions("@助手(custom-kimi) 写一段代码", &members);
+    assert_eq!(picked_custom, vec![k_custom.clone()]);
+    assert_eq!(
+      SessionManager::strip_routing_mentions("@助手(custom-kimi) 写一段代码", &members),
+      "写一段代码"
+    );
   }
 }
