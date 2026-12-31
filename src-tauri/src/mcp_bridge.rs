@@ -1,6 +1,9 @@
 use crate::browser_bridge::{constant_time_eq, generate_bridge_token};
 use crate::note_agent;
-use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, DesktopToolRisk};
+use crate::desktop_tools::{
+  classify_tool_risk, desktop_tool_schemas, detect_sensitive_file_path_with_app_dir,
+  summarize_tool_call, DesktopToolRisk,
+};
 use crate::session_manager::SessionManager;
 use crate::storage::{
   default_local_mcp_port, AccountRecord, AuthState, ComputerUseApprovalMode, GroupReplyStatus,
@@ -11,6 +14,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -895,12 +899,31 @@ pub fn build_openai_tool_schemas_with_mcp(
   combined
 }
 
+pub const LOCAL_MCP_ALLOWED_DESKTOP_TOOLS: &[&str] = &[
+  "desktop_ui_tree",
+  "desktop_screenshot",
+  "desktop_mouse",
+  "desktop_keyboard",
+  "desktop_clipboard",
+  "desktop_open",
+  "desktop_file",
+  "desktop_shell",
+  "desktop_browser",
+];
+
+pub fn is_local_mcp_desktop_tool(name: &str) -> bool {
+  LOCAL_MCP_ALLOWED_DESKTOP_TOOLS.contains(&name)
+}
+
 pub fn desktop_tools_to_mcp_list() -> Vec<Value> {
   desktop_tool_schemas()
     .into_iter()
     .filter_map(|item| {
       let fn_obj = item.get("function")?;
       let name = fn_obj.get("name")?.as_str()?;
+      if !is_local_mcp_desktop_tool(name) {
+        return None;
+      }
       let description = fn_obj.get("description").and_then(|v| v.as_str()).unwrap_or("");
       let input_schema = fn_obj
         .get("parameters")
@@ -930,8 +953,32 @@ struct LocalMcpTaskRecord {
 
 type LocalMcpTaskMap = Arc<tokio::sync::Mutex<HashMap<String, LocalMcpTaskRecord>>>;
 
+pub fn is_studio_mcp_tool(name: &str) -> bool {
+  #[cfg(has_local_extensions)]
+  {
+    matches!(
+      name,
+      "diehao_studio_list_projects"
+        | "diehao_studio_create_workflow"
+        | "diehao_studio_run_workflow"
+        | "diehao_studio_get_status"
+    )
+  }
+  #[cfg(not(has_local_extensions))]
+  {
+    let _ = name;
+    false
+  }
+}
+
 pub fn diehao_studio_tools_to_mcp_list() -> Vec<Value> {
-  vec![
+  #[cfg(not(has_local_extensions))]
+  {
+    Vec::new()
+  }
+  #[cfg(has_local_extensions)]
+  {
+    vec![
     json!({
       "name": "diehao_studio_list_projects",
       "description": "列出叠号创意工作台（Studio）的无限画布项目与能力池。",
@@ -1007,6 +1054,7 @@ pub fn diehao_studio_tools_to_mcp_list() -> Vec<Value> {
       }
     }),
   ]
+  }
 }
 
 pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
@@ -1251,6 +1299,20 @@ pub fn is_rainbow_core_mcp_tool(name: &str) -> bool {
   )
 }
 
+pub fn is_known_diehao_mcp_tool(name: &str) -> bool {
+  matches!(
+    name,
+    "diehao_list_accounts"
+      | "diehao_ask_account"
+      | "diehao_start_task"
+      | "diehao_get_task"
+      | "diehao_list_groups"
+      | "diehao_send_group"
+      | "diehao_list_notes"
+      | "diehao_upsert_note"
+  ) || is_studio_mcp_tool(name)
+}
+
 pub fn is_mcp_write_tool(name: &str) -> bool {
   matches!(
     name,
@@ -1261,9 +1323,8 @@ pub fn is_mcp_write_tool(name: &str) -> bool {
       | "diehao_start_task"
       | "diehao_send_group"
       | "diehao_upsert_note"
-      | "diehao_studio_create_workflow"
-      | "diehao_studio_run_workflow"
-  )
+  ) || (is_studio_mcp_tool(name)
+    && matches!(name, "diehao_studio_create_workflow" | "diehao_studio_run_workflow"))
 }
 
 fn now_epoch_ms() -> u64 {
@@ -1989,17 +2050,42 @@ fn collect_mcp_broadcast_targets(
   resolved
 }
 
-fn load_local_attachments_for_mcp(
+const MCP_MAX_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+const MCP_MAX_ATTACHMENT_COUNT: usize = 6;
+
+#[derive(Debug, Clone)]
+struct ValidatedMcpAttachmentPath {
+  canonical_path: PathBuf,
+  file_name: String,
+  size_bytes: u64,
+}
+
+fn expand_mcp_local_path(raw: &str) -> PathBuf {
+  let trimmed = raw.trim();
+  if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+    if let Some(home) = std::env::var_os("HOME")
+      .or_else(|| std::env::var_os("USERPROFILE"))
+      .map(PathBuf::from)
+    {
+      let rest = trimmed.trim_start_matches('~').trim_start_matches(['/', '\\']);
+      return if rest.is_empty() { home } else { home.join(rest) };
+    }
+  }
+  PathBuf::from(trimmed)
+}
+
+fn validate_local_attachment_paths_for_mcp(
   args: &Value,
-) -> Result<Option<Vec<crate::protocol_client::DirectUploadAttachment>>, String> {
+  app_data_dir: Option<&Path>,
+) -> Result<Vec<ValidatedMcpAttachmentPath>, String> {
   let Some(arr) = args.get("attachment_paths").and_then(|v| v.as_array()) else {
-    return Ok(None);
+    return Ok(Vec::new());
   };
   if arr.is_empty() {
-    return Ok(None);
+    return Ok(Vec::new());
   }
-  if arr.len() > 6 {
-    return Err("单次最多附加 6 个文件".to_string());
+  if arr.len() > MCP_MAX_ATTACHMENT_COUNT {
+    return Err(format!("单次最多附加 {MCP_MAX_ATTACHMENT_COUNT} 个文件"));
   }
   let mut out = Vec::with_capacity(arr.len());
   for item in arr {
@@ -2008,32 +2094,88 @@ fn load_local_attachments_for_mcp(
       .map(str::trim)
       .filter(|s| !s.is_empty())
       .ok_or_else(|| "attachment_paths 中包含空路径".to_string())?;
-    let path = std::path::Path::new(raw_path);
-    if !path.is_file() {
+    let expanded = expand_mcp_local_path(raw_path);
+    let canonical = std::fs::canonicalize(&expanded)
+      .map_err(|_| format!("附件文件不存在或无法访问: {raw_path}"))?;
+    if let Some(reason) = detect_sensitive_file_path_with_app_dir(&canonical, app_data_dir) {
+      return Err(format!(
+        "安全策略拒绝附加敏感文件（{reason}）：{}",
+        canonical.display()
+      ));
+    }
+    let meta = std::fs::metadata(&canonical).map_err(|e| format!("读取附件元数据失败: {e}"))?;
+    if !meta.is_file() {
       return Err(format!("附件文件不存在或不是普通文件: {raw_path}"));
     }
-    let meta = std::fs::metadata(path).map_err(|e| format!("读取附件元数据失败: {e}"))?;
-    if meta.len() > 50 * 1024 * 1024 {
+    if meta.len() > MCP_MAX_ATTACHMENT_BYTES {
       return Err(format!("附件超过 50MB 上限: {raw_path}"));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("读取附件失败: {e}"))?;
-    let name = path
+    let file_name = canonical
       .file_name()
       .and_then(|s| s.to_str())
       .unwrap_or("attachment")
       .to_string();
-    let mime_type = SessionManager::mime_from_cache_filename(&name).to_string();
-    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    out.push(crate::protocol_client::DirectUploadAttachment {
-      name,
-      mime_type,
-      data_base64,
-      size: bytes.len(),
-      local_path: None,
-      extracted_text: None,
+    out.push(ValidatedMcpAttachmentPath {
+      canonical_path: canonical,
+      file_name,
+      size_bytes: meta.len(),
     });
   }
-  Ok(Some(out))
+  Ok(out)
+}
+
+async fn read_validated_mcp_attachments(
+  validated: Vec<ValidatedMcpAttachmentPath>,
+  app_data_dir: Option<PathBuf>,
+) -> Result<Option<Vec<crate::protocol_client::DirectUploadAttachment>>, String> {
+  if validated.is_empty() {
+    return Ok(None);
+  }
+  tokio::task::spawn_blocking(move || {
+    use std::io::Read as _;
+    let mut out = Vec::with_capacity(validated.len());
+    for item in validated {
+      let canonical = std::fs::canonicalize(&item.canonical_path)
+        .map_err(|e| format!("读取附件失败: {e}"))?;
+      if let Some(reason) =
+        detect_sensitive_file_path_with_app_dir(&canonical, app_data_dir.as_deref())
+      {
+        return Err(format!(
+          "安全策略拒绝附加敏感文件（{reason}）：{}",
+          canonical.display()
+        ));
+      }
+      let meta = std::fs::metadata(&canonical).map_err(|e| format!("读取附件元数据失败: {e}"))?;
+      if !meta.is_file() {
+        return Err(format!("附件不是普通文件: {}", canonical.display()));
+      }
+      if meta.len() > MCP_MAX_ATTACHMENT_BYTES {
+        return Err(format!("附件超过 50MB 上限: {}", canonical.display()));
+      }
+      let file = std::fs::File::open(&canonical).map_err(|e| format!("读取附件失败: {e}"))?;
+      let mut bytes = Vec::with_capacity((item.size_bytes.min(MCP_MAX_ATTACHMENT_BYTES)) as usize);
+      file
+        .take(MCP_MAX_ATTACHMENT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("读取附件失败: {e}"))?;
+      if (bytes.len() as u64) > MCP_MAX_ATTACHMENT_BYTES {
+        return Err(format!("附件超过 50MB 上限: {}", canonical.display()));
+      }
+      let mime_type = SessionManager::mime_from_cache_filename(&item.file_name).to_string();
+      let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+      out.push(crate::protocol_client::DirectUploadAttachment {
+        name: item.file_name,
+        mime_type,
+        data_base64,
+        size: bytes.len(),
+        local_path: None,
+        extracted_text: None,
+      });
+    }
+    Ok(Some(out))
+  })
+  .await
+  .map_err(|e| format!("异步读取附件任务异常: {e}"))?
 }
 
 fn is_reply_in_flight(status: GroupReplyStatus) -> bool {
@@ -2397,7 +2539,10 @@ async fn execute_diehao_mcp_tool_with_exclude(
       if exclude_key.is_some_and(|ex| ex.provider_id.as_str() == pid && ex.uuid == target_uuid) {
         return Err("不能递归调用当前正在执行内置大脑的账号".to_string());
       }
-      let attachments = load_local_attachments_for_mcp(args)?;
+      let app_data_dir = app.path().app_data_dir().ok();
+      let validated_atts =
+        validate_local_attachment_paths_for_mcp(args, app_data_dir.as_deref())?;
+      let attachments = read_validated_mcp_attachments(validated_atts, app_data_dir).await?;
       let prev_ids: std::collections::HashSet<String> = snap_before
         .cue_direct_chats
         .iter()
@@ -2570,7 +2715,10 @@ async fn execute_diehao_mcp_tool_with_exclude(
       }
       let group_id = group.id.clone();
       let group_name = group.name.clone();
-      let attachments = load_local_attachments_for_mcp(args)?;
+      let app_data_dir = app.path().app_data_dir().ok();
+      let validated_atts =
+        validate_local_attachment_paths_for_mcp(args, app_data_dir.as_deref())?;
+      let attachments = read_validated_mcp_attachments(validated_atts, app_data_dir).await?;
       let (_snap_after, user_msg_id) = mgr
         .send_group_message_inner(
           app,
@@ -2746,6 +2894,9 @@ async fn execute_diehao_mcp_tool_with_exclude(
     | "diehao_studio_create_workflow"
     | "diehao_studio_run_workflow"
     | "diehao_studio_get_status" => {
+      if !is_studio_mcp_tool(tool_name) {
+        return Err("当前版本未启用创意工作台扩展".to_string());
+      }
       crate::extensions::execute_studio_mcp_tool(app, mgr, tool_name, args).await
     }
     other => Err(format!("未知的叠号 MCP 工具: {other}")),
@@ -2848,6 +2999,24 @@ pub fn summarize_brain_orchestration_tool(name: &str, args: &Value) -> String {
         .unwrap_or("群聊");
       let c = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
       format!("向群聊「{}」发送：{}", clip(g, 20), clip(c, 36))
+    }
+    "diehao_list_notes" => "查询叠号笔记本".to_string(),
+    "diehao_upsert_note" => {
+      let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+      format!("写入叠号笔记：{}", clip(title, 36))
+    }
+    "diehao_studio_list_projects" => "列出创意工作台项目".to_string(),
+    "diehao_studio_create_workflow" => {
+      let n = args.get("name").and_then(|v| v.as_str()).unwrap_or("新工作流");
+      format!("创建创意工作台工作流：{}", clip(n, 36))
+    }
+    "diehao_studio_run_workflow" => {
+      let pid = args.get("project_id").and_then(|v| v.as_str()).unwrap_or("");
+      format!("运行创意工作台项目：{}", clip(pid, 24))
+    }
+    "diehao_studio_get_status" => {
+      let pid = args.get("project_id").and_then(|v| v.as_str()).unwrap_or("");
+      format!("查询创意工作台状态：{}", clip(pid, 24))
     }
     _ => format!("调度工具：{name}"),
   }
@@ -3055,9 +3224,7 @@ impl LocalMcpServerRuntime {
     if initial_cfg.port < 1024 {
       initial_cfg.port = default_local_mcp_port();
     }
-    if initial_cfg.token.trim().is_empty() {
-      initial_cfg.token = generate_bridge_token();
-    }
+    initial_cfg.token = initial_cfg.token.trim().to_string();
     CONFIGURED_LOCAL_MCP_PORT.store(initial_cfg.port, Ordering::Relaxed);
     Arc::new(Self {
       config: StdMutex::new(initial_cfg),
@@ -3072,6 +3239,14 @@ impl LocalMcpServerRuntime {
       in_flight_write_targets: Arc::new(StdMutex::new(HashSet::new())),
       audit_log: Arc::new(StdMutex::new(VecDeque::with_capacity(MCP_AUDIT_LOG_MAX))),
     })
+  }
+
+  pub fn current_token(&self) -> String {
+    self
+      .config
+      .lock()
+      .map(|g| g.token.trim().to_string())
+      .unwrap_or_default()
   }
 
   pub fn status(&self) -> LocalMcpStatus {
@@ -3387,7 +3562,8 @@ impl LocalMcpServerRuntime {
     if next_cfg.port < 1024 {
       next_cfg.port = default_local_mcp_port();
     }
-    if next_cfg.token.trim().is_empty() {
+    next_cfg.token = next_cfg.token.trim().to_string();
+    if next_cfg.enabled && next_cfg.token.is_empty() {
       next_cfg.token = generate_bridge_token();
     }
     CONFIGURED_LOCAL_MCP_PORT.store(next_cfg.port, Ordering::Relaxed);
@@ -3982,8 +4158,10 @@ async fn execute_rainbow_core_mcp_tool(
           (acc.provider_id.as_str().to_string(), acc.uuid.clone(), acc.alias.clone(), pn)
         }
       };
-      let attachments = load_local_attachments_for_mcp(args)?;
-      let att_count = attachments.as_ref().map(|v| v.len()).unwrap_or(0);
+      let app_data_dir = app.path().app_data_dir().ok();
+      let validated_atts =
+        validate_local_attachment_paths_for_mcp(args, app_data_dir.as_deref())?;
+      let att_count = validated_atts.len();
       let preview = if att_count > 0 {
         format!("{}（含 {} 个本地附件）", clip_preview_text(content, 160), att_count)
       } else {
@@ -4005,7 +4183,9 @@ async fn execute_rainbow_core_mcp_tool(
         )
         .await?;
 
-      let prev_ids: HashSet<String> = snap_before
+      let attachments = read_validated_mcp_attachments(validated_atts, app_data_dir).await?;
+      let snap_pre_send = mgr.get_snapshot().await;
+      let prev_ids: HashSet<String> = snap_pre_send
         .cue_direct_chats
         .iter()
         .find(|c| {
@@ -4127,12 +4307,14 @@ async fn execute_rainbow_core_mcp_tool(
         return Err("未匹配到可群发的已登录协议账号或外部 API/CLI 成员".to_string());
       }
 
-      let attachments = load_local_attachments_for_mcp(args)?;
+      let app_data_dir = app.path().app_data_dir().ok();
+      let validated_atts =
+        validate_local_attachment_paths_for_mcp(args, app_data_dir.as_deref())?;
       let target_labels: Vec<String> = resolved
         .iter()
         .map(|(_, _, alias, pname)| format!("{pname} · {alias}"))
         .collect();
-      let att_count = attachments.as_ref().map(|v| v.len()).unwrap_or(0);
+      let att_count = validated_atts.len();
       let preview = if att_count > 0 {
         format!("{}（含 {} 个本地附件）", clip_preview_text(content, 160), att_count)
       } else {
@@ -4153,6 +4335,8 @@ async fn execute_rainbow_core_mcp_tool(
           client_disconnected,
         )
         .await?;
+
+      let attachments = read_validated_mcp_attachments(validated_atts, app_data_dir).await?;
 
       let mut succeeded = 0usize;
       let mut failed = 0usize;
@@ -4362,65 +4546,70 @@ async fn handle_local_mcp_http(
           }),
         }
       } else if tool_name.starts_with("diehao_") {
-        let confirm_gate: Result<Option<WriteTargetGuard>, String> = if is_mcp_write_tool(tool_name) {
-          let target_hint = tool_args
-            .get("account_uuid")
-            .or_else(|| tool_args.get("group_id"))
-            .or_else(|| tool_args.get("alias"))
-            .or_else(|| tool_args.get("group_name"))
-            .or_else(|| tool_args.get("id"))
-            .or_else(|| tool_args.get("title"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default");
-          match runtime.acquire_write_target_guard(format!("diehao:{tool_name}:{target_hint}")) {
-            Err(err) => Err(err),
-            Ok(write_guard) => {
-              let preview = tool_args
-                .get("prompt")
-                .or_else(|| tool_args.get("content"))
-                .or_else(|| tool_args.get("title"))
-                .and_then(|v| v.as_str())
-                .map(|s| clip_preview_text(s, 160));
-              let summary = summarize_brain_orchestration_tool(tool_name, &tool_args);
-              runtime
-                .request_write_confirmation(
-                  &app,
-                  tool_name,
-                  "write",
-                  format!("执行本地 MCP 写工具：{tool_name}"),
-                  summary,
-                  vec![tool_name.to_string()],
-                  preview,
-                  Some(disconnect_rx),
-                )
-                .await
-                .map(|()| Some(write_guard))
-            }
-          }
-        } else {
-          runtime.record_audit(tool_name, false, "allowed", format!("只读调用 {tool_name}"));
-          Ok(None)
-        };
-        match confirm_gate {
-          Err(err) => json!({
+        if !is_known_diehao_mcp_tool(tool_name) {
+          let err = format!("未知或未启用的叠号 MCP 工具: {tool_name}");
+          runtime.record_audit(tool_name, false, "error", err.clone());
+          json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {
               "content": [{ "type": "text", "text": err }],
               "isError": true
             }
-          }),
-          Ok(_write_guard) => match execute_diehao_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
-            Ok(val) => json!({
-              "jsonrpc": "2.0",
-              "id": id,
-              "result": {
-                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string()) }],
-                "isError": false
+          })
+        } else {
+          let app_data_dir = app.path().app_data_dir().ok();
+          let att_precheck =
+            validate_local_attachment_paths_for_mcp(&tool_args, app_data_dir.as_deref());
+          let confirm_gate: Result<Option<WriteTargetGuard>, String> = match att_precheck {
+            Err(err) => {
+              runtime.record_audit(tool_name, is_mcp_write_tool(tool_name), "denied", err.clone());
+              Err(err)
+            }
+            Ok(_) if is_mcp_write_tool(tool_name) => {
+              let target_hint = tool_args
+                .get("account_uuid")
+                .or_else(|| tool_args.get("group_id"))
+                .or_else(|| tool_args.get("alias"))
+                .or_else(|| tool_args.get("group_name"))
+                .or_else(|| tool_args.get("id"))
+                .or_else(|| tool_args.get("title"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+              match runtime.acquire_write_target_guard(format!("diehao:{tool_name}:{target_hint}")) {
+                Err(err) => Err(err),
+                Ok(write_guard) => {
+                  let preview = tool_args
+                    .get("prompt")
+                    .or_else(|| tool_args.get("content"))
+                    .or_else(|| tool_args.get("title"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| clip_preview_text(s, 160));
+                  let summary = summarize_brain_orchestration_tool(tool_name, &tool_args);
+                  runtime
+                    .request_write_confirmation(
+                      &app,
+                      tool_name,
+                      "write",
+                      format!("执行本地 MCP 写工具：{tool_name}"),
+                      summary,
+                      vec![tool_name.to_string()],
+                      preview,
+                      Some(disconnect_rx),
+                    )
+                    .await
+                    .map(|()| Some(write_guard))
+                }
               }
-            }),
+            }
+            Ok(_) => {
+              runtime.record_audit(tool_name, false, "allowed", format!("只读调用 {tool_name}"));
+              Ok(None)
+            }
+          };
+          match confirm_gate {
             Err(err) => json!({
               "jsonrpc": "2.0",
               "id": id,
@@ -4429,25 +4618,52 @@ async fn handle_local_mcp_http(
                 "isError": true
               }
             }),
-          },
+            Ok(_write_guard) => match execute_diehao_mcp_tool(&app, &mgr, &tasks, tool_name, &tool_args).await {
+              Ok(val) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                  "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string()) }],
+                  "isError": false
+                }
+              }),
+              Err(err) => {
+                runtime.record_audit(tool_name, is_mcp_write_tool(tool_name), "error", clip_preview_text(&err, 120));
+                json!({
+                  "jsonrpc": "2.0",
+                  "id": id,
+                  "result": {
+                    "content": [{ "type": "text", "text": err }],
+                    "isError": true
+                  }
+                })
+              }
+            },
+          }
         }
-      } else {
+      } else if is_local_mcp_desktop_tool(tool_name) {
         let cu_settings = mgr.get_computer_use_settings().await;
+        let risk = classify_tool_risk(tool_name, &tool_args);
+        let is_write = risk != DesktopToolRisk::ReadOnly;
+        let summary = summarize_tool_call(tool_name, &tool_args);
         if !cu_settings.enabled {
+          let err = "叠号中尚未开启「允许 AI 助手控制当前电脑」开关。";
+          runtime.record_audit(tool_name, is_write, "denied", format!("{summary}（未开启桌面控制）"));
           json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": {
-              "content": [{ "type": "text", "text": "叠号中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
+              "content": [{ "type": "text", "text": err }],
               "isError": true
             }
           })
-        } else if let Some(policy_err) = match (classify_tool_risk(tool_name, &tool_args), cu_settings.approval_mode) {
+        } else if let Some(policy_err) = match (risk, cu_settings.approval_mode) {
           (DesktopToolRisk::ReadOnly, _) => None,
           (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠号设置中调整权限策略后再调用。"),
-          (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"),
+          (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件/无头渲染）需要开启「完全自动」模式。"),
           _ => None,
         } {
+          runtime.record_audit(tool_name, is_write, "denied", format!("{summary}（受权限策略拦截）"));
           json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -4457,29 +4673,38 @@ async fn handle_local_mcp_http(
             }
           })
         } else {
-          match crate::desktop_tools::execute_desktop_tool_with_caller(
-            tool_name,
-            &tool_args,
-            &cu_settings,
-            Some("本地 MCP"),
-          )
-          .await
-          {
-            Ok(out) => {
-              let mut contents = vec![json!({ "type": "text", "text": out.text })];
-              if let Some(b64) = out.screenshot_jpeg_b64 {
-                contents.push(json!({
-                  "type": "image",
-                  "data": b64,
-                  "mimeType": "image/jpeg"
-                }));
+          let desktop_gate: Result<Option<WriteTargetGuard>, String> = if is_write {
+            match runtime.acquire_write_target_guard(format!("desktop:{tool_name}")) {
+              Err(err) => Err(err),
+              Ok(write_guard) => {
+                let risk_level = if risk == DesktopToolRisk::HighRisk {
+                  "high_write"
+                } else {
+                  "write"
+                };
+                let preview = serde_json::to_string(&tool_args)
+                  .ok()
+                  .map(|s| clip_preview_text(&s, 180));
+                runtime
+                  .request_write_confirmation(
+                    &app,
+                    tool_name,
+                    risk_level,
+                    format!("执行本地桌面控制工具：{tool_name}"),
+                    summary.clone(),
+                    vec![tool_name.to_string()],
+                    preview,
+                    Some(disconnect_rx),
+                  )
+                  .await
+                  .map(|()| Some(write_guard))
               }
-              json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "content": contents, "isError": false }
-              })
             }
+          } else {
+            runtime.record_audit(tool_name, false, "allowed", summary.clone());
+            Ok(None)
+          };
+          match desktop_gate {
             Err(err) => json!({
               "jsonrpc": "2.0",
               "id": id,
@@ -4488,8 +4713,56 @@ async fn handle_local_mcp_http(
                 "isError": true
               }
             }),
+            Ok(_write_guard) => {
+              match crate::desktop_tools::execute_desktop_tool_with_caller(
+                tool_name,
+                &tool_args,
+                &cu_settings,
+                Some("本地 MCP"),
+              )
+              .await
+              {
+                Ok(out) => {
+                  let mut contents = vec![json!({ "type": "text", "text": out.text })];
+                  if let Some(b64) = out.screenshot_jpeg_b64 {
+                    contents.push(json!({
+                      "type": "image",
+                      "data": b64,
+                      "mimeType": "image/jpeg"
+                    }));
+                  }
+                  json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "content": contents, "isError": false }
+                  })
+                }
+                Err(err) => {
+                  runtime.record_audit(tool_name, is_write, "error", clip_preview_text(&err, 120));
+                  json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                      "content": [{ "type": "text", "text": err }],
+                      "isError": true
+                    }
+                  })
+                }
+              }
+            }
           }
         }
+      } else {
+        let err = format!("未知的本地 MCP 工具: {tool_name}");
+        runtime.record_audit(tool_name, false, "error", err.clone());
+        json!({
+          "jsonrpc": "2.0",
+          "id": id,
+          "result": {
+            "content": [{ "type": "text", "text": err }],
+            "isError": true
+          }
+        })
       }
     }
     other => json!({
@@ -4549,12 +4822,18 @@ mod tests {
     let list = desktop_tools_to_mcp_list();
     assert!(list.iter().any(|t| t["name"] == "desktop_browser"));
     assert!(list.iter().any(|t| t["inputSchema"]["type"] == "object"));
+    assert!(!list.iter().any(|t| t["name"] == "desktop_send_file"));
+    assert!(!is_local_mcp_desktop_tool("desktop_send_file"));
+    assert!(!is_local_mcp_desktop_tool("unknown_tool_xyz"));
   }
 
   #[test]
   fn diehao_mcp_tools_list_and_account_sanitization() {
     let tools = diehao_tools_to_mcp_list();
+    #[cfg(has_local_extensions)]
     assert_eq!(tools.len(), 12);
+    #[cfg(not(has_local_extensions))]
+    assert_eq!(tools.len(), 8);
     for expected in [
       "diehao_list_accounts",
       "diehao_ask_account",
@@ -4564,12 +4843,26 @@ mod tests {
       "diehao_send_group",
       "diehao_list_notes",
       "diehao_upsert_note",
+    ] {
+      assert!(tools.iter().any(|t| t["name"] == expected), "missing {expected}");
+    }
+    #[cfg(has_local_extensions)]
+    for expected in [
       "diehao_studio_list_projects",
       "diehao_studio_create_workflow",
       "diehao_studio_run_workflow",
       "diehao_studio_get_status",
     ] {
       assert!(tools.iter().any(|t| t["name"] == expected), "missing {expected}");
+    }
+    #[cfg(not(has_local_extensions))]
+    for excluded in [
+      "diehao_studio_list_projects",
+      "diehao_studio_create_workflow",
+      "diehao_studio_run_workflow",
+      "diehao_studio_get_status",
+    ] {
+      assert!(!tools.iter().any(|t| t["name"] == excluded), "unexpected {excluded}");
     }
     let acc = AccountRecord {
       provider_id: crate::providers::ProviderId::muse(),
@@ -5346,5 +5639,51 @@ done
     assert!(keys.contains(&"api:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string()));
     assert!(!keys.contains(&"hark:22222222-2222-4222-8222-222222222222".to_string()));
     assert!(!keys.contains(&"custom-demo01:33333333-3333-4333-8333-333333333333".to_string()));
+  }
+
+  #[test]
+  fn mcp_attachment_validation_blocks_sensitive_and_app_data_and_runtime_keeps_empty_token() {
+    let dir = std::env::temp_dir().join(format!("rainbow-mcp-sec-{}", uuid::Uuid::new_v4().simple()));
+    let app_dir = dir.join("app_data");
+    let media_dir = app_dir.join("media_cache");
+    let ssh_dir = dir.join(".ssh");
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+
+    let db_file = app_dir.join("accounts.db");
+    let ssh_key = ssh_dir.join("id_rsa");
+    let ok_media = media_dir.join("gen.png");
+    let ok_doc = dir.join("notes.txt");
+    std::fs::write(&db_file, b"sqlite-secret").unwrap();
+    std::fs::write(&ssh_key, b"ssh-secret").unwrap();
+    std::fs::write(&ok_media, b"\x89PNG").unwrap();
+    std::fs::write(&ok_doc, b"hello").unwrap();
+
+    // Sensitive app_data file and SSH key are rejected before confirmation / disk read
+    assert!(validate_local_attachment_paths_for_mcp(
+      &json!({ "attachment_paths": [db_file.to_string_lossy()] }),
+      Some(&app_dir),
+    )
+    .is_err());
+    assert!(validate_local_attachment_paths_for_mcp(
+      &json!({ "attachment_paths": [ssh_key.to_string_lossy()] }),
+      Some(&app_dir),
+    )
+    .is_err());
+
+    // Normal file and media_cache file are accepted
+    let ok_list = validate_local_attachment_paths_for_mcp(
+      &json!({ "attachment_paths": [ok_doc.to_string_lossy(), ok_media.to_string_lossy()] }),
+      Some(&app_dir),
+    )
+    .unwrap();
+    assert_eq!(ok_list.len(), 2);
+
+    // H-07: LocalMcpServerRuntime::new must not invent an unpersisted random token
+    let rt = LocalMcpServerRuntime::new(LocalMcpServerConfig::default());
+    assert!(rt.status().token.is_empty());
+    assert!(rt.current_token().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }
