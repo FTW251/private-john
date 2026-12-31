@@ -12,8 +12,37 @@ pub struct ParsedNoteAction {
   pub pinned: Option<bool>,
 }
 
+pub fn normalize_caller_account_id(raw: &str) -> Option<String> {
+  let trimmed = raw.trim();
+  if trimmed.is_empty() {
+    return None;
+  }
+  if let Some((pid, rest)) = trimmed.split_once(':') {
+    let clean_pid = pid.trim().to_ascii_lowercase();
+    let clean_rest = rest.trim();
+    if clean_pid.is_empty() || clean_rest.is_empty() {
+      return None;
+    }
+    let base_id = if clean_pid == "cue" {
+      clean_rest
+        .split_once('#')
+        .map(|(base, _)| base.trim())
+        .unwrap_or(clean_rest)
+    } else {
+      clean_rest
+    };
+    if base_id.is_empty() {
+      return None;
+    }
+    Some(format!("{clean_pid}:{}", base_id.to_ascii_lowercase()))
+  } else {
+    Some(trimmed.to_ascii_lowercase())
+  }
+}
+
 pub fn format_caller_account_id(key: &AccountKey) -> String {
-  format!("{}:{}", key.provider_id.as_str(), key.uuid)
+  let base = crate::storage::base_account_key(key);
+  format!("{}:{}", base.provider_id.as_str(), base.uuid)
 }
 
 pub fn can_account_read_note(note: &NoteRecord, caller_account_id: Option<&str>) -> bool {
@@ -21,14 +50,17 @@ pub fn can_account_read_note(note: &NoteRecord, caller_account_id: Option<&str>)
     NoteVisibility::All => true,
     NoteVisibility::Private => false,
     NoteVisibility::Selected => {
-      let Some(caller) = caller_account_id.map(str::trim).filter(|s| !s.is_empty()) else {
+      let Some(caller_norm) = caller_account_id.and_then(normalize_caller_account_id) else {
         return false;
       };
       let allow_list = &note.allowed_account_ids;
       if allow_list.is_empty() {
         return false;
       }
-      allow_list.iter().any(|id| id == caller)
+      allow_list
+        .iter()
+        .filter_map(|id| normalize_caller_account_id(id))
+        .any(|norm| norm == caller_norm)
     }
   }
 }
@@ -246,6 +278,49 @@ pub fn resolve_target_note<'a>(
   resolve_target_note_for_caller(notes, note_id, title, None)
 }
 
+/// 用户主动操作（如浏览器伴侣手动选择追加笔记）按 ID / 标题定位笔记，不受 AI 可见范围过滤。
+pub fn resolve_target_note_unfiltered<'a>(
+  notes: &'a [NoteRecord],
+  note_id: Option<&str>,
+  title: Option<&str>,
+) -> Option<&'a NoteRecord> {
+  if let Some(raw_id) = note_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(exact) = notes.iter().find(|n| n.id.eq_ignore_ascii_case(raw_id)) {
+      return Some(exact);
+    }
+    let mut ambiguous_prefix = false;
+    if raw_id.len() >= 6 {
+      let lower = raw_id.to_ascii_lowercase();
+      let prefix_matches: Vec<&NoteRecord> = notes
+        .iter()
+        .filter(|n| n.id.to_ascii_lowercase().starts_with(&lower))
+        .collect();
+      if prefix_matches.len() == 1 {
+        return Some(prefix_matches[0]);
+      }
+      if prefix_matches.len() > 1 {
+        ambiguous_prefix = true;
+      }
+    }
+    if !ambiguous_prefix {
+      return None;
+    }
+  }
+
+  if let Some(raw_title) = title.map(str::trim).filter(|s| !s.is_empty()) {
+    let lower_title = raw_title.to_lowercase();
+    let title_matches: Vec<&NoteRecord> = notes
+      .iter()
+      .filter(|n| n.title.trim().to_lowercase() == lower_title)
+      .collect();
+    if title_matches.len() == 1 {
+      return Some(title_matches[0]);
+    }
+  }
+
+  None
+}
+
 pub fn resolve_target_note_for_caller<'a>(
   notes: &'a [NoteRecord],
   note_id: Option<&str>,
@@ -265,15 +340,11 @@ pub fn resolve_target_note_for_caller<'a>(
       let lower = raw_id.to_ascii_lowercase();
       let prefix_matches: Vec<&NoteRecord> = notes
         .iter()
+        .filter(|n| can_account_read_note(n, caller_account_id))
         .filter(|n| n.id.to_ascii_lowercase().starts_with(&lower))
         .collect();
       if prefix_matches.len() == 1 {
-        let hit = prefix_matches[0];
-        return if can_account_read_note(hit, caller_account_id) {
-          Some(hit)
-        } else {
-          None
-        };
+        return Some(prefix_matches[0]);
       }
       if prefix_matches.len() > 1 {
         ambiguous_prefix = true;
@@ -288,15 +359,11 @@ pub fn resolve_target_note_for_caller<'a>(
     let lower_title = raw_title.to_lowercase();
     let title_matches: Vec<&NoteRecord> = notes
       .iter()
+      .filter(|n| can_account_read_note(n, caller_account_id))
       .filter(|n| n.title.trim().to_lowercase() == lower_title)
       .collect();
     if title_matches.len() == 1 {
-      let hit = title_matches[0];
-      return if can_account_read_note(hit, caller_account_id) {
-        Some(hit)
-      } else {
-        None
-      };
+      return Some(title_matches[0]);
     }
   }
 
@@ -435,13 +502,38 @@ mod tests {
     let all_note = sample_note("a1", "公开", "x", false, 1);
     assert!(can_account_read_note(&all_note, None));
     assert!(can_account_read_note(&all_note, Some("any:id")));
+
+    // H-20: 群聊 Cue 角色成员 (<uuid>#<agent_uid>) 应匹配共享给父账号的 Selected 笔记
+    let mut cue_selected = sample_note("cs1", "Cue 指定", "x", false, 1);
+    cue_selected.visibility = NoteVisibility::Selected;
+    cue_selected.allowed_account_ids =
+      vec![" cue:11111111-1111-4111-8111-111111111111 ".to_string()];
+    let role_key = AccountKey {
+      provider_id: crate::providers::ProviderId::cue(),
+      uuid: "11111111-1111-4111-8111-111111111111#agent-designer".to_string(),
+    };
+    let formatted = format_caller_account_id(&role_key);
+    assert_eq!(formatted, "cue:11111111-1111-4111-8111-111111111111");
+    assert!(can_account_read_note(&cue_selected, Some(&formatted)));
+    assert!(can_account_read_note(
+      &cue_selected,
+      Some("cue:11111111-1111-4111-8111-111111111111#agent-other")
+    ));
+    assert!(!can_account_read_note(
+      &cue_selected,
+      Some("cue:22222222-2222-4222-8222-222222222222#agent-designer")
+    ));
   }
 
   #[test]
   fn resolve_note_by_exact_prefix_and_title() {
+    let mut private_same_title =
+      sample_note("99999999-3456-7890-aaaa-000000000003", "Rust 学习", "私密内容", false, 30);
+    private_same_title.visibility = NoteVisibility::Private;
     let notes = vec![
       sample_note("abcdef12-3456-7890-aaaa-000000000001", "Rust 学习", "内容1", false, 10),
       sample_note("abcdef99-3456-7890-aaaa-000000000002", "API Design", "内容2", false, 20),
+      private_same_title,
     ];
     assert_eq!(
       resolve_target_note(&notes, Some("ABCDEF12-3456-7890-AAAA-000000000001"), None).map(|n| n.id.as_str()),
@@ -451,10 +543,23 @@ mod tests {
       resolve_target_note(&notes, Some("abcdef99"), None).map(|n| n.title.as_str()),
       Some("API Design")
     );
-    // 歧义前缀不匹配，继续走标题匹配
+    // 歧义前缀不匹配，继续走标题匹配；同名私密笔记不阻塞可见笔记
     assert_eq!(
-      resolve_target_note(&notes, Some("abcdef"), Some("rust 学习")).map(|n| n.title.as_str()),
+      resolve_target_note(&notes, Some("abcdef"), Some("rust 学习")).map(|n| n.id.as_str()),
+      Some("abcdef12-3456-7890-aaaa-000000000001")
+    );
+    // 显式指定私密笔记 ID 不得穿透回退到同名公开笔记
+    assert!(resolve_target_note(
+      &notes,
+      Some("99999999-3456-7890-aaaa-000000000003"),
       Some("Rust 学习")
+    )
+    .is_none());
+    // 用户主动操作（unfiltered）可定位私密笔记
+    assert_eq!(
+      resolve_target_note_unfiltered(&notes, Some("99999999-3456-7890-aaaa-000000000003"), None)
+        .map(|n| n.id.as_str()),
+      Some("99999999-3456-7890-aaaa-000000000003")
     );
   }
 }
