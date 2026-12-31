@@ -787,7 +787,13 @@ impl SessionManager {
                 }
               } else if !probe.page_error.is_empty() {
                 mgr
-                  .apply_page_error_state(&app_handle, key, vid, probe.page_error)
+                  .apply_account_error_state(
+                    &app_handle,
+                    key,
+                    vid,
+                    probe.page_error_kind,
+                    probe.page_error,
+                  )
                   .await;
               }
             }
@@ -5235,7 +5241,13 @@ impl SessionManager {
               .record_page_error_diag(&key, &probe.page_error, &probe.page_diag)
               .await;
             mgr
-              .apply_page_error_state(&app, key.clone(), view_instance_id, probe.page_error)
+              .apply_account_error_state(
+                &app,
+                key.clone(),
+                view_instance_id,
+                probe.page_error_kind,
+                probe.page_error,
+              )
               .await;
             next_delay_ms = Some(if tick_count < 6 { 950 } else { 6500 });
           } else {
@@ -5280,6 +5292,10 @@ impl SessionManager {
       .unwrap_or("")
       .trim()
       .to_string();
+    let page_error_kind = match val.get("pageErrorKind").and_then(|v| v.as_str()) {
+      Some("proxy_error") => AccountErrorKind::ProxyError,
+      _ => AccountErrorKind::PageError,
+    };
     let page_diag = val
       .get("pageDiag")
       .and_then(|v| v.as_str())
@@ -5339,6 +5355,7 @@ impl SessionManager {
       logged_out,
       stale_session,
       page_error,
+      page_error_kind,
       page_diag,
       typed,
       email,
@@ -5382,14 +5399,14 @@ impl SessionManager {
   }
 
   #[cfg_attr(not(desktop), allow(dead_code))]
-  pub(super) fn apply_page_error_state_locked(
+  pub(super) fn apply_account_error_state_locked(
     locked: &mut InnerState,
     key: AccountKey,
     view_instance_id: u64,
+    kind: AccountErrorKind,
     message: &str,
   ) -> Option<ManagerSnapshot> {
-    let trimmed = message.trim().to_string();
-    if trimmed.is_empty() || !Self::is_view_instance_valid(locked, &key, view_instance_id) {
+    if !Self::is_view_instance_valid(locked, &key, view_instance_id) {
       return None;
     }
     if !locked
@@ -5400,11 +5417,26 @@ impl SessionManager {
     {
       return None;
     }
-    if locked.account_page_errors.get(&key) == Some(&trimmed) {
+    if !Self::set_account_error_locked(locked, key, kind, message) {
       return None;
     }
-    locked.account_page_errors.insert(key, trimmed);
     Some(Self::snapshot_from_locked(locked))
+  }
+
+  #[cfg_attr(not(desktop), allow(dead_code))]
+  pub(super) fn apply_page_error_state_locked(
+    locked: &mut InnerState,
+    key: AccountKey,
+    view_instance_id: u64,
+    message: &str,
+  ) -> Option<ManagerSnapshot> {
+    Self::apply_account_error_state_locked(
+      locked,
+      key,
+      view_instance_id,
+      AccountErrorKind::PageError,
+      message,
+    )
   }
 
   #[cfg(desktop)]
@@ -5434,6 +5466,25 @@ impl SessionManager {
   }
 
   #[cfg_attr(not(desktop), allow(dead_code))]
+  pub(super) async fn apply_account_error_state(
+    &self,
+    app: &AppHandle,
+    key: AccountKey,
+    view_instance_id: u64,
+    kind: AccountErrorKind,
+    message: String,
+  ) {
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      Self::apply_account_error_state_locked(&mut locked, key, view_instance_id, kind, &message)
+    };
+
+    if let Some(snap) = snap_opt {
+      self.emit_snapshot(app, &snap);
+    }
+  }
+
+  #[cfg_attr(not(desktop), allow(dead_code))]
   pub(super) async fn apply_page_error_state(
     &self,
     app: &AppHandle,
@@ -5441,14 +5492,9 @@ impl SessionManager {
     view_instance_id: u64,
     message: String,
   ) {
-    let snap_opt = {
-      let mut locked = self.inner.lock().await;
-      Self::apply_page_error_state_locked(&mut locked, key, view_instance_id, &message)
-    };
-
-    if let Some(snap) = snap_opt {
-      self.emit_snapshot(app, &snap);
-    }
+    self
+      .apply_account_error_state(app, key, view_instance_id, AccountErrorKind::PageError, message)
+      .await;
   }
 
   pub(super) fn apply_logged_out_state_locked(
