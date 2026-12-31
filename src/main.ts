@@ -230,6 +230,7 @@ import {
 let pendingMcpConfirmations: PendingMcpWriteConfirmation[] = [];
 let mcpConfirmBusyId: string | null = null;
 let mcpConfirmTickTimer: number | null = null;
+let mcpConfirmReconciling = false;
 let crossSearchDebounceTimer: number | null = null;
 let crossSearchSeq = 0;
 
@@ -249,6 +250,22 @@ function syncMcpConfirmTickTimer(): void {
     const timerEl = document.querySelector<HTMLElement>(".mcp-confirm-timer");
     if (timerEl) {
       timerEl.textContent = `剩余 ${remain}s`;
+    }
+    if (remain <= 0) {
+      syncMcpConfirmTickTimer();
+      if (!mcpConfirmReconciling) {
+        mcpConfirmReconciling = true;
+        invoke<PendingMcpWriteConfirmation[]>("list_pending_mcp_confirmations")
+          .then((list) => {
+            setPendingMcpConfirmations(list);
+          })
+          .catch(() => {
+            setPendingMcpConfirmations([]);
+          })
+          .finally(() => {
+            mcpConfirmReconciling = false;
+          });
+      }
     }
   }, 1000);
 }
@@ -3280,11 +3297,7 @@ function findBestAvailableAccount(
     return true;
   });
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => {
-    const ra = typeof a.quotaPercent === "number" ? Math.max(0, 100 - a.quotaPercent) : 50;
-    const rb = typeof b.quotaPercent === "number" ? Math.max(0, 100 - b.quotaPercent) : 50;
-    return rb - ra;
-  });
+  candidates.sort((a, b) => compareAccountAvailability(a, b, state));
   return candidates[0];
 }
 
@@ -4760,7 +4773,10 @@ function buildDesktopExtensionContext(state: ManagerSnapshot): DesktopExtensionC
     searchQuery: desktopSearchQuery,
     splitLeftVisible: isDesktopSplitLeftVisible(),
     splitRightVisible: isDesktopSplitRightVisible(),
-    hasOverlayModal: modal.kind !== "none" || hasActiveExtensionModal(),
+    hasOverlayModal:
+      modal.kind !== "none" ||
+      pendingMcpConfirmations.length > 0 ||
+      hasActiveExtensionModal(),
     ensureSplitRightVisible() {
       if (isDesktopSplitWorkspaceActive() && desktopSplitViewMode === "left") {
         desktopSplitViewMode = "both";
@@ -32158,6 +32174,7 @@ function shouldDeferStateChangedWhileModalOpen(
   nextSnapshot: ManagerSnapshot
 ): boolean {
   if (suppressStateChangedRenderDuringSetModal) return true;
+  if (pendingMcpConfirmations.length > 0) return true;
   if (modal.kind === "none") return false;
   if (
     modal.kind === "group" &&
