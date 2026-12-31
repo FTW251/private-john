@@ -401,6 +401,21 @@ export class SyncHubDO {
     }
   }
 
+  disconnectOtherDevices(userId, keepDeviceId) {
+    const sockets = this.ctx.getWebSockets(`user:${userId}`);
+    for (const ws of sockets) {
+      try {
+        const meta = typeof ws.deserializeAttachment === "function" ? ws.deserializeAttachment() : null;
+        if (meta && meta.deviceId === keepDeviceId) {
+          continue;
+        }
+        ws.close(1000, "password_changed");
+      } catch {
+        // 忽略已关闭连接
+      }
+    }
+  }
+
   async webSocketMessage(ws, message) {
     if (typeof message !== "string") return;
     try {
@@ -587,6 +602,60 @@ export class SyncHubDO {
       if (auth.err) return auth.err;
       this.sql.exec("DELETE FROM devices WHERE id = ? AND user_id = ?", auth.deviceId, auth.userId);
       this.disconnectDevice(auth.deviceId);
+      return jsonResp(200, { ok: true });
+    }
+
+    if (path === "/v1/auth/change-password" && method === "POST") {
+      const auth = await this.authenticate(request, url);
+      if (auth.err) return auth.err;
+      const parsed = await readJsonBody(request, 16 * 1024);
+      if (parsed.err) return parsed.err;
+      const body = parsed.data;
+      const validNew = validatePasswordInput(body.newPassword);
+      if (validNew.err) return validNew.err;
+      const oldPwd = typeof body.oldPassword === "string" ? body.oldPassword : "";
+
+      const rows = this.sql
+        .exec("SELECT password_hash FROM users WHERE id = ?", auth.userId)
+        .toArray();
+      if (rows.length === 0) {
+        return jsonError(401, "invalid_token", "用户不存在");
+      }
+      const oldOk = await verifyPassword(oldPwd, String(rows[0].password_hash));
+      if (!oldOk) {
+        return jsonError(401, "invalid_credentials", "原密码错误");
+      }
+      const newHash = await hashPassword(validNew.password);
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("UPDATE users SET password_hash = ? WHERE id = ?", newHash, auth.userId);
+        this.sql.exec(
+          "DELETE FROM devices WHERE user_id = ? AND id != ?",
+          auth.userId,
+          auth.deviceId
+        );
+      });
+      this.disconnectOtherDevices(auth.userId, auth.deviceId);
+      return jsonResp(200, { ok: true });
+    }
+
+    if (path === "/v1/sync/reset-e2ee" && method === "POST") {
+      const auth = await this.authenticate(request, url);
+      if (auth.err) return auth.err;
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("DELETE FROM snapshot_chunks WHERE user_id = ?", auth.userId);
+        this.sql.exec("DELETE FROM snapshots WHERE user_id = ?", auth.userId);
+        this.sql.exec("DELETE FROM events WHERE user_id = ?", auth.userId);
+        this.sql.exec("DELETE FROM blob_chunks WHERE user_id = ?", auth.userId);
+        this.sql.exec("DELETE FROM blobs WHERE user_id = ?", auth.userId);
+      });
+      this.broadcastUser(
+        auth.userId,
+        auth.deviceId,
+        JSON.stringify({
+          type: "e2ee_reset",
+          sourceDeviceId: auth.deviceId,
+        })
+      );
       return jsonResp(200, { ok: true });
     }
 
