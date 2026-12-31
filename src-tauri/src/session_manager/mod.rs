@@ -101,11 +101,26 @@ mod webview_lifecycle;
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountErrorKind {
+  #[default]
+  PageError,
+  ProxyError,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StoredAccountError {
+  pub kind: AccountErrorKind,
+  pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountPageError {
   pub provider_id: ProviderId,
   pub uuid: String,
+  pub kind: AccountErrorKind,
   pub message: String,
 }
 
@@ -525,7 +540,7 @@ pub(crate) struct InnerState {
   account_last_assigned_ms: HashMap<AccountKey, u64>,
   #[cfg_attr(not(desktop), allow(dead_code))]
   account_cooldown_until_ms: HashMap<AccountKey, u64>,
-  account_page_errors: HashMap<AccountKey, String>,
+  account_page_errors: HashMap<AccountKey, StoredAccountError>,
   cookie_identity_hints: HashMap<AccountKey, String>,
   recent_synced_cookie_keys: HashMap<AccountKey, u64>,
   cue_browser_waiting_uuid: Option<String>,
@@ -2691,10 +2706,11 @@ impl SessionManager {
     let account_errors = locked
       .account_page_errors
       .iter()
-      .map(|(k, msg)| AccountPageError {
+      .map(|(k, err)| AccountPageError {
         provider_id: k.provider_id.clone(),
         uuid: k.uuid.clone(),
-        message: msg.clone(),
+        kind: err.kind,
+        message: err.message.clone(),
       })
       .collect::<Vec<_>>();
 
@@ -4633,20 +4649,16 @@ impl SessionManager {
         }
         crate::protocol_gemini::GeminiRotateOutcome::TransientError(err) => {
           let mut locked = self.inner.lock().await;
-          locked.account_page_errors.insert(key, format!("proxy:{err}"));
-          let snap = Self::snapshot_from_locked(&locked);
-          drop(locked);
-          self.emit_snapshot(app, &snap);
+          if Self::set_account_error_locked(&mut locked, key, AccountErrorKind::ProxyError, &err) {
+            let snap = Self::snapshot_from_locked(&locked);
+            drop(locked);
+            self.emit_snapshot(app, &snap);
+          }
         }
         crate::protocol_gemini::GeminiRotateOutcome::Rotated(_)
         | crate::protocol_gemini::GeminiRotateOutcome::Unchanged => {
           let mut locked = self.inner.lock().await;
-          let should_clear = locked
-            .account_page_errors
-            .get(&key)
-            .is_some_and(|e| e.starts_with("proxy:"));
-          if should_clear {
-            locked.account_page_errors.remove(&key);
+          if Self::clear_proxy_error_locked(&mut locked, &key) {
             let snap = Self::snapshot_from_locked(&locked);
             drop(locked);
             self.emit_snapshot(app, &snap);
@@ -4836,6 +4848,67 @@ impl SessionManager {
       message: format!("脱敏日志已上报，工单号：{report_id}"),
     })
   }
+  pub(crate) fn normalize_account_error(
+    mut kind: AccountErrorKind,
+    raw: &str,
+  ) -> Option<(AccountErrorKind, String)> {
+    let mut text = raw.trim();
+    while let Some(rest) = text.strip_prefix("proxy:") {
+      kind = AccountErrorKind::ProxyError;
+      text = rest.trim();
+    }
+    if text.is_empty() {
+      return None;
+    }
+    Some((kind, text.to_string()))
+  }
+
+  pub(super) fn set_account_error_locked(
+    locked: &mut InnerState,
+    key: AccountKey,
+    kind: AccountErrorKind,
+    raw: &str,
+  ) -> bool {
+    let Some((norm_kind, message)) = Self::normalize_account_error(kind, raw) else {
+      return false;
+    };
+    let next = StoredAccountError {
+      kind: norm_kind,
+      message,
+    };
+    if locked.account_page_errors.get(&key) == Some(&next) {
+      return false;
+    }
+    locked.account_page_errors.insert(key, next);
+    true
+  }
+
+  pub(super) fn clear_proxy_error_locked(locked: &mut InnerState, key: &AccountKey) -> bool {
+    let is_proxy = locked
+      .account_page_errors
+      .get(key)
+      .is_some_and(|err| err.kind == AccountErrorKind::ProxyError);
+    if is_proxy {
+      locked.account_page_errors.remove(key).is_some()
+    } else {
+      false
+    }
+  }
+
+  pub(super) async fn clear_proxy_error_if_present(&self, app: &AppHandle, key: &AccountKey) {
+    let base = base_account_key(key);
+    let snap_opt = {
+      let mut locked = self.inner.lock().await;
+      if Self::clear_proxy_error_locked(&mut locked, &base) {
+        Some(Self::snapshot_from_locked(&locked))
+      } else {
+        None
+      }
+    };
+    if let Some(snap) = snap_opt {
+      self.emit_snapshot(app, &snap);
+    }
+  }
 }
 
 #[cfg(desktop)]
@@ -4844,6 +4917,7 @@ struct DesktopProbeResult {
   logged_out: bool,
   stale_session: bool,
   page_error: String,
+  page_error_kind: AccountErrorKind,
   page_diag: String,
   typed: String,
   email: String,
