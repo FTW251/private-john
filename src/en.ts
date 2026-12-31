@@ -2241,4 +2241,8 @@ export const english = {
   "已停止：成功 {0} 个，失败 {1} 个，未发 {2} 个": "Stopped: {0} succeeded, {1} failed, {2} unsent",
   "当前筛选已选 {0} / {1}（总已选 {2} / {3}）": "Filtered selected {0} / {1} (Total {2} / {3})",
   "仅向当前筛选显示的 {0} 个已选账号发送（另有 {1} 个隐藏已选不会发送）": "Only sending to {0} visible selected account(s) ({1} hidden selected excluded)",
+  "该历史消息超出当前可加载范围或已被清理": "This historical message is outside the loadable range or has been removed",
+  "请先保存本地 MCP 服务以生成鉴权密钥": "Save the local MCP server settings first to generate an auth token",
+  "写操作与桌面控制前弹窗人工确认（open_account / send_message / broadcast / diehao_* / desktop_*）": "Prompt for manual confirmation before write & desktop control calls (open_account / send_message / broadcast / diehao_* / desktop_*)",
+  "已暴露核心工具（3 只读 + 3 写操作，另含受确认审计保护的 diehao_* 与桌面控制工具）": "Exposed core tools (3 read-only + 3 write, plus audited & confirmed diehao_* and desktop control tools)",
 } as const;
