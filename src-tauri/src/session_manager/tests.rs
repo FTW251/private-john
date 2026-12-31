@@ -63,6 +63,7 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
@@ -159,6 +160,7 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
@@ -455,6 +457,7 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
@@ -1164,6 +1167,7 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
@@ -1333,6 +1337,7 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
@@ -1546,6 +1551,7 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
@@ -2229,6 +2235,7 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
+      deleted_notes: BTreeMap::new(),
       cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
@@ -2672,4 +2679,114 @@
     drop(g2);
     assert!(!mgr.is_group_task_pipeline_active("g1", "u1"));
     let _ = std::fs::remove_dir_all(&temp_dir);
+  }
+
+  #[test]
+  fn note_sync_tombstones_prevent_resurrection_protect_newer_edits_and_refresh_undo() {
+    use crate::storage::{NoteRecord, NoteVisibility};
+
+    let make_note = |id: &str, title: &str, content: &str, updated_at_ms: u64| NoteRecord {
+      id: id.to_string(),
+      title: title.to_string(),
+      content: content.to_string(),
+      tags: vec![],
+      pinned: false,
+      source_label: None,
+      visibility: NoteVisibility::All,
+      allowed_account_ids: vec![],
+      created_at_ms: 100,
+      updated_at_ms,
+    };
+
+    // 1. 本地已删笔记在 bundle 拉取远端旧副本时不得复活
+    let mut local_notes = vec![make_note("keep-1", "保留", "v1", 200)];
+    let mut local_deleted = std::collections::BTreeMap::new();
+    local_deleted.insert("del-1".to_string(), 500u64);
+    let incoming_notes = vec![
+      make_note("del-1", "旧远端", "应被墓碑拦截", 450),
+      make_note("keep-1", "保留新", "v2", 600),
+    ];
+    let mut incoming_deleted = std::collections::BTreeMap::new();
+    incoming_deleted.insert("remote-del".to_string(), 700u64);
+    SessionManager::merge_notes_with_tombstones(
+      &mut local_notes,
+      &mut local_deleted,
+      incoming_notes,
+      incoming_deleted,
+    );
+    assert_eq!(local_notes.len(), 1);
+    assert_eq!(local_notes[0].id, "keep-1");
+    assert_eq!(local_notes[0].content, "v2");
+    assert_eq!(local_deleted.get("del-1").copied(), Some(500));
+    assert_eq!(local_deleted.get("remote-del").copied(), Some(700));
+
+    // 2. 乱序实时 NoteDelete（deleted_at_ms < updated_at_ms）不得删掉更新编辑
+    assert!(!SessionManager::apply_realtime_note_delete(
+      &mut local_notes,
+      &mut local_deleted,
+      "keep-1",
+      550
+    ));
+    assert_eq!(local_notes.len(), 1);
+    // 更新时间戳的 NoteDelete 生效并写入墓碑；随后旧 NoteUpsert 不得复活
+    assert!(SessionManager::apply_realtime_note_delete(
+      &mut local_notes,
+      &mut local_deleted,
+      "keep-1",
+      900
+    ));
+    assert!(local_notes.is_empty());
+    assert!(!SessionManager::apply_realtime_note_upsert(
+      &mut local_notes,
+      &mut local_deleted,
+      make_note("keep-1", "过时事件", "old", 850)
+    ));
+    assert!(local_notes.is_empty());
+
+    // 3. 撤销 AI 修改刷新 updated_at_ms 超过修改前与被撤销版本，撤销 Create 写墓碑
+    let mut store = AccountsStoreFile::default();
+    let old_note = make_note("n-undo", "标题", "原始内容", 1_000);
+    let mut edited_note = old_note.clone();
+    edited_note.content = "AI 追加后".to_string();
+    edited_note.updated_at_ms = 2_000;
+    store.notes.push(edited_note);
+
+    let mut append_act = AiNoteActionRecord {
+      id: "act-1".to_string(),
+      kind: AiNoteActionKind::Append,
+      status: AiNoteActionStatus::Executed,
+      note_id: Some("n-undo".to_string()),
+      title: "标题".to_string(),
+      content: "AI 追加后".to_string(),
+      tags: vec![],
+      pinned: None,
+      previous_note: Some(old_note),
+      summary: None,
+      error: None,
+    };
+    SessionManager::undo_single_note_action_locked(&mut store, &mut append_act).unwrap();
+    assert_eq!(store.notes[0].content, "原始内容");
+    assert!(
+      store.notes[0].updated_at_ms > 2_000,
+      "undo must bump updated_at_ms so cloud sync will not roll back undo"
+    );
+
+    let created = make_note("n-create", "新建", "正文", 3_000);
+    store.notes.push(created);
+    let mut create_act = AiNoteActionRecord {
+      id: "act-2".to_string(),
+      kind: AiNoteActionKind::Create,
+      status: AiNoteActionStatus::Executed,
+      note_id: Some("n-create".to_string()),
+      title: "新建".to_string(),
+      content: "正文".to_string(),
+      tags: vec![],
+      pinned: None,
+      previous_note: None,
+      summary: None,
+      error: None,
+    };
+    SessionManager::undo_single_note_action_locked(&mut store, &mut create_act).unwrap();
+    assert!(store.notes.iter().all(|n| n.id != "n-create"));
+    assert!(store.deleted_notes.contains_key("n-create"));
   }
