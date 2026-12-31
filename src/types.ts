@@ -723,6 +723,7 @@ export interface DirectApprovalRequest {
   messageRevision?: number | null;
   inputMode?: "password" | "text" | string | null;
   inputPlaceholder?: string | null;
+  accountKey?: AccountKey | null;
   summary: string;
   options: DirectApprovalOption[];
 }
