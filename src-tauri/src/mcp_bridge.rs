@@ -1437,7 +1437,7 @@ pub fn build_account_health_json(
   now_ms: u64,
   is_active: bool,
   is_warm: bool,
-  page_error: Option<&str>,
+  account_error: Option<&crate::session_manager::AccountPageError>,
   proxy_pool_name: Option<&str>,
   proxy_health: Option<&crate::session_manager::AccountProxyHealthResult>,
 ) -> Value {
@@ -1461,11 +1461,31 @@ pub fn build_account_health_json(
     "unknown"
   };
 
+  let normalized_err = account_error.and_then(|err| {
+    crate::session_manager::SessionManager::normalize_account_error(err.kind, &err.message)
+  });
+  let (error_kind, page_error, proxy_error) = match normalized_err.as_ref() {
+    Some((crate::session_manager::AccountErrorKind::ProxyError, msg)) => {
+      (Some(crate::session_manager::AccountErrorKind::ProxyError), None, Some(msg.as_str()))
+    }
+    Some((crate::session_manager::AccountErrorKind::PageError, msg)) => {
+      (Some(crate::session_manager::AccountErrorKind::PageError), Some(msg.as_str()), None)
+    }
+    None => (None, None, None),
+  };
+
+  let proxy_unhealthy = proxy_health
+    .is_some_and(|ph| ph.configured && (!ph.ok || ph.status.as_deref() == Some("error")));
+  let proxy_degraded = !proxy_unhealthy
+    && proxy_health.is_some_and(|ph| ph.configured && ph.status.as_deref() == Some("degraded"));
+
   let mut issues: Vec<&'static str> = Vec::new();
   if acc.auth_state == AuthState::LoggedOut {
     issues.push("logged_out");
   }
-  if page_error.is_some() {
+  if proxy_error.is_some() {
+    issues.push("proxy_error");
+  } else if page_error.is_some() {
     issues.push("page_error");
   }
   if cookie_status == "expired" {
@@ -1478,17 +1498,18 @@ pub fn build_account_health_json(
   } else if metrics.quota_status == "low" {
     issues.push("quota_low");
   }
-  if let Some(ph) = proxy_health {
-    if ph.configured && !ph.ok {
-      issues.push("proxy_unhealthy");
-    }
+  if proxy_unhealthy {
+    issues.push("proxy_unhealthy");
+  } else if proxy_degraded {
+    issues.push("proxy_degraded");
   }
 
   let health_status = if acc.auth_state == AuthState::LoggedOut {
     "offline"
   } else if page_error.is_some()
+    || proxy_error.is_some()
     || cookie_status == "expired"
-    || proxy_health.is_some_and(|ph| ph.configured && !ph.ok)
+    || proxy_unhealthy
   {
     "error"
   } else if !issues.is_empty() {
@@ -1532,7 +1553,9 @@ pub fn build_account_health_json(
     "quota_used_percent": metrics.used_pct,
     "quota_remaining_percent": metrics.remaining_pct,
     "video_cooldown_active": metrics.video_cooldown_active,
+    "error_kind": error_kind,
     "page_error": page_error,
+    "proxy_error": proxy_error,
     "proxy_configured": proxy_configured,
     "proxy_pool_name": proxy_pool_name,
     "proxy_health": proxy_health_val,
@@ -3390,10 +3413,10 @@ async fn execute_rainbow_core_mcp_tool(
         .active_account
         .as_ref()
         .map(|k| (k.provider_id.as_str(), k.uuid.as_str()));
-      let error_map: HashMap<(&str, &str), &str> = snap
+      let error_map: HashMap<(&str, &str), &crate::session_manager::AccountPageError> = snap
         .account_errors
         .iter()
-        .map(|e| ((e.provider_id.as_str(), e.uuid.as_str()), e.message.as_str()))
+        .map(|e| ((e.provider_id.as_str(), e.uuid.as_str()), e))
         .collect();
       let pool_name_map: HashMap<&str, &str> = snap
         .proxy_pools
@@ -4568,5 +4591,83 @@ done
     // 全部耗尽时自动选号应报错而非选 0% 耗尽号
     let all_depleted = [depleted];
     assert!(resolve_target_account_at(&all_depleted, None, None, Some("muse"), now_ms).is_err());
+  }
+
+  #[test]
+  fn account_health_classifies_proxy_error_and_degraded_without_proxy_prefix_leak() {
+    let acc = AccountRecord {
+      provider_id: crate::providers::ProviderId::muse(),
+      uuid: "u-proxy-1".to_string(),
+      alias: "代理测试号".to_string(),
+      account_email: None,
+      group_name: None,
+      created_at_ms: 0,
+      auto_alias: false,
+      proxy_url: Some("http://127.0.0.1:7890".to_string()),
+      proxy_via_relay: false,
+      proxy_relay_url: None,
+      proxy_skip_system_proxy: false,
+      proxy_pool_id: None,
+      proxy_pool_node_id: None,
+      proxy_session_nonce: None,
+      timezone: None,
+      avatar_url: None,
+      quota_text: Some("剩余 80%".to_string()),
+      quota_percent: Some(80),
+      quota_detail: None,
+      auth_state: AuthState::Authenticated,
+      auth_updated_at_ms: 1_700_000_000_000,
+      cookie_expires_at_ms: None,
+      cookie_session_only: false,
+      lightweight_chat: true,
+      cue_agents: vec![],
+      active_cue_agent_uid: None,
+      video_quota_cooldown_until_ms: None,
+    };
+    let now_ms = 1_700_000_000_000;
+
+    let proxy_err = crate::session_manager::AccountPageError {
+      provider_id: crate::providers::ProviderId::muse(),
+      uuid: "u-proxy-1".to_string(),
+      kind: crate::session_manager::AccountErrorKind::ProxyError,
+      message: "proxy:连接代理超时".to_string(),
+    };
+    let h_proxy_err = build_account_health_json(&acc, "Muse", now_ms, false, false, Some(&proxy_err), None, None);
+    assert_eq!(h_proxy_err["health_status"], "error");
+    assert_eq!(h_proxy_err["error_kind"], "proxy_error");
+    assert_eq!(h_proxy_err["proxy_error"], "连接代理超时");
+    assert!(h_proxy_err["page_error"].is_null());
+    assert!(!h_proxy_err.to_string().contains("proxy:连接代理超时"));
+    let issues = h_proxy_err["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|v| v == "proxy_error"));
+    assert!(!issues.iter().any(|v| v == "page_error"));
+
+    let degraded = crate::session_manager::AccountProxyHealthResult {
+      provider_id: crate::providers::ProviderId::muse(),
+      uuid: "u-proxy-1".to_string(),
+      configured: true,
+      ok: true,
+      status: Some("degraded".to_string()),
+      latency_ms: Some(180),
+      message: "代理已连通（目标站 muse.ai 探测返回 HTTP 403）".to_string(),
+      route_label: None,
+    };
+    let h_degraded = build_account_health_json(&acc, "Muse", now_ms, false, false, None, None, Some(&degraded));
+    assert_eq!(h_degraded["health_status"], "warning");
+    assert!(h_degraded["issues"].as_array().unwrap().iter().any(|v| v == "proxy_degraded"));
+
+    let dead = crate::session_manager::AccountProxyHealthResult {
+      provider_id: crate::providers::ProviderId::muse(),
+      uuid: "u-proxy-1".to_string(),
+      configured: true,
+      ok: false,
+      status: Some("error".to_string()),
+      latency_ms: None,
+      message: "代理上游网关错误 (HTTP 502)".to_string(),
+      route_label: None,
+    };
+    let h_dead = build_account_health_json(&acc, "Muse", now_ms, false, false, None, None, Some(&dead));
+    assert_eq!(h_dead["health_status"], "error");
+    assert!(h_dead["issues"].as_array().unwrap().iter().any(|v| v == "proxy_unhealthy"));
   }
 }
