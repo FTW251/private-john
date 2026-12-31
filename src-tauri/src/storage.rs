@@ -3696,11 +3696,19 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
     }
   }
 
-  let mut cue_direct_chats = root
+  let mut cue_direct_chats = Vec::new();
+  if let Some(chats_val) = root
     .get("cueDirectChats")
     .or_else(|| root.get("cue_direct_chats"))
-    .and_then(|v| serde_json::from_value::<Vec<CueDirectChatRecord>>(v.clone()).ok())
-    .unwrap_or_default();
+  {
+    if let Some(arr) = chats_val.as_array() {
+      for item in arr {
+        let chat = serde_json::from_value::<CueDirectChatRecord>(item.clone())
+          .map_err(|e| format!("旧数据 cueDirectChats 反序列化失败: {e}"))?;
+        cue_direct_chats.push(chat);
+      }
+    }
+  }
   cue_direct_chats.retain(|chat| {
     let target_pid = chat.provider_id.clone().unwrap_or_else(ProviderId::cue);
     let keep = if target_pid.is_external() {
@@ -3762,17 +3770,41 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
     }
   }
 
-  let proxy_pools = root
+  let proxy_pools = match root
     .get("proxyPools")
     .or_else(|| root.get("proxy_pools"))
-    .and_then(|v| serde_json::from_value::<Vec<ProxyPool>>(v.clone()).ok())
-    .unwrap_or_default();
+    .and_then(|v| v.as_array())
+  {
+    Some(arr) => {
+      let mut out = Vec::with_capacity(arr.len());
+      for item in arr {
+        out.push(
+          serde_json::from_value::<ProxyPool>(item.clone())
+            .map_err(|e| format!("旧数据 proxyPools 反序列化失败: {e}"))?,
+        );
+      }
+      out
+    }
+    None => Vec::new(),
+  };
 
-  let prompt_templates = root
+  let prompt_templates = match root
     .get("promptTemplates")
     .or_else(|| root.get("prompt_templates"))
-    .and_then(|v| serde_json::from_value::<Vec<PromptTemplate>>(v.clone()).ok())
-    .unwrap_or_else(default_prompt_templates);
+    .and_then(|v| v.as_array())
+  {
+    Some(arr) => {
+      let mut out = Vec::with_capacity(arr.len());
+      for item in arr {
+        out.push(
+          serde_json::from_value::<PromptTemplate>(item.clone())
+            .map_err(|e| format!("旧数据 promptTemplates 反序列化失败: {e}"))?,
+        );
+      }
+      out
+    }
+    None => default_prompt_templates(),
+  };
 
   let mut seen_note_ids = std::collections::HashSet::new();
   let mut notes: Vec<NoteRecord> = root
@@ -3793,12 +3825,19 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
   });
   if notes.len() > 500 {
     notes.truncate(500);
+    dirty = true;
   }
 
   let deleted_notes: BTreeMap<String, u64> = root
     .get("deletedNotes")
     .or_else(|| root.get("deleted_notes"))
     .and_then(|v| serde_json::from_value::<BTreeMap<String, u64>>(v.clone()).ok())
+    .unwrap_or_default();
+
+  let cloud_account: CloudAccountSession = root
+    .get("cloudAccount")
+    .or_else(|| root.get("cloud_account"))
+    .and_then(|v| serde_json::from_value::<CloudAccountSession>(v.clone()).ok())
     .unwrap_or_default();
 
   Ok((
@@ -3815,7 +3854,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       prompt_templates,
       notes,
       deleted_notes,
-      cloud_account: CloudAccountSession::default(),
+      cloud_account,
       settings,
     },
     dirty,
@@ -3871,54 +3910,160 @@ fn read_legacy(path: &Path) -> Result<AccountsStoreFile, String> {
         normalize_uuid(&account.uuid).as_ref() == Some(&account.uuid)
           && ProviderId::parse(account.provider_id.as_str()).as_ref() == Some(&account.provider_id)
       }) {
-        validate_legacy_counts(&raw, &store)?;
+        validate_legacy_counts(&raw, &store, false)?;
         return Ok(store);
       }
     }
   }
   let (store, _) = migrate_from_value(&raw)?;
-  validate_legacy_counts(&raw, &store)?;
+  validate_legacy_counts(&raw, &store, true)?;
   Ok(store)
 }
 
-fn validate_legacy_counts(raw: &Value, store: &AccountsStoreFile) -> Result<(), String> {
-  fn checked<'a>(raw: &'a Value, field: &str, alias: &str, count: usize) -> Result<&'a [Value], String> {
+fn validate_legacy_counts(
+  raw: &Value,
+  store: &AccountsStoreFile,
+  after_migration: bool,
+) -> Result<(), String> {
+  fn checked_strict<'a>(
+    raw: &'a Value,
+    field: &str,
+    alias: &str,
+    count: usize,
+  ) -> Result<&'a [Value], String> {
     let Some(records) = raw.get(field).or_else(|| raw.get(alias)) else {
       return Ok(&[]);
     };
-    records.as_array().filter(|items| items.len() == count).map(Vec::as_slice)
+    records
+      .as_array()
+      .filter(|items| items.len() == count)
+      .map(Vec::as_slice)
       .ok_or_else(|| format!("旧数据 {field} 条数校验失败"))
   }
 
-  for (field, alias, count) in [
-    ("accounts", "accounts", store.accounts.len()),
-    ("externalAgents", "external_agents", store.external_agents.len()),
-    ("customProviders", "custom_providers", store.custom_providers.len()),
-    ("notes", "notes", store.notes.len()),
-    ("promptTemplates", "prompt_templates", store.prompt_templates.len()),
-  ] {
-    checked(raw, field, alias, count)?;
+  fn checked_bounded<'a>(
+    raw: &'a Value,
+    field: &str,
+    alias: &str,
+    count: usize,
+    max_cap: Option<usize>,
+  ) -> Result<&'a [Value], String> {
+    let Some(records) = raw.get(field).or_else(|| raw.get(alias)) else {
+      return Ok(&[]);
+    };
+    let Some(items) = records.as_array() else {
+      return Err(format!("旧数据 {field} 格式校验失败"));
+    };
+    let limit = max_cap.map_or(items.len(), |cap| items.len().min(cap));
+    if count > limit {
+      return Err(format!("旧数据 {field} 条数校验失败"));
+    }
+    Ok(items.as_slice())
   }
-  let groups = checked(raw, "groupChats", "group_chats", store.group_chats.len())?;
-  for (item, group) in groups.iter().zip(&store.group_chats) {
-    let messages = checked(item, "messages", "messages", group.messages.len())?;
-    for (entry, message) in messages.iter().zip(&group.messages) {
-      if entry.get("task").is_some_and(|task| !task.is_null()) && message.task.is_none() {
-        return Err("旧数据群聊任务校验失败".to_string());
+
+  if !after_migration {
+    for (field, alias, count) in [
+      ("accounts", "accounts", store.accounts.len()),
+      ("externalAgents", "external_agents", store.external_agents.len()),
+      ("customProviders", "custom_providers", store.custom_providers.len()),
+      ("notes", "notes", store.notes.len()),
+      ("promptTemplates", "prompt_templates", store.prompt_templates.len()),
+    ] {
+      checked_strict(raw, field, alias, count)?;
+    }
+    let groups = checked_strict(raw, "groupChats", "group_chats", store.group_chats.len())?;
+    for (item, group) in groups.iter().zip(&store.group_chats) {
+      let messages = checked_strict(item, "messages", "messages", group.messages.len())?;
+      for (entry, message) in messages.iter().zip(&group.messages) {
+        if entry.get("task").is_some_and(|task| !task.is_null()) && message.task.is_none() {
+          return Err("旧数据群聊任务校验失败".to_string());
+        }
+      }
+    }
+    let chats = checked_strict(raw, "cueDirectChats", "cue_direct_chats", store.cue_direct_chats.len())?;
+    for (item, chat) in chats.iter().zip(&store.cue_direct_chats) {
+      checked_strict(item, "messages", "messages", chat.messages.len())?;
+      let topics = checked_strict(item, "archivedTopics", "archived_topics", chat.archived_topics.len())?;
+      for (entry, topic) in topics.iter().zip(&chat.archived_topics) {
+        checked_strict(entry, "messages", "messages", topic.messages.len())?;
+      }
+    }
+    let pools = checked_strict(raw, "proxyPools", "proxy_pools", store.proxy_pools.len())?;
+    for (item, pool) in pools.iter().zip(&store.proxy_pools) {
+      checked_strict(item, "subscriptionNodes", "subscription_nodes", pool.subscription_nodes.len())?;
+    }
+    return Ok(());
+  }
+
+  // 迁移模式：migrate_from_value 会主动清理孤儿会话、空/重复笔记、超限归档话题(>30)/笔记(>500)
+  // 与非法/重复项，因此仅校验未预期反序列化丢数据或任务结构损坏，不再因合法清理锁死迁移。
+  checked_bounded(raw, "accounts", "accounts", store.accounts.len(), None)?;
+  checked_bounded(raw, "externalAgents", "external_agents", store.external_agents.len(), None)?;
+  checked_bounded(raw, "customProviders", "custom_providers", store.custom_providers.len(), None)?;
+  checked_bounded(raw, "notes", "notes", store.notes.len(), Some(500))?;
+  checked_strict(raw, "promptTemplates", "prompt_templates", store.prompt_templates.len())?;
+
+  let raw_groups = checked_bounded(raw, "groupChats", "group_chats", store.group_chats.len(), None)?;
+  for group in &store.group_chats {
+    if let Some(raw_group) = raw_groups.iter().find(|item| {
+      item.get("id").and_then(Value::as_str).map(str::trim) == Some(group.id.as_str())
+    }) {
+      let raw_msgs = checked_bounded(raw_group, "messages", "messages", group.messages.len(), None)?;
+      for message in &group.messages {
+        if let Some(raw_msg) = raw_msgs.iter().find(|entry| {
+          entry.get("id").and_then(Value::as_str).map(str::trim) == Some(message.id.as_str())
+        }) {
+          if raw_msg.get("task").is_some_and(|task| !task.is_null()) && message.task.is_none() {
+            return Err("旧数据群聊任务校验失败".to_string());
+          }
+        }
       }
     }
   }
-  let chats = checked(raw, "cueDirectChats", "cue_direct_chats", store.cue_direct_chats.len())?;
-  for (item, chat) in chats.iter().zip(&store.cue_direct_chats) {
-    checked(item, "messages", "messages", chat.messages.len())?;
-    let topics = checked(item, "archivedTopics", "archived_topics", chat.archived_topics.len())?;
-    for (entry, topic) in topics.iter().zip(&chat.archived_topics) {
-      checked(entry, "messages", "messages", topic.messages.len())?;
+
+  let raw_chats = checked_bounded(
+    raw,
+    "cueDirectChats",
+    "cue_direct_chats",
+    store.cue_direct_chats.len(),
+    None,
+  )?;
+  for chat in &store.cue_direct_chats {
+    let chat_pid = chat.provider_id.as_ref().map(|p| p.as_str()).unwrap_or("cue");
+    if let Some(raw_chat) = raw_chats.iter().find(|item| {
+      let item_pid = item
+        .get("providerId")
+        .or_else(|| item.get("provider_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("cue");
+      let item_uuid = item
+        .get("accountUuid")
+        .or_else(|| item.get("account_uuid"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+      item_pid == chat_pid && item_uuid == chat.account_uuid
+    }) {
+      checked_bounded(raw_chat, "messages", "messages", chat.messages.len(), None)?;
+      let raw_topics = checked_bounded(
+        raw_chat,
+        "archivedTopics",
+        "archived_topics",
+        chat.archived_topics.len(),
+        Some(30),
+      )?;
+      for topic in &chat.archived_topics {
+        if let Some(raw_topic) = raw_topics.iter().find(|t| {
+          t.get("id").and_then(Value::as_str) == Some(topic.id.as_str())
+        }) {
+          checked_strict(raw_topic, "messages", "messages", topic.messages.len())?;
+        }
+      }
     }
   }
-  let pools = checked(raw, "proxyPools", "proxy_pools", store.proxy_pools.len())?;
+
+  let pools = checked_strict(raw, "proxyPools", "proxy_pools", store.proxy_pools.len())?;
   for (item, pool) in pools.iter().zip(&store.proxy_pools) {
-    checked(item, "subscriptionNodes", "subscription_nodes", pool.subscription_nodes.len())?;
+    checked_strict(item, "subscriptionNodes", "subscription_nodes", pool.subscription_nodes.len())?;
   }
   Ok(())
 }
