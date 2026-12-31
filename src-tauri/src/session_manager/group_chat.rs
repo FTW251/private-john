@@ -1160,6 +1160,22 @@ impl SessionManager {
         if !matches!(parsed.scheme(), "http" | "https") {
           return Err("MCP HTTP URL 仅支持 http/https".to_string());
         }
+        let configured_local_port = {
+          let locked = self.inner.lock().await;
+          let p = locked.store.settings.local_mcp.port;
+          if p >= 1024 {
+            p
+          } else {
+            crate::storage::default_local_mcp_port()
+          }
+        };
+        if crate::mcp_bridge::is_local_mcp_loopback_url(&cfg.url, configured_local_port)
+          || crate::mcp_bridge::is_self_local_mcp_url(&cfg.url)
+        {
+          return Err(
+            "不能将叠号本地 MCP 服务回环添加为外部 MCP 扩展（会引发自环递归确认循环）".to_string(),
+          );
+        }
       }
       _ => {}
     }
