@@ -16,17 +16,19 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 const PASSWORD_PBKDF2_ITERS: u32 = 200_000;
 const MAX_EVENTS_BATCH: usize = 200;
+const LOGIN_RATE_LIMIT_MAX_FAILURES: usize = 10;
+const LOGIN_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +113,7 @@ pub struct AppState {
   config: ServerConfig,
   ws_clients: Mutex<HashMap<String, Vec<WsClientHandle>>>,
   next_conn_id: AtomicU64,
+  login_failures: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
 impl AppState {
@@ -194,7 +197,52 @@ impl AppState {
       config,
       ws_clients: Mutex::new(HashMap::new()),
       next_conn_id: AtomicU64::new(1),
+      login_failures: Mutex::new(HashMap::new()),
     }))
+  }
+
+  fn is_login_rate_limited(&self, username: &str) -> bool {
+    let now = Instant::now();
+    let Ok(mut guard) = self.login_failures.lock() else {
+      return false;
+    };
+    let Some(q) = guard.get_mut(username) else {
+      return false;
+    };
+    while q.front().is_some_and(|t| now.duration_since(*t) > LOGIN_RATE_LIMIT_WINDOW) {
+      q.pop_front();
+    }
+    if q.is_empty() {
+      guard.remove(username);
+      return false;
+    }
+    q.len() >= LOGIN_RATE_LIMIT_MAX_FAILURES
+  }
+
+  fn record_login_failure(&self, username: &str) {
+    let now = Instant::now();
+    let Ok(mut guard) = self.login_failures.lock() else {
+      return;
+    };
+    if guard.len() > 4096 {
+      guard.retain(|_, q| {
+        while q.front().is_some_and(|t| now.duration_since(*t) > LOGIN_RATE_LIMIT_WINDOW) {
+          q.pop_front();
+        }
+        !q.is_empty()
+      });
+    }
+    let q = guard.entry(username.to_string()).or_default();
+    while q.front().is_some_and(|t| now.duration_since(*t) > LOGIN_RATE_LIMIT_WINDOW) {
+      q.pop_front();
+    }
+    q.push_back(now);
+  }
+
+  fn clear_login_failures(&self, username: &str) {
+    if let Ok(mut guard) = self.login_failures.lock() {
+      guard.remove(username);
+    }
   }
 
   fn broadcast_user(&self, user_id: &str, exclude_device_id: Option<&str>, text: &str) {
@@ -240,6 +288,28 @@ impl AppState {
       let _ = tx.send(WsOutbound::Close);
     }
   }
+
+  fn disconnect_other_devices(&self, user_id: &str, keep_device_id: &str) {
+    let targets: Vec<mpsc::UnboundedSender<WsOutbound>> = {
+      let guard = match self.ws_clients.lock() {
+        Ok(g) => g,
+        Err(_) => return,
+      };
+      guard
+        .get(user_id)
+        .map(|list| {
+          list
+            .iter()
+            .filter(|c| c.device_id != keep_device_id)
+            .map(|c| c.tx.clone())
+            .collect()
+        })
+        .unwrap_or_default()
+    };
+    for tx in targets {
+      let _ = tx.send(WsOutbound::Close);
+    }
+  }
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -253,9 +323,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     .route("/health", get(health_handler))
     .route("/v1/auth/register", post(register_handler))
     .route("/v1/auth/login", post(login_handler))
+    .route("/v1/auth/change-password", post(change_password_handler))
     .route("/v1/auth/devices", get(list_devices_handler))
     .route("/v1/auth/devices/:device_id", delete(revoke_device_handler))
     .route("/v1/auth/logout", post(logout_handler))
+    .route("/v1/sync/reset-e2ee", post(reset_e2ee_handler))
     .route("/v1/snapshot", get(get_snapshot_handler).put(put_snapshot_handler))
     .route("/v1/events", get(get_events_handler).post(post_events_handler))
     .route("/v1/ws", get(ws_handler))
@@ -596,7 +668,10 @@ async fn register_handler(
     }
   }
 
-  let pwd_hash = hash_password(&password);
+  let pwd_hash = match tokio::task::spawn_blocking(move || hash_password(&password)).await {
+    Ok(h) => h,
+    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "hash_error", "密码处理失败"),
+  };
   let mut conn = match state.db.lock() {
     Ok(c) => c,
     Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
@@ -686,26 +761,50 @@ async fn login_handler(
     Ok(u) => u,
     Err(resp) => return resp,
   };
+  if state.is_login_rate_limited(&username) {
+    return json_error(
+      StatusCode::TOO_MANY_REQUESTS,
+      "rate_limited",
+      "登录失败次数过多，请 5 分钟后再试",
+    );
+  }
+  let row: Option<(String, String)> = {
+    let conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    conn
+      .query_row(
+        "SELECT id, password_hash FROM users WHERE username = ?1",
+        params![username],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+      )
+      .optional()
+      .ok()
+      .flatten()
+  };
+  let Some((user_id, pwd_hash)) = row else {
+    state.record_login_failure(&username);
+    return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "用户名或密码错误");
+  };
+  let raw_password = req.password.clone();
+  let pwd_ok = match tokio::task::spawn_blocking(move || verify_password(&raw_password, &pwd_hash))
+    .await
+  {
+    Ok(ok) => ok,
+    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "hash_error", "密码校验失败"),
+  };
+  if !pwd_ok {
+    state.record_login_failure(&username);
+    return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "用户名或密码错误");
+  }
+  state.clear_login_failures(&username);
+
+  let active_ids = active_device_ids_for_user(&state, &user_id);
   let conn = match state.db.lock() {
     Ok(c) => c,
     Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
   };
-  let row: Option<(String, String)> = conn
-    .query_row(
-      "SELECT id, password_hash FROM users WHERE username = ?1",
-      params![username],
-      |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
-    .ok()
-    .flatten();
-  let Some((user_id, pwd_hash)) = row else {
-    return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "用户名或密码错误");
-  };
-  if !verify_password(&req.password, &pwd_hash) {
-    return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "用户名或密码错误");
-  }
-  let active_ids = active_device_ids_for_user(&state, &user_id);
   let Ok((device_id, token)) = upsert_device_session(
     &conn,
     &active_ids,
@@ -723,6 +822,132 @@ async fn login_handler(
     "accessToken": token,
   }))
   .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangePasswordReq {
+  old_password: String,
+  new_password: String,
+}
+
+async fn change_password_handler(
+  State(state): State<Arc<AppState>>,
+  headers: HeaderMap,
+  Json(req): Json<ChangePasswordReq>,
+) -> Response {
+  let authed = match authenticate_request(&state, &headers, None) {
+    Ok(a) => a,
+    Err(resp) => return resp,
+  };
+  let new_password = match validate_password(&req.new_password) {
+    Ok(p) => p.to_string(),
+    Err(resp) => return resp,
+  };
+  let old_hash: Option<String> = {
+    let conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    conn
+      .query_row(
+        "SELECT password_hash FROM users WHERE id = ?1",
+        params![authed.user_id],
+        |r| r.get(0),
+      )
+      .optional()
+      .ok()
+      .flatten()
+  };
+  let Some(stored_hash) = old_hash else {
+    return json_error(StatusCode::UNAUTHORIZED, "invalid_token", "用户不存在");
+  };
+  let old_password = req.old_password;
+  let hash_outcome = tokio::task::spawn_blocking(move || {
+    if !verify_password(&old_password, &stored_hash) {
+      return None;
+    }
+    Some(hash_password(&new_password))
+  })
+  .await;
+  let new_hash = match hash_outcome {
+    Ok(Some(h)) => h,
+    Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "invalid_credentials", "原密码错误"),
+    Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "hash_error", "密码处理失败"),
+  };
+
+  {
+    let mut conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    let tx = match conn.transaction() {
+      Ok(t) => t,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_tx", "事务开启失败"),
+    };
+    if tx
+      .execute(
+        "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+        params![new_hash, authed.user_id],
+      )
+      .is_err()
+    {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_write", "更新密码失败");
+    }
+    let _ = tx.execute(
+      "DELETE FROM devices WHERE user_id = ?1 AND id != ?2",
+      params![authed.user_id, authed.device_id],
+    );
+    if tx.commit().is_err() {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_commit", "提交失败");
+    }
+  }
+  state.disconnect_other_devices(&authed.user_id, &authed.device_id);
+  Json(json!({ "ok": true })).into_response()
+}
+
+async fn reset_e2ee_handler(
+  State(state): State<Arc<AppState>>,
+  headers: HeaderMap,
+) -> Response {
+  let authed = match authenticate_request(&state, &headers, None) {
+    Ok(a) => a,
+    Err(resp) => return resp,
+  };
+  {
+    let mut conn = match state.db.lock() {
+      Ok(c) => c,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_lock", "服务繁忙"),
+    };
+    let tx = match conn.transaction() {
+      Ok(t) => t,
+      Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_tx", "事务开启失败"),
+    };
+    if tx
+      .execute("DELETE FROM snapshots WHERE user_id = ?1", params![authed.user_id])
+      .is_err()
+      || tx
+        .execute("DELETE FROM events WHERE user_id = ?1", params![authed.user_id])
+        .is_err()
+      || tx
+        .execute("DELETE FROM blobs WHERE user_id = ?1", params![authed.user_id])
+        .is_err()
+    {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_write", "清理云端密文失败");
+    }
+    if tx.commit().is_err() {
+      return json_error(StatusCode::INTERNAL_SERVER_ERROR, "db_commit", "提交失败");
+    }
+  }
+  let user_blob_dir = blob_dir_for(&state.blobs_dir, &authed.user_id);
+  let _ = tokio::fs::remove_dir_all(&user_blob_dir).await;
+  let notify = json!({
+    "type": "e2ee_reset",
+    "sourceDeviceId": authed.device_id,
+  })
+  .to_string();
+  state.broadcast_user(&authed.user_id, Some(&authed.device_id), &notify);
+  Json(json!({ "ok": true })).into_response()
 }
 
 async fn list_devices_handler(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1278,12 +1503,16 @@ fn validate_blob_sha256(raw: &str) -> Result<String, Response> {
   Ok(clean)
 }
 
-fn blob_path_for(blobs_dir: &StdPath, user_id: &str, sha256: &str) -> PathBuf {
+fn blob_dir_for(blobs_dir: &StdPath, user_id: &str) -> PathBuf {
   let safe_user = user_id
     .chars()
     .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
     .collect::<String>();
-  blobs_dir.join(safe_user).join(sha256)
+  blobs_dir.join(safe_user)
+}
+
+fn blob_path_for(blobs_dir: &StdPath, user_id: &str, sha256: &str) -> PathBuf {
+  blob_dir_for(blobs_dir, user_id).join(sha256)
 }
 
 async fn head_blob_handler(
