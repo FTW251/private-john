@@ -2,6 +2,7 @@ use crate::storage::ComputerUseSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::oneshot;
@@ -1194,6 +1195,47 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
   ]
 }
 
+#[cfg_attr(not(desktop), allow(dead_code))]
+static APP_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn set_app_data_dir(dir: PathBuf) {
+  let canonical = std::fs::canonicalize(&dir).unwrap_or(dir);
+  let _ = APP_DATA_DIR.set(canonical);
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn registered_app_data_dir() -> Option<&'static Path> {
+  APP_DATA_DIR.get().map(PathBuf::as_path)
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
+fn resolve_path_for_sensitive_check(path: &Path) -> PathBuf {
+  if let Ok(canon) = std::fs::canonicalize(path) {
+    return canon;
+  }
+  let mut tail = Vec::new();
+  let mut cur = path;
+  while !cur.exists() {
+    let Some(name) = cur.file_name() else {
+      break;
+    };
+    tail.push(name.to_os_string());
+    let Some(parent) = cur.parent() else {
+      break;
+    };
+    if parent == cur {
+      break;
+    }
+    cur = parent;
+  }
+  let mut base = std::fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+  for seg in tail.into_iter().rev() {
+    base.push(seg);
+  }
+  base
+}
+
 pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str> {
   let components: Vec<String> = path
     .components()
@@ -1240,6 +1282,22 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
         | "credentials.json"
         | "login data"
         | "cookies"
+        | "cookies-journal"
+        | "local state"
+        | "key4.db"
+        | "logins.json"
+        | "cert9.db"
+        | "accounts.db"
+        | "accounts.db-wal"
+        | "accounts.db-shm"
+        | "accounts.json"
+        | "accounts.json.bak"
+        | "search_fts.db"
+        | "search_fts.db-wal"
+        | "search_fts.db-shm"
+        | "sync.db"
+        | "sync.db-wal"
+        | "sync.db-shm"
     ) {
       return Some("敏感凭据或密钥文件");
     }
@@ -1257,11 +1315,44 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
+pub fn detect_sensitive_file_path_with_app_dir(
+  path: &std::path::Path,
+  app_data_dir: Option<&std::path::Path>,
+) -> Option<&'static str> {
+  if let Some(reason) = detect_sensitive_file_path(path) {
+    return Some(reason);
+  }
+  let resolved = resolve_path_for_sensitive_check(path);
+  if resolved != path {
+    if let Some(reason) = detect_sensitive_file_path(&resolved) {
+      return Some(reason);
+    }
+  }
+  let effective_app_dir = app_data_dir.or_else(registered_app_data_dir);
+  if let Some(app_dir) = effective_app_dir {
+    let canon_app = std::fs::canonicalize(app_dir).unwrap_or_else(|_| app_dir.to_path_buf());
+    if resolved.starts_with(&canon_app) {
+      let media_cache_dir = canon_app.join("media_cache");
+      let in_media_cache = resolved != media_cache_dir && resolved.starts_with(&media_cache_dir);
+      if !in_media_cache {
+        return Some("应用敏感数据目录");
+      }
+    }
+  }
+  None
+}
+
+#[cfg_attr(not(desktop), allow(dead_code))]
 pub fn classify_tool_risk(name: &str, args: &Value) -> DesktopToolRisk {
   match name {
-    "desktop_ui_tree"
-    | "desktop_screenshot"
-    | "desktop_browser" => DesktopToolRisk::ReadOnly,
+    "desktop_ui_tree" | "desktop_screenshot" => DesktopToolRisk::ReadOnly,
+    "desktop_browser" => {
+      if args.get("render_js").and_then(|v| v.as_bool()).unwrap_or(false) {
+        DesktopToolRisk::HighRisk
+      } else {
+        DesktopToolRisk::ReadOnly
+      }
+    }
     "desktop_send_file" => DesktopToolRisk::HighRisk,
     "desktop_clipboard" => {
       let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
@@ -1342,12 +1433,17 @@ pub fn summarize_tool_call(name: &str, args: &Value) -> String {
     }
     "desktop_browser" => {
       let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("fetch");
+      let render_js = args.get("render_js").and_then(|v| v.as_bool()).unwrap_or(false);
       let detail = if action == "search" {
         args.get("query").and_then(|v| v.as_str()).unwrap_or("")
       } else {
         args.get("url").and_then(|v| v.as_str()).unwrap_or("")
       };
-      format!("后台浏览 {action}：{detail}")
+      if render_js {
+        format!("后台浏览 {action}（无头渲染 JS）：{detail}")
+      } else {
+        format!("后台浏览 {action}：{detail}")
+      }
     }
     "desktop_shell" => {
       let cmd: String = args
@@ -2511,6 +2607,8 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
         })
       }
       "desktop_file" => {
+        use std::io::Read as _;
+        const MAX_DESKTOP_FILE_READ_BYTES: usize = 32 * 1024;
         let action = args
           .get("action")
           .and_then(|v| v.as_str())
@@ -2524,10 +2622,22 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
         let path = expand_user_path(raw_path);
         match action {
           "list" => {
-            let rd = std::fs::read_dir(&path)
-              .map_err(|e| format!("读取目录 {} 失败: {e}", path.display()))?;
+            let canonical = std::fs::canonicalize(&path)
+              .map_err(|e| format!("无法访问目录 {}: {e}", path.display()))?;
+            if let Some(reason) = detect_sensitive_file_path_with_app_dir(&canonical, None) {
+              return Err(format!(
+                "安全策略拒绝访问敏感目录（{reason}）：{}",
+                canonical.display()
+              ));
+            }
+            let rd = std::fs::read_dir(&canonical)
+              .map_err(|e| format!("读取目录 {} 失败: {e}", canonical.display()))?;
             let mut entries = Vec::new();
             for entry in rd.take(100).flatten() {
+              let entry_path = entry.path();
+              if detect_sensitive_file_path_with_app_dir(&entry_path, None).is_some() {
+                continue;
+              }
               let name = entry.file_name().to_string_lossy().to_string();
               let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
               entries.push(if is_dir { format!("{name}/") } else { name });
@@ -2540,11 +2650,30 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
             })
           }
           "read" => {
-            let bytes = std::fs::read(&path)
-              .map_err(|e| format!("读取文件 {} 失败: {e}", path.display()))?;
-            let slice = &bytes[..bytes.len().min(32 * 1024)];
+            let canonical = std::fs::canonicalize(&path)
+              .map_err(|e| format!("无法访问文件 {}: {e}", path.display()))?;
+            if let Some(reason) = detect_sensitive_file_path_with_app_dir(&canonical, None) {
+              return Err(format!(
+                "安全策略拒绝读取敏感文件（{reason}）：{}",
+                canonical.display()
+              ));
+            }
+            let meta = std::fs::metadata(&canonical)
+              .map_err(|e| format!("读取文件元数据 {} 失败: {e}", canonical.display()))?;
+            if !meta.is_file() {
+              return Err(format!("目标不是普通文件：{}", canonical.display()));
+            }
+            let file = std::fs::File::open(&canonical)
+              .map_err(|e| format!("读取文件 {} 失败: {e}", canonical.display()))?;
+            let mut bytes = Vec::with_capacity(MAX_DESKTOP_FILE_READ_BYTES + 1);
+            file
+              .take((MAX_DESKTOP_FILE_READ_BYTES + 1) as u64)
+              .read_to_end(&mut bytes)
+              .map_err(|e| format!("读取文件 {} 失败: {e}", canonical.display()))?;
+            let truncated = bytes.len() > MAX_DESKTOP_FILE_READ_BYTES;
+            let slice = &bytes[..bytes.len().min(MAX_DESKTOP_FILE_READ_BYTES)];
             let mut content = String::from_utf8_lossy(slice).to_string();
-            if bytes.len() > 32 * 1024 {
+            if truncated {
               content.push_str("\n...[已截断，仅展示前 32KB]");
             }
             Ok(DesktopToolOutput {
@@ -2554,9 +2683,22 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
             })
           }
           "write" => {
+            if let Some(reason) = detect_sensitive_file_path_with_app_dir(&path, None) {
+              return Err(format!(
+                "安全策略拒绝写入敏感路径（{reason}）：{}",
+                path.display()
+              ));
+            }
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(parent) = path.parent().filter(|p| p != &Path::new("")) {
               let _ = std::fs::create_dir_all(parent);
+            }
+            let resolved_after = resolve_path_for_sensitive_check(&path);
+            if let Some(reason) = detect_sensitive_file_path_with_app_dir(&resolved_after, None) {
+              return Err(format!(
+                "安全策略拒绝写入敏感路径（{reason}）：{}",
+                resolved_after.display()
+              ));
             }
             std::fs::write(&path, content.as_bytes())
               .map_err(|e| format!("写入文件 {} 失败: {e}", path.display()))?;
@@ -2591,7 +2733,7 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
           ));
         }
         let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if let Some(reason) = detect_sensitive_file_path(&canonical) {
+        if let Some(reason) = detect_sensitive_file_path_with_app_dir(&canonical, None) {
           return Err(format!(
             "安全策略拒绝发送敏感凭据文件（{reason}）：{}",
             canonical.display()
@@ -2934,7 +3076,166 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
     })
   }
 
-  fn try_headless_dump_dom(url: &str) -> Option<String> {
+  struct SsrfGuardProxy {
+    port: u16,
+    handle: tokio::task::JoinHandle<()>,
+  }
+
+  impl Drop for SsrfGuardProxy {
+    fn drop(&mut self) {
+      self.handle.abort();
+    }
+  }
+
+  async fn handle_ssrf_guard_proxy_conn(mut client: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let header_end = loop {
+      let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), client.read(&mut chunk)).await else {
+        return;
+      };
+      if n == 0 {
+        return;
+      }
+      buf.extend_from_slice(&chunk[..n]);
+      if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        break pos + 4;
+      }
+      if buf.len() > 32 * 1024 {
+        let _ = client
+          .write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n")
+          .await;
+        return;
+      }
+    };
+    let head_str = String::from_utf8_lossy(&buf[..header_end]);
+    let first_line = head_str.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let Some(method) = parts.next() else {
+      return;
+    };
+    let Some(target) = parts.next() else {
+      return;
+    };
+
+    if method.eq_ignore_ascii_case("CONNECT") {
+      let candidate_url = format!("https://{target}");
+      let Ok(parsed) = validate_public_http_url(&candidate_url) else {
+        let _ = client
+          .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nBlocked by SSRF guard")
+          .await;
+        return;
+      };
+      let Ok(addrs) = resolve_and_verify_public_addrs(&parsed).await else {
+        let _ = client
+          .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nBlocked by SSRF guard")
+          .await;
+        return;
+      };
+      let mut upstream_opt = None;
+      for addr in addrs {
+        if let Ok(Ok(conn)) =
+          tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(addr)).await
+        {
+          upstream_opt = Some(conn);
+          break;
+        }
+      }
+      let Some(mut upstream) = upstream_opt else {
+        let _ = client
+          .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+          .await;
+        return;
+      };
+      if client
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .is_err()
+      {
+        return;
+      }
+      if header_end < buf.len() && upstream.write_all(&buf[header_end..]).await.is_err() {
+        return;
+      }
+      let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+      return;
+    }
+
+    let Ok(parsed) = validate_public_http_url(target) else {
+      let _ = client
+        .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nBlocked by SSRF guard")
+        .await;
+      return;
+    };
+    let Ok(addrs) = resolve_and_verify_public_addrs(&parsed).await else {
+      let _ = client
+        .write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nBlocked by SSRF guard")
+        .await;
+      return;
+    };
+    let mut upstream_opt = None;
+    for addr in addrs {
+      if let Ok(Ok(conn)) =
+        tokio::time::timeout(Duration::from_secs(8), tokio::net::TcpStream::connect(addr)).await
+      {
+        upstream_opt = Some(conn);
+        break;
+      }
+    }
+    let Some(mut upstream) = upstream_opt else {
+      let _ = client
+        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+        .await;
+      return;
+    };
+
+    let path_and_query = match parsed.query() {
+      Some(q) => format!("{}?{q}", parsed.path()),
+      None => parsed.path().to_string(),
+    };
+    let version = parts.next().unwrap_or("HTTP/1.1");
+    let mut rewritten = format!("{method} {path_and_query} {version}\r\n");
+    for line in head_str.lines().skip(1) {
+      if line.is_empty() {
+        break;
+      }
+      if line.to_ascii_lowercase().starts_with("proxy-connection:") {
+        continue;
+      }
+      rewritten.push_str(line);
+      rewritten.push_str("\r\n");
+    }
+    rewritten.push_str("Connection: close\r\n\r\n");
+    if upstream.write_all(rewritten.as_bytes()).await.is_err() {
+      return;
+    }
+    if header_end < buf.len() && upstream.write_all(&buf[header_end..]).await.is_err() {
+      return;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+  }
+
+  async fn start_ssrf_guard_proxy() -> Result<SsrfGuardProxy, String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+      .await
+      .map_err(|e| format!("初始化无头浏览器安全代理失败: {e}"))?;
+    let port = listener
+      .local_addr()
+      .map_err(|e| format!("读取安全代理端口失败: {e}"))?
+      .port();
+    let handle = tokio::spawn(async move {
+      loop {
+        let Ok((stream, _)) = listener.accept().await else {
+          break;
+        };
+        tokio::spawn(handle_ssrf_guard_proxy_conn(stream));
+      }
+    });
+    Ok(SsrfGuardProxy { port, handle })
+  }
+
+  fn try_headless_dump_dom(url: &str, proxy_port: u16) -> Option<String> {
     let candidates: &[&str] = if cfg!(target_os = "macos") {
       &[
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -2949,6 +3250,7 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
     } else {
       &["google-chrome", "chromium", "chromium-browser"]
     };
+    let proxy_arg = format!("--proxy-server=http://127.0.0.1:{proxy_port}");
     for bin in candidates {
       use std::io::Read;
       use std::process::Stdio;
@@ -2958,6 +3260,8 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
         "--disable-gpu",
         "--no-first-run",
         "--no-default-browser-check",
+        &proxy_arg,
+        "--proxy-bypass-list=<-loopback>",
         "--dump-dom",
         url,
       ]);
@@ -3077,10 +3381,13 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
         let render_js = args.get("render_js").and_then(|v| v.as_bool()).unwrap_or(false);
         if render_js {
           let _ = resolve_and_verify_public_addrs(&current_url).await?;
+          let guard_proxy = start_ssrf_guard_proxy().await?;
+          let proxy_port = guard_proxy.port;
           let url_str = current_url.to_string();
-          if let Ok(Some(dom)) =
-            tokio::task::spawn_blocking(move || try_headless_dump_dom(&url_str)).await
-          {
+          let dom_res =
+            tokio::task::spawn_blocking(move || try_headless_dump_dom(&url_str, proxy_port)).await;
+          drop(guard_proxy);
+          if let Ok(Some(dom)) = dom_res {
             let summary = extract_html_readable_summary(&dom, current_url.as_str());
             return Ok(DesktopToolOutput {
               text: summary.to_string(),
