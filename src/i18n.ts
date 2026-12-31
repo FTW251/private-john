@@ -55,9 +55,14 @@ export function t(source: string, ...values: MessageValue[]): string {
   return interpolate(message, values);
 }
 
+/**
+ * Translates a UI template string for HTML interpolation.
+ * Always HTML-escapes the template string itself; callers MUST wrap dynamic
+ * string interpolation values with `escapeHtml(...)` unless passing trusted HTML markup.
+ */
 export function tHtml(source: string, ...values: MessageValue[]): string {
-  const message = language === "en" && Object.hasOwn(translations, source) ? escapeHtml(translations[source]) : source;
-  return interpolate(message, values);
+  const raw = language === "en" && Object.hasOwn(translations, source) ? translations[source] : source;
+  return interpolate(escapeHtml(raw), values);
 }
 
 const CJK_RE = /[\u4e00-\u9fff]/;
