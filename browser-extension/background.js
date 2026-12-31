@@ -10,7 +10,18 @@ const AUTO_RELOAD_KEY = "diehao_ext_auto_reload";
 const DISMISSED_UPDATE_KEY = "diehao_ext_dismissed_ver";
 const PANEL_LANG_KEY = "diehao_panel_lang";
 const KEEPALIVE_ALARM = "diehao-bridge-keepalive";
-const DNR_RULE_IDS = [101, 102, 103];
+const DEFAULT_LOCAL_MCP_PORT = 19732;
+const DNR_RULE_IDS = [101, 102, 103, 104];
+const DNR_BLOCKED_RESOURCE_TYPES = [
+  "main_frame",
+  "sub_frame",
+  "xmlhttprequest",
+  "websocket",
+  "script",
+  "image",
+  "ping",
+  "other",
+];
 
 let currentLang = (chrome.i18n?.getUILanguage?.() || navigator.language || "")
   .toLowerCase()
@@ -500,11 +511,60 @@ function isScriptableUrl(url) {
   return typeof url === "string" && (url.startsWith("http://") || url.startsWith("https://"));
 }
 
+function isLoopbackHostName(host) {
+  const h = String(host || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  if (!h) return false;
+  if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0" || h === "::1" || h === "::") {
+    return true;
+  }
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) {
+    return true;
+  }
+  if (h.startsWith("::ffff:127.") || h === "::ffff:7f00:1") {
+    return true;
+  }
+  return false;
+}
+
+function isBlockedAgentUrl(rawUrl) {
+  if (!isScriptableUrl(rawUrl)) return true;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return true;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return true;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    host === "169.254.169.254" ||
+    host.startsWith("169.254.") ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog"
+  ) {
+    return true;
+  }
+  if (isLoopbackHostName(host)) {
+    const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+    const bridgePort = Number(currentConfig.port) || 17865;
+    if (port === 9222 || port === bridgePort || port === DEFAULT_LOCAL_MCP_PORT) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function syncManagedTabNetworkGuard() {
   if (!chrome.declarativeNetRequest?.updateSessionRules) return Promise.resolve();
   const tabIds = Array.from(controlledTabIds).filter((id) => Number.isInteger(id) && id > 0);
   dnrSyncQueue = dnrSyncQueue.then(async () => {
     const port = Number(currentConfig.port) || 17865;
+    const loopbackHostPattern = "(localhost|[^/]*\\.localhost|127\\.\\d+\\.\\d+\\.\\d+|0\\.0\\.0\\.0|\\[::1\\]|\\[::\\])";
     const addRules =
       tabIds.length === 0
         ? []
@@ -515,8 +575,8 @@ function syncManagedTabNetworkGuard() {
               action: { type: "block" },
               condition: {
                 tabIds,
-                regexFilter: "^https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]):9222([/?#]|$)",
-                resourceTypes: ["main_frame", "sub_frame"],
+                regexFilter: `^https?://${loopbackHostPattern}:9222([/?#]|$)`,
+                resourceTypes: DNR_BLOCKED_RESOURCE_TYPES,
               },
             },
             {
@@ -525,8 +585,8 @@ function syncManagedTabNetworkGuard() {
               action: { type: "block" },
               condition: {
                 tabIds,
-                regexFilter: `^https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]):${port}([/?#]|$)`,
-                resourceTypes: ["main_frame", "sub_frame"],
+                regexFilter: `^https?://${loopbackHostPattern}:${port}([/?#]|$)`,
+                resourceTypes: DNR_BLOCKED_RESOURCE_TYPES,
               },
             },
             {
@@ -535,8 +595,18 @@ function syncManagedTabNetworkGuard() {
               action: { type: "block" },
               condition: {
                 tabIds,
-                regexFilter: "^https?://169\\.254\\.169\\.254([/?#]|$)",
-                resourceTypes: ["main_frame", "sub_frame"],
+                regexFilter: "^https?://(169\\.254\\.\\d+\\.\\d+|metadata\\.google\\.internal)([:/?#]|$)",
+                resourceTypes: DNR_BLOCKED_RESOURCE_TYPES,
+              },
+            },
+            {
+              id: 104,
+              priority: 1,
+              action: { type: "block" },
+              condition: {
+                tabIds,
+                regexFilter: `^https?://${loopbackHostPattern}:${DEFAULT_LOCAL_MCP_PORT}([/?#]|$)`,
+                resourceTypes: DNR_BLOCKED_RESOURCE_TYPES,
               },
             },
           ];
@@ -551,9 +621,9 @@ function syncManagedTabNetworkGuard() {
 }
 
 function trackControlledTab(tabId) {
-  if (typeof tabId !== "number") return;
+  if (typeof tabId !== "number") return Promise.resolve();
   controlledTabIds.add(tabId);
-  void syncManagedTabNetworkGuard();
+  return syncManagedTabNetworkGuard();
 }
 
 async function syncTabOverlay(tabId, stateOpts) {
@@ -720,7 +790,7 @@ async function collectTabSnapshot(tabId, opts = {}) {
   }
   if (preferCdp) {
     activeAgentTabId = tab.id;
-    trackControlledTab(tab.id);
+    await trackControlledTab(tab.id);
     void syncTabOverlay(tab.id, {
       mode: "running",
       label: currentOverlayLabel(),
@@ -779,15 +849,25 @@ async function executeBrowserAction(tabId, action, opts = {}) {
     if (!isScriptableUrl(targetUrl)) {
       return { ok: false, error: trBg("仅允许打开 http/https 链接", "Only http/https URLs are allowed") };
     }
+    if (isBlockedAgentUrl(targetUrl)) {
+      return {
+        ok: false,
+        error: trBg(
+          "安全策略拦截：禁止访问本机控制端口或云元数据地址",
+          "Blocked by security policy: local control ports and metadata endpoints are not allowed"
+        ),
+      };
+    }
     const cur = await resolveTargetTab(tabId);
     const created = await chrome.tabs.create({
-      url: targetUrl,
+      url: "about:blank",
       active: true,
       windowId: cur?.windowId,
     });
     if (created?.id) {
       activeAgentTabId = created.id;
-      trackControlledTab(created.id);
+      await trackControlledTab(created.id);
+      await chrome.tabs.update(created.id, { url: targetUrl });
       await waitForTabLoad(created.id, 9000);
       await delay(300);
       const snap = await collectTabSnapshot(created.id, { includeScreenshot, preferCdp });
@@ -830,7 +910,16 @@ async function executeBrowserAction(tabId, action, opts = {}) {
     if (!isScriptableUrl(targetUrl)) {
       return { ok: false, error: trBg("仅允许导航到 http/https 网页", "Only http/https URLs are allowed") };
     }
-    trackControlledTab(tab.id);
+    if (isBlockedAgentUrl(targetUrl)) {
+      return {
+        ok: false,
+        error: trBg(
+          "安全策略拦截：禁止导航至本机控制端口或云元数据地址",
+          "Blocked by security policy: local control ports and metadata endpoints are not allowed"
+        ),
+      };
+    }
+    await trackControlledTab(tab.id);
     await chrome.tabs.update(tab.id, { url: targetUrl });
     await waitForTabLoad(tab.id, 9000);
     await delay(350);
