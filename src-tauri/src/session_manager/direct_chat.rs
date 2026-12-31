@@ -4831,6 +4831,8 @@ impl SessionManager {
     let (
       approval,
       member_key,
+      exec_member_key,
+      switched_approval,
       base_text,
       bound_thread_url,
       muse_session_mode,
@@ -4868,13 +4870,19 @@ impl SessionManager {
         .sender
         .clone()
         .ok_or_else(|| "找不到该消息对应的成员".to_string())?;
+      let exec_member_key = pending_ref
+        .account_key
+        .clone()
+        .filter(|k| k.provider_id == member_key.provider_id)
+        .unwrap_or_else(|| member_key.clone());
+      let switched_approval = exec_member_key != member_key;
       let is_webview_bridge =
         pending_ref.provider == "webview_input" || pending_ref.provider == "webview_click";
       let is_desktop_control = pending_ref.provider == "desktop";
       let proxy_url = if is_webview_bridge || is_desktop_control {
         None
       } else {
-        let acc = Self::find_group_member_account_locked(&locked, &member_key)
+        let acc = Self::find_group_member_account_locked(&locked, &exec_member_key)
           .ok_or_else(|| "未找到该成员对应的账号记录".to_string())?
           .clone();
         if acc.auth_state != AuthState::Authenticated {
@@ -4927,12 +4935,19 @@ impl SessionManager {
       let base_text = locked.store.group_chats[g_idx].messages[msg_idx]
         .content
         .clone();
-      let muse_session_mode = if member_key.provider_id.is_muse() {
+      let muse_session_mode = if exec_member_key.provider_id.is_muse() && !switched_approval {
         locked.store.group_chats[g_idx].effective_muse_session_mode(&member_key)
       } else {
         "side_chat"
       };
-      let bound_thread = if member_key.provider_id.is_muse() && muse_session_mode == "main" {
+      let bound_thread = if switched_approval {
+        approval
+          .conversation_id
+          .as_deref()
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .map(|sid| format!("muse://session/{sid}"))
+      } else if member_key.provider_id.is_muse() && muse_session_mode == "main" {
         None
       } else {
         locked.store.group_chats[g_idx]
@@ -4961,6 +4976,8 @@ impl SessionManager {
       (
         approval,
         member_key,
+        exec_member_key,
+        switched_approval,
         base_text,
         bound_thread,
         muse_session_mode,
@@ -5012,7 +5029,7 @@ impl SessionManager {
     let gid = group_id.clone();
     let mid = msg_id.clone();
     tauri::async_runtime::spawn(async move {
-      let base_key = base_account_key(&member_key);
+      let base_key = base_account_key(&exec_member_key);
       let cookie_header = mgr
         .read_protocol_cookie_header_for_key(&app_handle, &base_key)
         .await
@@ -5082,12 +5099,12 @@ impl SessionManager {
         Arc::clone(
           locked
             .group_member_locks
-            .entry(base_account_key(&member_key))
+            .entry(base_account_key(&exec_member_key))
             .or_default(),
         )
       };
       let _member_guard = member_lock.lock_owned().await;
-      let initial_outcome = if member_key.provider_id.is_hark() {
+      let initial_outcome = if exec_member_key.provider_id.is_hark() {
         let cid = approval
           .conversation_id
           .as_deref()
@@ -5106,21 +5123,25 @@ impl SessionManager {
           Some(prog_tx.clone()),
         )
         .await
-      } else if member_key.provider_id.is_muse() {
-        mgr.cancel_group_muse_watcher(&member_key.uuid, &gid);
-        let muse_sid = bound_thread_url
-          .as_deref()
-          .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
-          .or_else(|| {
-            approval
-              .conversation_id
-              .as_deref()
-              .map(str::trim)
-              .filter(|s| !s.is_empty())
-              .map(ToString::to_string)
-          });
+      } else if exec_member_key.provider_id.is_muse() {
+        mgr.cancel_group_muse_watcher(&exec_member_key.uuid, &gid);
+        let muse_sid = if !switched_approval && muse_session_mode == "main" {
+          None
+        } else {
+          bound_thread_url
+            .as_deref()
+            .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
+            .or_else(|| {
+              approval
+                .conversation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            })
+        };
         Box::pin(mgr.resolve_muse_approval_with_tracking(
-          &member_key,
+          &exec_member_key,
           proxy_url.as_ref(),
           &cookie_header,
           muse_sid.as_deref(),
@@ -5137,7 +5158,7 @@ impl SessionManager {
       };
 
       let outcome = Box::pin(auto_resolve_protocol_approvals(
-        &member_key.provider_id,
+        &exec_member_key.provider_id,
         proxy_url.as_ref(),
         &cookie_header,
         bound_thread_url.as_deref(),
@@ -5153,18 +5174,20 @@ impl SessionManager {
       match outcome {
         crate::protocol_client::ProtocolOutcome::Ok(reply) => {
           mgr
-            .clear_proxy_error_if_present(&app_handle, &member_key)
+            .clear_proxy_error_if_present(&app_handle, &exec_member_key)
             .await;
           let reply_thread_url = reply.thread_url.clone();
           if let Some(new_thread) = reply.thread_url {
-            mgr
-              .save_group_thread_url_binding(&app_handle, &gid, &member_key, new_thread)
-              .await;
+            if !switched_approval && !(member_key.provider_id.is_muse() && muse_session_mode == "main") {
+              mgr
+                .save_group_thread_url_binding(&app_handle, &gid, &member_key, new_thread)
+                .await;
+            }
           }
           let cached_media_count = if !reply.media.is_empty() {
             let cached = Self::cache_group_media_attachments(
               &app_data_dir,
-              &member_key.provider_id,
+              &exec_member_key.provider_id,
               proxy_url.as_ref(),
               &cookie_header,
               reply.media,
@@ -5193,72 +5216,122 @@ impl SessionManager {
           if !updated_done {
             return;
           }
-          if member_key.provider_id.is_muse()
+          if exec_member_key.provider_id.is_muse()
             && !is_negative_approval_decision(&clean_decision)
             && crate::desktop_tools::parse_desktop_action_blocks(&final_text).is_empty()
           {
-      let muse_sid = if muse_session_mode == "main" {
-        None
-      } else {
-        reply_thread_url
-          .as_deref()
-          .or(bound_thread_url.as_deref())
-          .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
-          .or_else(|| {
-            approval
-              .conversation_id
-              .as_deref()
-              .map(str::trim)
-              .filter(|s| !s.is_empty())
-              .map(ToString::to_string)
-          })
-      };
-      let is_choice_card = final_text.contains("[[muse_options]]")
-        || crate::protocol_muse::muse_text_asks_user_choice(&final_text);
-      if (muse_session_mode == "main" || muse_sid.is_some()) && !is_choice_card {
-        let total_media_count = {
-          let locked = mgr.inner.lock().await;
-          locked
-            .store
-            .group_chats
-            .iter()
-            .find(|g| g.id == gid)
-            .and_then(|g| g.messages.iter().find(|m| m.id == mid))
-            .map(|m| m.media.len())
-            .unwrap_or(cached_media_count)
-        };
-        let wants_async = crate::protocol_muse::muse_text_promises_async_media(&final_text)
-          || (total_media_count == 0
-            && crate::protocol_muse::muse_text_mentions_media_kind(&final_text).is_some());
-        let max_watch_secs = if wants_async { 720 } else { 180 };
-        mgr.spawn_group_muse_followup_watcher(
-          &app_handle,
-          gid.clone(),
-          member_key.uuid.clone(),
-          mid.clone(),
-          muse_sid.unwrap_or_default(),
-          final_text.clone(),
-          total_media_count,
-          Some(approval.approval_id.clone()),
-          max_watch_secs,
-          proxy_url.clone(),
-          cookie_header.clone(),
-        );
-      }
+            let use_main_session = !switched_approval && muse_session_mode == "main";
+            let muse_sid = if use_main_session {
+              None
+            } else {
+              reply_thread_url
+                .as_deref()
+                .or(bound_thread_url.as_deref())
+                .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
+                .or_else(|| {
+                  approval
+                    .conversation_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                })
+            };
+            let is_choice_card = final_text.contains("[[muse_options]]")
+              || crate::protocol_muse::muse_text_asks_user_choice(&final_text);
+            if (use_main_session || muse_sid.is_some()) && !is_choice_card {
+              let total_media_count = {
+                let locked = mgr.inner.lock().await;
+                locked
+                  .store
+                  .group_chats
+                  .iter()
+                  .find(|g| g.id == gid)
+                  .and_then(|g| g.messages.iter().find(|m| m.id == mid))
+                  .map(|m| m.media.len())
+                  .unwrap_or(cached_media_count)
+              };
+              let wants_async = crate::protocol_muse::muse_text_promises_async_media(&final_text)
+                || (total_media_count == 0
+                  && crate::protocol_muse::muse_text_mentions_media_kind(&final_text).is_some());
+              let max_watch_secs = if wants_async { 720 } else { 180 };
+              mgr.spawn_group_muse_followup_watcher(
+                &app_handle,
+                gid.clone(),
+                exec_member_key.uuid.clone(),
+                mid.clone(),
+                muse_sid,
+                final_text.clone(),
+                total_media_count,
+                Some(approval.approval_id.clone()),
+                max_watch_secs,
+                proxy_url.clone(),
+                cookie_header.clone(),
+                switched_approval.then(|| exec_member_key.clone()),
+              );
+            }
           }
           let mut workflow_resume_mid = mid.clone();
-          if !member_key.provider_id.is_external() {
+          let latest_reply_text = final_text.clone();
+          let mut can_run_desktop_followup = true;
+          if let Some(note_followup_prompt) = Box::pin(mgr.process_ai_note_actions_for_group(
+            &app_handle,
+            &gid,
+            &mid,
+            &member_key,
+            &latest_reply_text,
+            &last_user_content,
+            true,
+          ))
+          .await
+          {
+            if let Some(note_followup_id) = mgr
+              .append_group_note_followup_message(
+                &app_handle,
+                &gid,
+                &mid,
+                &member_key,
+                msg_hop_depth,
+              )
+              .await
+            {
+              workflow_resume_mid = note_followup_id.clone();
+              can_run_desktop_followup = false;
+              let _ = Box::pin(mgr.run_group_member_turn_inner(
+                &app_handle,
+                &gid,
+                &member_key,
+                &note_followup_id,
+                &last_user_msg_id,
+                &last_user_content,
+                Some(note_followup_prompt.as_str()),
+                None,
+                None,
+                msg_hop_depth,
+                false,
+              ))
+              .await;
+            }
+          }
+          if can_run_desktop_followup && !member_key.provider_id.is_external() {
+            let desktop_source_mid = workflow_resume_mid.clone();
             if let Some((followup_prompt, followup_atts, aborted)) = mgr
-              .process_desktop_actions_for_group(&app_handle, &gid, &member_key, &mid, &final_text)
+              .process_desktop_actions_for_group(
+                &app_handle,
+                &gid,
+                &member_key,
+                &desktop_source_mid,
+                &latest_reply_text,
+              )
               .await
             {
               if aborted {
-                let combined = format!("{final_text}\n\n---\n{followup_prompt}");
+                let combined = format!("{latest_reply_text}\n\n---\n{followup_prompt}");
                 let _ = mgr
                   .update_group_message_state(
                     &app_handle,
                     &gid,
-                    &mid,
+                    &desktop_source_mid,
                     GroupReplyStatus::Done,
                     Some(combined),
                     Some(None),
@@ -5269,7 +5342,7 @@ impl SessionManager {
                 .append_group_desktop_followup_message(
                   &app_handle,
                   &gid,
-                  &mid,
+                  &desktop_source_mid,
                   &member_key,
                   msg_hop_depth,
                   "已执行桌面操作，等待继续…",
@@ -5298,10 +5371,33 @@ impl SessionManager {
               }
             }
           }
-          mgr.resume_group_workflow_after_recovery(&app_handle, &gid, &workflow_resume_mid).await;
+          // 若 run_group_member_turn_inner 内部继续追加了嵌套追问，定位该链最末一条消息再恢复工作流
+          let terminal_resume_mid = {
+            let locked = mgr.inner.lock().await;
+            locked
+              .store
+              .group_chats
+              .iter()
+              .find(|g| g.id == gid)
+              .map(|g| {
+                let mut cur_id = workflow_resume_mid.clone();
+                let mut seen: HashSet<String> = HashSet::from([cur_id.clone()]);
+                while let Some(child) = g.messages.iter().rev().find(|m| {
+                  m.role == "assistant"
+                    && m.reply_to_id.as_deref() == Some(cur_id.as_str())
+                    && !seen.contains(&m.id)
+                }) {
+                  cur_id = child.id.clone();
+                  seen.insert(cur_id.clone());
+                }
+                cur_id
+              })
+              .unwrap_or(workflow_resume_mid)
+          };
+          mgr.resume_group_workflow_after_recovery(&app_handle, &gid, &terminal_resume_mid).await;
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
-          mgr.invalidate_windows_protocol_cookie_cache(&base_account_key(&member_key));
+          mgr.invalidate_windows_protocol_cookie_cache(&base_account_key(&exec_member_key));
           mgr
             .update_group_message_state(
               &app_handle,
@@ -5317,12 +5413,27 @@ impl SessionManager {
         crate::protocol_client::ProtocolOutcome::NeedsApproval {
           partial_text,
           thread_url,
-          approval: next_ap,
+          approval: mut next_ap,
         } => {
-          if let Some(new_thread) = thread_url {
-            mgr
-              .save_group_thread_url_binding(&app_handle, &gid, &member_key, new_thread)
-              .await;
+          if switched_approval {
+            next_ap.account_key = Some(exec_member_key.clone());
+            if next_ap
+              .conversation_id
+              .as_deref()
+              .map(str::trim)
+              .is_none_or(|s| s.is_empty())
+            {
+              next_ap.conversation_id = thread_url
+                .as_deref()
+                .and_then(crate::protocol_muse::parse_muse_session_id_from_thread_url)
+                .or_else(|| approval.conversation_id.clone());
+            }
+          } else if let Some(new_thread) = thread_url {
+            if !(member_key.provider_id.is_muse() && muse_session_mode == "main") {
+              mgr
+                .save_group_thread_url_binding(&app_handle, &gid, &member_key, new_thread)
+                .await;
+            }
           }
           let merged = merge_protocol_reply_text(&base_text, &partial_text);
           let partial_opt = if merged.trim().is_empty() {
