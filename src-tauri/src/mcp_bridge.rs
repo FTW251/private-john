@@ -1101,13 +1101,12 @@ pub fn diehao_tools_to_mcp_list() -> Vec<Value> {
     }),
     json!({
       "name": "diehao_list_notes",
-      "description": "搜索或列出叠号笔记本中的笔记条目。",
+      "description": "搜索或列出叠号笔记本中允许 AI 读取的公开笔记条目（受「允许 AI 读写笔记本」开关与可见范围控制，仅返回对当前通道可见的笔记）。",
       "inputSchema": {
         "type": "object",
         "properties": {
           "query": { "type": "string", "description": "可选，关键词过滤（匹配标题、内容、标签）。" },
-          "limit": { "type": "number", "description": "可选，返回数量上限（默认 20，最大 100）。" },
-          "caller_account_id": { "type": "string", "description": "可选，发起调用的 AI 账号标识（providerId:uuid），用于可见范围鉴权。" }
+          "limit": { "type": "number", "description": "可选，返回数量上限（默认 20，最大 100）。" }
         }
       }
     }),
@@ -1180,14 +1179,14 @@ pub fn rainbow_core_mcp_tools_to_mcp_list() -> Vec<Value> {
     }),
     json!({
       "name": "open_account",
-      "description": "【写操作·需确认】在 Rainbow 桌面客户端中切换并打开指定账号会话窗口。",
+      "description": "【写操作·需确认】在 Rainbow 桌面客户端中切换并打开指定账号（含自定义站点与外部 API/CLI 成员）会话窗口。",
       "annotations": { "readOnlyHint": false, "destructiveHint": false },
       "inputSchema": {
         "type": "object",
         "properties": {
-          "account_uuid": { "type": "string", "description": "可选，精确指定账号 UUID。" },
-          "alias": { "type": "string", "description": "可选，按账号别名匹配。" },
-          "provider_id": { "type": "string", "description": "可选，按平台匹配（配合 alias 或自动选该平台最优账号）。" },
+          "account_uuid": { "type": "string", "description": "可选，精确指定账号或外部成员 UUID。" },
+          "alias": { "type": "string", "description": "可选，按账号别名或外部成员名称匹配。" },
+          "provider_id": { "type": "string", "description": "可选，按平台匹配（如 muse、hark、cue、xiaodou、dot、gemini、api、cli、external 或自定义站点 ID）。" },
           "focus_window": { "type": "boolean", "description": "可选，是否将 Rainbow 主窗口前置聚焦（默认 true）。" }
         }
       }
@@ -1215,7 +1214,7 @@ pub fn rainbow_core_mcp_tools_to_mcp_list() -> Vec<Value> {
     }),
     json!({
       "name": "broadcast",
-      "description": "【高影响写操作·需确认】向多个在线协议账号一键群发同一条消息，返回每个账号的提交状态与 task_id。",
+      "description": "【高影响写操作·需确认】向多个已登录协议账号及外部 API/CLI 成员一键群发同一条消息，返回每个账号的提交状态与 task_id。",
       "annotations": { "readOnlyHint": false, "destructiveHint": true },
       "inputSchema": {
         "type": "object",
@@ -1225,10 +1224,10 @@ pub fn rainbow_core_mcp_tools_to_mcp_list() -> Vec<Value> {
           "targets": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "可选，目标账号列表（支持 account_uuid、provider_id:uuid 或账号别名）；留空时默认全部符合条件的在线协议账号。"
+            "description": "可选，目标账号列表（支持 account_uuid、provider_id:uuid 或账号/外部成员别名）；留空时默认全部符合条件的已登录协议账号与外部 API/CLI 成员。"
           },
-          "provider_id": { "type": "string", "description": "可选，按平台限定群发范围。" },
-          "only_online": { "type": "boolean", "description": "可选，仅群发未登出账号（默认 true）。" },
+          "provider_id": { "type": "string", "description": "可选，按平台限定群发范围（支持 api、cli、external）。" },
+          "only_online": { "type": "boolean", "description": "可选，仅群发已登录认证（Authenticated）协议账号（默认 true）。" },
           "attachment_paths": {
             "type": "array",
             "items": { "type": "string" },
@@ -1592,6 +1591,244 @@ fn sanitize_account_for_mcp(acc: &AccountRecord, provider_name: &str) -> Value {
   })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpAccountResolveMode {
+  /// 用于 open_account：允许任意平台（含非直聊自定义站点）、任意登录态与外部 API/CLI 成员。
+  Open,
+  /// 用于 send_message / diehao_ask_account / diehao_start_task：仅允许支持直聊且已认证的协议账号或外部 API/CLI 成员。
+  SendMessage,
+}
+
+enum ResolvedMcpTarget<'a> {
+  Protocol(&'a AccountRecord),
+  External(&'a crate::storage::ExternalAgentRecord),
+}
+
+fn protocol_matches_provider_filter(acc: &AccountRecord, pf: Option<&str>) -> bool {
+  pf.map(|p| acc.provider_id.as_str().eq_ignore_ascii_case(p))
+    .unwrap_or(true)
+}
+
+fn external_matches_provider_filter(
+  ext: &crate::storage::ExternalAgentRecord,
+  pf: Option<&str>,
+) -> bool {
+  match pf {
+    None => true,
+    Some(p) => {
+      p.eq_ignore_ascii_case("external")
+        || ext.account_key().provider_id.as_str().eq_ignore_ascii_case(p)
+    }
+  }
+}
+
+fn is_external_provider_filter(pf: Option<&str>) -> bool {
+  pf.is_some_and(|p| {
+    p.eq_ignore_ascii_case("api")
+      || p.eq_ignore_ascii_case("cli")
+      || p.eq_ignore_ascii_case("external")
+  })
+}
+
+fn check_protocol_account_mode_eligibility(
+  acc: &AccountRecord,
+  mode: McpAccountResolveMode,
+) -> Result<(), String> {
+  let ak = crate::storage::AccountKey {
+    provider_id: acc.provider_id.clone(),
+    uuid: acc.uuid.clone(),
+  };
+  if crate::storage::is_local_brain_channel_key(&ak) {
+    return Err("不能递归调用内置大脑自身".to_string());
+  }
+  match mode {
+    McpAccountResolveMode::Open => Ok(()),
+    McpAccountResolveMode::SendMessage => {
+      if !supports_direct_chat_provider(acc.provider_id.as_str()) {
+        return Err(format!(
+          "账号「{}」所属平台（{}）暂不支持协议直聊",
+          acc.alias,
+          acc.provider_id.as_str()
+        ));
+      }
+      if acc.auth_state != AuthState::Authenticated {
+        return Err(format!(
+          "账号「{}」当前未完成登录授权，请先在叠号中登录",
+          acc.alias
+        ));
+      }
+      Ok(())
+    }
+  }
+}
+
+fn pick_best_protocol_candidate<'a>(
+  mut list: Vec<&'a AccountRecord>,
+  now_ms: u64,
+) -> Option<&'a AccountRecord> {
+  if list.is_empty() {
+    return None;
+  }
+  list.sort_by_key(|a| {
+    let m = derive_mcp_quota_metrics(a, now_ms);
+    let auth_rank = match a.auth_state {
+      AuthState::Authenticated => 0u8,
+      AuthState::Unknown => 1u8,
+      AuthState::LoggedOut => 2u8,
+    };
+    let depleted_rank = if m.eval.depleted { 1u8 } else { 0u8 };
+    let cooldown_rank = if m.video_cooldown_active { 1u8 } else { 0u8 };
+    (auth_rank, depleted_rank, cooldown_rank, m.eval.tier, m.eval.effective_used_pct)
+  });
+  Some(list[0])
+}
+
+fn resolve_mcp_target_account_at<'a>(
+  accounts: &'a [AccountRecord],
+  externals: &'a [crate::storage::ExternalAgentRecord],
+  account_uuid: Option<&str>,
+  alias: Option<&str>,
+  provider_id: Option<&str>,
+  mode: McpAccountResolveMode,
+  now_ms: u64,
+) -> Result<ResolvedMcpTarget<'a>, String> {
+  let uid_opt = account_uuid.map(str::trim).filter(|s| !s.is_empty());
+  let alias_opt = alias.map(str::trim).filter(|s| !s.is_empty());
+  let pf = provider_id.map(str::trim).filter(|s| !s.is_empty());
+
+  if uid_opt.is_some_and(|u| u.eq_ignore_ascii_case(crate::storage::local_brain_channel_uuid())) {
+    return Err("不能递归调用内置大脑自身".to_string());
+  }
+
+  let ext_eligible = |ext: &&crate::storage::ExternalAgentRecord| -> bool {
+    !crate::storage::is_local_brain_channel_key(&ext.account_key())
+      && external_matches_provider_filter(ext, pf)
+  };
+
+  // 1. 显式 UUID 查找：忽略大小写且严格尊重 provider_id
+  if let Some(uid) = uid_opt {
+    if let Some(acc) = accounts
+      .iter()
+      .find(|a| protocol_matches_provider_filter(a, pf) && a.uuid.eq_ignore_ascii_case(uid))
+    {
+      check_protocol_account_mode_eligibility(acc, mode)?;
+      return Ok(ResolvedMcpTarget::Protocol(acc));
+    }
+    if let Some(ext) = externals
+      .iter()
+      .filter(ext_eligible)
+      .find(|e| e.id.eq_ignore_ascii_case(uid))
+    {
+      return Ok(ResolvedMcpTarget::External(ext));
+    }
+    return Err(match pf {
+      Some(p) => format!("在平台「{p}」中未找到 UUID 为「{uid}」的账号"),
+      None => format!("未找到 UUID 为「{uid}」的账号"),
+    });
+  }
+
+  // 2. 显式 alias 查找：精确匹配优先于子串匹配（跨协议账号与外部成员统一排序），且全程严格尊重 provider_id
+  if let Some(name) = alias_opt {
+    let lower = name.to_lowercase();
+    let exact_proto_all: Vec<&AccountRecord> = accounts
+      .iter()
+      .filter(|a| protocol_matches_provider_filter(a, pf) && a.alias.to_lowercase() == lower)
+      .collect();
+    let exact_proto_ok: Vec<&AccountRecord> = exact_proto_all
+      .iter()
+      .copied()
+      .filter(|a| check_protocol_account_mode_eligibility(a, mode).is_ok())
+      .collect();
+    if let Some(best) = pick_best_protocol_candidate(exact_proto_ok, now_ms) {
+      return Ok(ResolvedMcpTarget::Protocol(best));
+    }
+    if let Some(ext) = externals
+      .iter()
+      .filter(ext_eligible)
+      .find(|e| e.name.to_lowercase() == lower)
+    {
+      return Ok(ResolvedMcpTarget::External(ext));
+    }
+    if let Some(ineligible_exact) = exact_proto_all.first() {
+      check_protocol_account_mode_eligibility(ineligible_exact, mode)?;
+    }
+
+    let sub_proto_all: Vec<&AccountRecord> = accounts
+      .iter()
+      .filter(|a| protocol_matches_provider_filter(a, pf) && a.alias.to_lowercase().contains(&lower))
+      .collect();
+    let sub_proto_ok: Vec<&AccountRecord> = sub_proto_all
+      .iter()
+      .copied()
+      .filter(|a| check_protocol_account_mode_eligibility(a, mode).is_ok())
+      .collect();
+    if let Some(best) = pick_best_protocol_candidate(sub_proto_ok, now_ms) {
+      return Ok(ResolvedMcpTarget::Protocol(best));
+    }
+    if let Some(ext) = externals
+      .iter()
+      .filter(ext_eligible)
+      .find(|e| e.name.to_lowercase().contains(&lower))
+    {
+      return Ok(ResolvedMcpTarget::External(ext));
+    }
+    if let Some(ineligible_sub) = sub_proto_all.first() {
+      check_protocol_account_mode_eligibility(ineligible_sub, mode)?;
+    }
+    return Err(match pf {
+      Some(p) => format!("在平台「{p}」中未找到别名匹配「{name}」的账号"),
+      None => format!("未找到别名匹配「{name}」的账号"),
+    });
+  }
+
+  // 3. 自动优选（未指定 UUID 与 alias）
+  if is_external_provider_filter(pf) {
+    return externals
+      .iter()
+      .filter(ext_eligible)
+      .next()
+      .map(ResolvedMcpTarget::External)
+      .ok_or_else(|| "未找到可用的外部 API / CLI 成员".to_string());
+  }
+
+  match mode {
+    McpAccountResolveMode::SendMessage => {
+      let candidates: Vec<&AccountRecord> = accounts
+        .iter()
+        .filter(|a| protocol_matches_provider_filter(a, pf))
+        .filter(|a| check_protocol_account_mode_eligibility(a, mode).is_ok())
+        .filter(|a| !derive_mcp_quota_metrics(a, now_ms).eval.depleted)
+        .collect();
+      if let Some(best) = pick_best_protocol_candidate(candidates, now_ms) {
+        return Ok(ResolvedMcpTarget::Protocol(best));
+      }
+      if pf.is_none() {
+        if let Some(ext) = externals.iter().filter(ext_eligible).next() {
+          return Ok(ResolvedMcpTarget::External(ext));
+        }
+      }
+      Err("未找到可用且已登录、额度未耗尽的在线账号，请先在叠号中登录或检查账号额度".to_string())
+    }
+    McpAccountResolveMode::Open => {
+      let candidates: Vec<&AccountRecord> = accounts
+        .iter()
+        .filter(|a| protocol_matches_provider_filter(a, pf))
+        .filter(|a| check_protocol_account_mode_eligibility(a, mode).is_ok())
+        .collect();
+      if let Some(best) = pick_best_protocol_candidate(candidates, now_ms) {
+        return Ok(ResolvedMcpTarget::Protocol(best));
+      }
+      if pf.is_none() {
+        if let Some(ext) = externals.iter().filter(ext_eligible).next() {
+          return Ok(ResolvedMcpTarget::External(ext));
+        }
+      }
+      Err("未找到可打开的账号".to_string())
+    }
+  }
+}
+
+#[cfg(test)]
 fn resolve_target_account_at<'a>(
   accounts: &'a [AccountRecord],
   account_uuid: Option<&str>,
@@ -1599,61 +1836,157 @@ fn resolve_target_account_at<'a>(
   provider_id: Option<&str>,
   now_ms: u64,
 ) -> Result<&'a AccountRecord, String> {
-  if let Some(uid) = account_uuid.map(str::trim).filter(|s| !s.is_empty()) {
-    return accounts
-      .iter()
-      .find(|a| a.uuid == uid)
-      .ok_or_else(|| format!("未找到 UUID 为「{uid}」的账号"));
+  match resolve_mcp_target_account_at(
+    accounts,
+    &[],
+    account_uuid,
+    alias,
+    provider_id,
+    McpAccountResolveMode::SendMessage,
+    now_ms,
+  )? {
+    ResolvedMcpTarget::Protocol(acc) => Ok(acc),
+    ResolvedMcpTarget::External(_) => Err("未找到匹配的协议账号".to_string()),
   }
-  if let Some(name) = alias.map(str::trim).filter(|s| !s.is_empty()) {
-    let lower = name.to_lowercase();
-    if let Some(acc) = accounts.iter().find(|a| {
-      a.alias.to_lowercase() == lower
-        && provider_id
-          .map(str::trim)
-          .filter(|p| !p.is_empty())
-          .map(|p| a.provider_id.as_str().eq_ignore_ascii_case(p))
-          .unwrap_or(true)
-    }) {
-      return Ok(acc);
-    }
-    return accounts
-      .iter()
-      .find(|a| a.alias.to_lowercase().contains(&lower))
-      .ok_or_else(|| format!("未找到别名匹配「{name}」的账号"));
-  }
-  let mut candidates: Vec<(&AccountRecord, McpQuotaMetrics)> = accounts
-    .iter()
-    .filter(|a| supports_direct_chat_provider(a.provider_id.as_str()))
-    .filter(|a| {
-      provider_id
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(|p| a.provider_id.as_str().eq_ignore_ascii_case(p))
-        .unwrap_or(true)
-    })
-    .filter(|a| a.auth_state != AuthState::LoggedOut)
-    .map(|a| (a, derive_mcp_quota_metrics(a, now_ms)))
-    .filter(|(_, m)| !m.eval.depleted)
-    .collect();
-  if candidates.is_empty() {
-    return Err("未找到可用且额度未耗尽的在线账号，请先在叠号中登录或检查账号额度".to_string());
-  }
-  candidates.sort_by_key(|(a, m)| {
-    let online_rank = if a.auth_state == AuthState::Authenticated { 0u8 } else { 1u8 };
-    let cooldown_rank = if m.video_cooldown_active { 1u8 } else { 0u8 };
-    (online_rank, cooldown_rank, m.eval.tier, m.eval.effective_used_pct)
-  });
-  Ok(candidates[0].0)
 }
 
-fn resolve_target_account<'a>(
-  accounts: &'a [AccountRecord],
-  account_uuid: Option<&str>,
-  alias: Option<&str>,
-  provider_id: Option<&str>,
-) -> Result<&'a AccountRecord, String> {
-  resolve_target_account_at(accounts, account_uuid, alias, provider_id, now_epoch_ms())
+pub(crate) fn filter_mcp_notes_for_caller<'a>(
+  notes: &'a [crate::storage::NoteRecord],
+  ai_note_access_enabled: bool,
+  trusted_caller_account_id: Option<&str>,
+  query: Option<&str>,
+  limit: usize,
+) -> Result<Vec<&'a crate::storage::NoteRecord>, String> {
+  if !ai_note_access_enabled {
+    return Err("未开启「允许 AI 读写笔记本」，请先在叠号设置中启用".to_string());
+  }
+  let q = query
+    .map(|s| s.trim().to_lowercase())
+    .filter(|s| !s.is_empty());
+  let max_items = limit.clamp(1, 100);
+  Ok(
+    notes
+      .iter()
+      .filter(|n| note_agent::can_account_read_note(n, trusted_caller_account_id))
+      .filter(|n| {
+        if let Some(ref kw) = q {
+          n.title.to_lowercase().contains(kw)
+            || n.content.to_lowercase().contains(kw)
+            || n.tags.iter().any(|t| t.to_lowercase().contains(kw))
+        } else {
+          true
+        }
+      })
+      .take(max_items)
+      .collect(),
+  )
+}
+
+pub(crate) fn validate_mcp_note_upsert_access(
+  notes: &[crate::storage::NoteRecord],
+  ai_note_access_enabled: bool,
+  raw_id: Option<&str>,
+  trusted_caller_account_id: Option<&str>,
+) -> Result<Option<crate::storage::NoteRecord>, String> {
+  if !ai_note_access_enabled {
+    return Err("未开启「允许 AI 读写笔记本」，已拒绝写入笔记".to_string());
+  }
+  let Some(clean_id) = raw_id.map(str::trim).filter(|s| !s.is_empty()) else {
+    return Ok(None);
+  };
+  if let Some(existing) = notes.iter().find(|n| n.id.eq_ignore_ascii_case(clean_id)) {
+    if !note_agent::can_account_read_note(existing, trusted_caller_account_id) {
+      return Err("无权修改该笔记（受可见范围保护）".to_string());
+    }
+    return Ok(Some(existing.clone()));
+  }
+  Ok(None)
+}
+
+fn collect_mcp_broadcast_targets(
+  accounts: &[AccountRecord],
+  externals: &[crate::storage::ExternalAgentRecord],
+  providers: &[crate::providers::ProviderInfo],
+  provider_filter: Option<&str>,
+  only_online: bool,
+  target_filters: &[String],
+) -> Vec<(String, String, String, String)> {
+  let pf = provider_filter.map(str::trim).filter(|s| !s.is_empty());
+  let mut resolved: Vec<(String, String, String, String)> = Vec::new();
+  let mut seen: HashSet<(String, String)> = HashSet::new();
+
+  for acc in accounts {
+    let pid = acc.provider_id.as_str();
+    if !supports_direct_chat_provider(pid) {
+      continue;
+    }
+    let ak = crate::storage::AccountKey {
+      provider_id: acc.provider_id.clone(),
+      uuid: acc.uuid.clone(),
+    };
+    if crate::storage::is_local_brain_channel_key(&ak) {
+      continue;
+    }
+    if only_online && acc.auth_state != AuthState::Authenticated {
+      continue;
+    }
+    if !protocol_matches_provider_filter(acc, pf) {
+      continue;
+    }
+    if !target_filters.is_empty() {
+      let full_key = format!("{pid}:{}", acc.uuid);
+      let matched = target_filters.iter().any(|tf| {
+        tf.eq_ignore_ascii_case(&acc.uuid)
+          || tf.eq_ignore_ascii_case(&full_key)
+          || tf.eq_ignore_ascii_case(&acc.alias)
+      });
+      if !matched {
+        continue;
+      }
+    }
+    let key_pair = (pid.to_string(), acc.uuid.to_ascii_lowercase());
+    if seen.insert(key_pair) {
+      let pname = providers
+        .iter()
+        .find(|p| p.id == acc.provider_id)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| pid.to_string());
+      resolved.push((pid.to_string(), acc.uuid.clone(), acc.alias.clone(), pname));
+    }
+  }
+
+  for ext in externals {
+    let ek = ext.account_key();
+    if crate::storage::is_local_brain_channel_key(&ek) {
+      continue;
+    }
+    if !external_matches_provider_filter(ext, pf) {
+      continue;
+    }
+    let pid = ek.provider_id.as_str();
+    if !target_filters.is_empty() {
+      let full_key = format!("{pid}:{}", ext.id);
+      let matched = target_filters.iter().any(|tf| {
+        tf.eq_ignore_ascii_case(&ext.id)
+          || tf.eq_ignore_ascii_case(&full_key)
+          || tf.eq_ignore_ascii_case(&ext.name)
+      });
+      if !matched {
+        continue;
+      }
+    }
+    let key_pair = (pid.to_string(), ext.id.to_ascii_lowercase());
+    if seen.insert(key_pair) {
+      let pname = if ext.kind == crate::storage::ExternalAgentKind::OpenaiApi {
+        "API".to_string()
+      } else {
+        "CLI".to_string()
+      };
+      resolved.push((pid.to_string(), ext.id.clone(), ext.name.clone(), pname));
+    }
+  }
+
+  resolved
 }
 
 fn load_local_attachments_for_mcp(
@@ -2042,23 +2375,25 @@ async fn execute_diehao_mcp_tool_with_exclude(
       {
         return Err("不能递归调用内置大脑自身".to_string());
       }
-      let (pid, target_uuid, target_alias) =
-        if let Some(ext) =
-          resolve_external_target_account(&snap_before.external_agents, uid_arg, alias_arg, pid_arg)
-        {
+      let (pid, target_uuid, target_alias) = match resolve_mcp_target_account_at(
+        &snap_before.accounts,
+        &snap_before.external_agents,
+        uid_arg,
+        alias_arg,
+        pid_arg,
+        McpAccountResolveMode::SendMessage,
+        now_epoch_ms(),
+      )? {
+        ResolvedMcpTarget::External(ext) => {
           let ek = ext.account_key();
           (ek.provider_id.as_str().to_string(), ext.id.clone(), ext.name.clone())
-        } else {
-          let acc = resolve_target_account(&snap_before.accounts, uid_arg, alias_arg, pid_arg)?;
-          let ak = crate::storage::AccountKey {
-            provider_id: acc.provider_id.clone(),
-            uuid: acc.uuid.clone(),
-          };
-          if crate::storage::is_local_brain_channel_key(&ak) {
-            return Err("不能递归调用内置大脑自身".to_string());
-          }
-          (acc.provider_id.as_str().to_string(), acc.uuid.clone(), acc.alias.clone())
-        };
+        }
+        ResolvedMcpTarget::Protocol(acc) => (
+          acc.provider_id.as_str().to_string(),
+          acc.uuid.clone(),
+          acc.alias.clone(),
+        ),
+      };
       if exclude_key.is_some_and(|ex| ex.provider_id.as_str() == pid && ex.uuid == target_uuid) {
         return Err("不能递归调用当前正在执行内置大脑的账号".to_string());
       }
@@ -2315,35 +2650,24 @@ async fn execute_diehao_mcp_tool_with_exclude(
     }
     "diehao_list_notes" => {
       let snap = mgr.get_snapshot().await;
-      let caller = args
-        .get("caller_account_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-      let q = args
-        .get("query")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
+      // 本地 MCP 通道忽略客户端自报的 caller_account_id，防止伪造账号身份窃取 Selected 笔记；
+      // 仅使用服务端可信 exclude_key（本地 HTTP MCP 时为 None，仅返回 NoteVisibility::All）。
+      let trusted_caller = exclude_key.map(note_agent::format_caller_account_id);
+      let q = args.get("query").and_then(|v| v.as_str());
       let limit = args
         .get("limit")
         .and_then(|v| v.as_u64())
         .unwrap_or(20)
         .clamp(1, 100) as usize;
-      let items: Vec<Value> = snap
-        .notes
-        .iter()
-        .filter(|n| note_agent::can_account_read_note(n, caller))
-        .filter(|n| {
-          if let Some(ref kw) = q {
-            n.title.to_lowercase().contains(kw)
-              || n.content.to_lowercase().contains(kw)
-              || n.tags.iter().any(|t| t.to_lowercase().contains(kw))
-          } else {
-            true
-          }
-        })
-        .take(limit)
+      let filtered = filter_mcp_notes_for_caller(
+        &snap.notes,
+        snap.settings.ai_note_access_enabled,
+        trusted_caller.as_deref(),
+        q,
+        limit,
+      )?;
+      let items: Vec<Value> = filtered
+        .into_iter()
         .map(|n| {
           json!({
             "id": n.id,
@@ -2359,7 +2683,19 @@ async fn execute_diehao_mcp_tool_with_exclude(
       Ok(json!({ "count": items.len(), "notes": items }))
     }
     "diehao_upsert_note" => {
+      let snap_before = mgr.get_snapshot().await;
+      let trusted_caller = exclude_key.map(note_agent::format_caller_account_id);
       let id = args.get("id").and_then(|v| v.as_str());
+      let existing_opt = validate_mcp_note_upsert_access(
+        &snap_before.notes,
+        snap_before.settings.ai_note_access_enabled,
+        id,
+        trusted_caller.as_deref(),
+      )?;
+      let canonical_id = existing_opt
+        .as_ref()
+        .map(|n| n.id.as_str())
+        .or_else(|| id.map(str::trim).filter(|s| !s.is_empty()));
       let title = args
         .get("title")
         .and_then(|v| v.as_str())
@@ -2380,11 +2716,14 @@ async fn execute_diehao_mcp_tool_with_exclude(
             .collect()
         })
         .unwrap_or_default();
-      let pinned = args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
-      let snap = mgr
-        .upsert_note(
+      let pinned = args
+        .get("pinned")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| existing_opt.as_ref().is_some_and(|n| n.pinned));
+      let (_snap, saved) = mgr
+        .upsert_note_returning_record(
           app,
-          id,
+          canonical_id,
           &title,
           &content,
           tags,
@@ -2394,14 +2733,14 @@ async fn execute_diehao_mcp_tool_with_exclude(
           None,
         )
         .await?;
-      let latest = snap.notes.first().map(|n| {
-        json!({
-          "id": n.id,
-          "title": n.title,
-          "updated_at_ms": n.updated_at_ms,
-        })
-      });
-      Ok(json!({ "ok": true, "note": latest }))
+      Ok(json!({
+        "ok": true,
+        "note": {
+          "id": saved.id,
+          "title": saved.title,
+          "updated_at_ms": saved.updated_at_ms,
+        }
+      }))
     }
     "diehao_studio_list_projects"
     | "diehao_studio_create_workflow"
@@ -2411,55 +2750,6 @@ async fn execute_diehao_mcp_tool_with_exclude(
     }
     other => Err(format!("未知的叠号 MCP 工具: {other}")),
   }
-}
-
-fn resolve_external_target_account<'a>(
-  externals: &'a [crate::storage::ExternalAgentRecord],
-  account_uuid: Option<&str>,
-  alias: Option<&str>,
-  provider_id: Option<&str>,
-) -> Option<&'a crate::storage::ExternalAgentRecord> {
-  let pf = provider_id.map(str::trim).filter(|s| !s.is_empty());
-  let matches_pf = |ext: &crate::storage::ExternalAgentRecord| -> bool {
-    match pf {
-      None => true,
-      Some(p) => {
-        p.eq_ignore_ascii_case("external")
-          || ext.account_key().provider_id.as_str().eq_ignore_ascii_case(p)
-      }
-    }
-  };
-  let eligible = |ext: &&crate::storage::ExternalAgentRecord| -> bool {
-    !crate::storage::is_local_brain_channel_key(&ext.account_key()) && matches_pf(ext)
-  };
-  if let Some(uid) = account_uuid.map(str::trim).filter(|s| !s.is_empty()) {
-    return externals
-      .iter()
-      .filter(eligible)
-      .find(|e| e.id == uid);
-  }
-  if let Some(name) = alias.map(str::trim).filter(|s| !s.is_empty()) {
-    let lower = name.to_lowercase();
-    return externals
-      .iter()
-      .filter(eligible)
-      .find(|e| e.name.to_lowercase() == lower)
-      .or_else(|| {
-        externals
-          .iter()
-          .filter(eligible)
-          .find(|e| e.name.to_lowercase().contains(&lower))
-      });
-  }
-  if let Some(p) = pf {
-    if p.eq_ignore_ascii_case("api")
-      || p.eq_ignore_ascii_case("cli")
-      || p.eq_ignore_ascii_case("external")
-    {
-      return externals.iter().filter(eligible).next();
-    }
-  }
-  None
 }
 
 fn shared_brain_task_map() -> &'static LocalMcpTaskMap {
@@ -3582,16 +3872,35 @@ async fn execute_rainbow_core_mcp_tool(
         .get("focus_window")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
-      let acc = resolve_target_account(&snap.accounts, uid_arg, alias_arg, pid_arg)?;
-      let pid = acc.provider_id.as_str().to_string();
-      let uuid = acc.uuid.clone();
-      let alias = acc.alias.clone();
-      let pname = snap
-        .providers
-        .iter()
-        .find(|p| p.id == acc.provider_id)
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| pid.clone());
+      let (pid, uuid, alias, pname) = match resolve_mcp_target_account_at(
+        &snap.accounts,
+        &snap.external_agents,
+        uid_arg,
+        alias_arg,
+        pid_arg,
+        McpAccountResolveMode::Open,
+        now_epoch_ms(),
+      )? {
+        ResolvedMcpTarget::External(ext) => {
+          let ek = ext.account_key();
+          let pn = if ext.kind == crate::storage::ExternalAgentKind::OpenaiApi {
+            "API".to_string()
+          } else {
+            "CLI".to_string()
+          };
+          (ek.provider_id.as_str().to_string(), ext.id.clone(), ext.name.clone(), pn)
+        }
+        ResolvedMcpTarget::Protocol(acc) => {
+          let pid = acc.provider_id.as_str().to_string();
+          let pn = snap
+            .providers
+            .iter()
+            .find(|p| p.id == acc.provider_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| pid.clone());
+          (pid, acc.uuid.clone(), acc.alias.clone(), pn)
+        }
+      };
 
       let _write_target_guard =
         runtime.acquire_write_target_guard(format!("open:{pid}:{uuid}"))?;
@@ -3645,32 +3954,33 @@ async fn execute_rainbow_core_mcp_tool(
       {
         return Err("不能递归调用内置大脑自身".to_string());
       }
-      let (pid, target_uuid, target_alias, pname) = if let Some(ext) =
-        resolve_external_target_account(&snap_before.external_agents, uid_arg, alias_arg, pid_arg)
-      {
-        let ek = ext.account_key();
-        let pn = if ext.kind == crate::storage::ExternalAgentKind::OpenaiApi {
-          "API".to_string()
-        } else {
-          "CLI".to_string()
-        };
-        (ek.provider_id.as_str().to_string(), ext.id.clone(), ext.name.clone(), pn)
-      } else {
-        let acc = resolve_target_account(&snap_before.accounts, uid_arg, alias_arg, pid_arg)?;
-        let ak = crate::storage::AccountKey {
-          provider_id: acc.provider_id.clone(),
-          uuid: acc.uuid.clone(),
-        };
-        if crate::storage::is_local_brain_channel_key(&ak) {
-          return Err("不能递归调用内置大脑自身".to_string());
+      let (pid, target_uuid, target_alias, pname) = match resolve_mcp_target_account_at(
+        &snap_before.accounts,
+        &snap_before.external_agents,
+        uid_arg,
+        alias_arg,
+        pid_arg,
+        McpAccountResolveMode::SendMessage,
+        now_epoch_ms(),
+      )? {
+        ResolvedMcpTarget::External(ext) => {
+          let ek = ext.account_key();
+          let pn = if ext.kind == crate::storage::ExternalAgentKind::OpenaiApi {
+            "API".to_string()
+          } else {
+            "CLI".to_string()
+          };
+          (ek.provider_id.as_str().to_string(), ext.id.clone(), ext.name.clone(), pn)
         }
-        let pn = snap_before
-          .providers
-          .iter()
-          .find(|p| p.id == acc.provider_id)
-          .map(|p| p.name.clone())
-          .unwrap_or_else(|| acc.provider_id.as_str().to_string());
-        (acc.provider_id.as_str().to_string(), acc.uuid.clone(), acc.alias.clone(), pn)
+        ResolvedMcpTarget::Protocol(acc) => {
+          let pn = snap_before
+            .providers
+            .iter()
+            .find(|p| p.id == acc.provider_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| acc.provider_id.as_str().to_string());
+          (acc.provider_id.as_str().to_string(), acc.uuid.clone(), acc.alias.clone(), pn)
+        }
       };
       let attachments = load_local_attachments_for_mcp(args)?;
       let att_count = attachments.as_ref().map(|v| v.len()).unwrap_or(0);
@@ -3804,54 +4114,17 @@ async fn execute_rainbow_core_mcp_tool(
         .unwrap_or_default();
 
       let snap = mgr.get_snapshot().await;
-      let mut resolved: Vec<(String, String, String, String)> = Vec::new();
-      let mut seen: HashSet<(String, String)> = HashSet::new();
-
-      for acc in &snap.accounts {
-        let pid = acc.provider_id.as_str();
-        if !supports_direct_chat_provider(pid) {
-          continue;
-        }
-        let ak = crate::storage::AccountKey {
-          provider_id: acc.provider_id.clone(),
-          uuid: acc.uuid.clone(),
-        };
-        if crate::storage::is_local_brain_channel_key(&ak) {
-          continue;
-        }
-        if only_online && acc.auth_state == AuthState::LoggedOut {
-          continue;
-        }
-        if let Some(pf) = provider_filter {
-          if !pid.eq_ignore_ascii_case(pf) {
-            continue;
-          }
-        }
-        if !target_filters.is_empty() {
-          let full_key = format!("{pid}:{}", acc.uuid);
-          let matched = target_filters.iter().any(|tf| {
-            tf.eq_ignore_ascii_case(&acc.uuid)
-              || tf.eq_ignore_ascii_case(&full_key)
-              || tf.eq_ignore_ascii_case(&acc.alias)
-          });
-          if !matched {
-            continue;
-          }
-        }
-        let key_pair = (pid.to_string(), acc.uuid.clone());
-        if seen.insert(key_pair) {
-          let pname = snap
-            .providers
-            .iter()
-            .find(|p| p.id == acc.provider_id)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| pid.to_string());
-          resolved.push((pid.to_string(), acc.uuid.clone(), acc.alias.clone(), pname));
-        }
-      }
+      let resolved = collect_mcp_broadcast_targets(
+        &snap.accounts,
+        &snap.external_agents,
+        &snap.providers,
+        provider_filter,
+        only_online,
+        &target_filters,
+      );
 
       if resolved.is_empty() {
-        return Err("未匹配到可群发的在线协议账号".to_string());
+        return Err("未匹配到可群发的已登录协议账号或外部 API/CLI 成员".to_string());
       }
 
       let attachments = load_local_attachments_for_mcp(args)?;
@@ -3924,8 +4197,8 @@ async fn execute_rainbow_core_mcp_tool(
                   .map(|m| m.id.clone())
               })
               .unwrap_or_default();
-            let task_id = format!("mcp_{}", uuid::Uuid::new_v4().simple());
-            if !assistant_msg_id.is_empty() {
+            let stored_task_id = if !assistant_msg_id.is_empty() {
+              let task_id = format!("mcp_{}", uuid::Uuid::new_v4().simple());
               store_mcp_task(
                 tasks,
                 LocalMcpTaskRecord {
@@ -3941,14 +4214,17 @@ async fn execute_rainbow_core_mcp_tool(
                 },
               )
               .await;
-            }
+              Some(task_id)
+            } else {
+              None
+            };
             results.push(json!({
               "provider_id": pid,
               "provider_name": pname,
               "account_uuid": uuid,
               "alias": alias,
               "ok": true,
-              "task_id": task_id,
+              "task_id": stored_task_id,
               "error": Value::Null,
             }));
           }
@@ -4816,5 +5092,259 @@ done
     );
     assert!(evaluate_group_task_done(&replies, false));
     assert!(!evaluate_group_task_done(&[], false));
+  }
+
+  #[test]
+  fn mcp_note_access_blocks_private_selected_and_disabled_setting() {
+    use crate::storage::{NoteRecord, NoteVisibility};
+
+    let notes = vec![
+      NoteRecord {
+        id: "n-priv".to_string(),
+        title: "私密置顶".to_string(),
+        content: "绝密".to_string(),
+        tags: vec![],
+        pinned: true,
+        source_label: None,
+        visibility: NoteVisibility::Private,
+        allowed_account_ids: vec![],
+        created_at_ms: 1,
+        updated_at_ms: 500,
+      },
+      NoteRecord {
+        id: "n-sel".to_string(),
+        title: "指定账号笔记".to_string(),
+        content: "仅对 muse-1 可见".to_string(),
+        tags: vec!["内部".to_string()],
+        pinned: false,
+        source_label: None,
+        visibility: NoteVisibility::Selected,
+        allowed_account_ids: vec!["muse:11111111-1111-4111-8111-111111111111".to_string()],
+        created_at_ms: 2,
+        updated_at_ms: 400,
+      },
+      NoteRecord {
+        id: "n-all".to_string(),
+        title: "公开笔记".to_string(),
+        content: "共享内容".to_string(),
+        tags: vec!["公开".to_string()],
+        pinned: false,
+        source_label: None,
+        visibility: NoteVisibility::All,
+        allowed_account_ids: vec![],
+        created_at_ms: 3,
+        updated_at_ms: 300,
+      },
+    ];
+
+    // 开关关闭时读取与写入全部拒绝
+    assert!(filter_mcp_notes_for_caller(&notes, false, None, None, 20).is_err());
+    assert!(validate_mcp_note_upsert_access(&notes, false, None, None).is_err());
+
+    // 本地 MCP (trusted_caller = None) 仅返回 All 笔记，绝不返回 Private/Selected
+    let visible = filter_mcp_notes_for_caller(&notes, true, None, None, 20).unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, "n-all");
+
+    // 拒绝覆盖 Private 与未授权的 Selected 笔记（含大小写 ID 变体）
+    assert!(validate_mcp_note_upsert_access(&notes, true, Some("N-PRIV"), None).is_err());
+    assert!(validate_mcp_note_upsert_access(&notes, true, Some("n-sel"), None).is_err());
+    // 允许更新 All 笔记，也允许指定受权 caller 更新 Selected 笔记
+    assert_eq!(
+      validate_mcp_note_upsert_access(&notes, true, Some("n-all"), None)
+        .unwrap()
+        .map(|n| n.id),
+      Some("n-all".to_string())
+    );
+    assert_eq!(
+      validate_mcp_note_upsert_access(
+        &notes,
+        true,
+        Some("n-sel"),
+        Some("muse:11111111-1111-4111-8111-111111111111"),
+      )
+      .unwrap()
+      .map(|n| n.id),
+      Some("n-sel".to_string())
+    );
+    // 新建笔记（id = None）允许
+    assert!(validate_mcp_note_upsert_access(&notes, true, None, None).unwrap().is_none());
+  }
+
+  #[test]
+  fn mcp_unified_account_resolution_and_broadcast_fix_m08() {
+    let make_acc = |pid: crate::providers::ProviderId, uuid: &str, alias: &str, auth: AuthState| {
+      AccountRecord {
+        provider_id: pid,
+        uuid: uuid.to_string(),
+        alias: alias.to_string(),
+        account_email: None,
+        group_name: None,
+        created_at_ms: 0,
+        auto_alias: false,
+        proxy_url: None,
+        proxy_via_relay: false,
+        proxy_relay_url: None,
+        proxy_skip_system_proxy: false,
+        proxy_pool_id: None,
+        proxy_pool_node_id: None,
+        proxy_session_nonce: None,
+        timezone: None,
+        avatar_url: None,
+        quota_text: Some("剩余 80%".to_string()),
+        quota_percent: Some(80),
+        quota_detail: None,
+        auth_state: auth,
+        auth_updated_at_ms: 1_700_000_000_000,
+        cookie_expires_at_ms: None,
+        cookie_session_only: false,
+        lightweight_chat: true,
+        cue_agents: vec![],
+        active_cue_agent_uid: None,
+        video_quota_cooldown_until_ms: None,
+      }
+    };
+    let ext_api = crate::storage::ExternalAgentRecord {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+      kind: crate::storage::ExternalAgentKind::OpenaiApi,
+      name: "my-work-bot".to_string(),
+      base_url: "https://api.example.com/v1".to_string(),
+      api_key: String::new(),
+      model: "gpt-4o".to_string(),
+      command: String::new(),
+      args: vec![],
+      workdir: None,
+      created_at_ms: 0,
+      provider_preset: String::new(),
+      supports_vision: false,
+      enable_computer_use: false,
+      host_device_id: None,
+      host_device_name: None,
+      avatar_url: None,
+    };
+
+    let muse_work = make_acc(
+      crate::providers::ProviderId::muse(),
+      "11111111-1111-4111-8111-111111111111",
+      "work",
+      AuthState::Authenticated,
+    );
+    let hark_unknown = make_acc(
+      crate::providers::ProviderId::hark(),
+      "22222222-2222-4222-8222-222222222222",
+      "hark-unk",
+      AuthState::Unknown,
+    );
+    let custom_site = make_acc(
+      crate::providers::ProviderId::parse("custom-demo01").unwrap(),
+      "33333333-3333-4333-8333-333333333333",
+      "自定义网页",
+      AuthState::LoggedOut,
+    );
+    let accounts = [muse_work, hark_unknown, custom_site];
+    let externals = [ext_api];
+    let now_ms = 1_700_000_000_000;
+
+    // 1. UUID 忽略大小写且严格尊重 provider_id
+    match resolve_mcp_target_account_at(
+      &accounts,
+      &externals,
+      Some("11111111-1111-4111-8111-111111111111".to_uppercase().as_str()),
+      None,
+      Some("muse"),
+      McpAccountResolveMode::SendMessage,
+      now_ms,
+    )
+    .unwrap()
+    {
+      ResolvedMcpTarget::Protocol(a) => assert_eq!(a.uuid, "11111111-1111-4111-8111-111111111111"),
+      _ => panic!("expected protocol account"),
+    }
+    assert!(resolve_mcp_target_account_at(
+      &accounts,
+      &externals,
+      Some("11111111-1111-4111-8111-111111111111"),
+      None,
+      Some("hark"),
+      McpAccountResolveMode::SendMessage,
+      now_ms,
+    )
+    .is_err());
+
+    // 2. 外部成员子串不得劫持协议账号精确别名 "work"
+    match resolve_mcp_target_account_at(
+      &accounts,
+      &externals,
+      None,
+      Some("work"),
+      None,
+      McpAccountResolveMode::SendMessage,
+      now_ms,
+    )
+    .unwrap()
+    {
+      ResolvedMcpTarget::Protocol(a) => assert_eq!(a.alias, "work"),
+      _ => panic!("exact protocol alias must beat external substring"),
+    }
+
+    // 3. 子串回退严格尊重 provider_id，不跨平台匹配
+    assert!(resolve_mcp_target_account_at(
+      &accounts,
+      &externals,
+      None,
+      Some("work"),
+      Some("hark"),
+      McpAccountResolveMode::SendMessage,
+      now_ms,
+    )
+    .is_err());
+
+    // 4. SendMessage 拒绝 Unknown 状态账号；Open 允许非直聊自定义站点、未登录号与外部成员
+    assert!(resolve_mcp_target_account_at(
+      &accounts,
+      &externals,
+      None,
+      None,
+      Some("hark"),
+      McpAccountResolveMode::SendMessage,
+      now_ms,
+    )
+    .is_err());
+    match resolve_mcp_target_account_at(
+      &accounts,
+      &externals,
+      None,
+      Some("自定义网页"),
+      None,
+      McpAccountResolveMode::Open,
+      now_ms,
+    )
+    .unwrap()
+    {
+      ResolvedMcpTarget::Protocol(a) => assert_eq!(a.provider_id.as_str(), "custom-demo01"),
+      _ => panic!("open_account should support custom non-direct site"),
+    }
+    match resolve_mcp_target_account_at(
+      &accounts,
+      &externals,
+      None,
+      Some("my-work-bot"),
+      Some("api"),
+      McpAccountResolveMode::Open,
+      now_ms,
+    )
+    .unwrap()
+    {
+      ResolvedMcpTarget::External(e) => assert_eq!(e.name, "my-work-bot"),
+      _ => panic!("open_account should support external agent"),
+    }
+
+    // 5. broadcast 排除 Unknown 协议账号，并包含外部 API/CLI 成员
+    let targets = collect_mcp_broadcast_targets(&accounts, &externals, &[], None, true, &[]);
+    let keys: Vec<String> = targets.iter().map(|(p, u, _, _)| format!("{p}:{u}")).collect();
+    assert!(keys.contains(&"muse:11111111-1111-4111-8111-111111111111".to_string()));
+    assert!(keys.contains(&"api:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string()));
+    assert!(!keys.contains(&"hark:22222222-2222-4222-8222-222222222222".to_string()));
+    assert!(!keys.contains(&"custom-demo01:33333333-3333-4333-8333-333333333333".to_string()));
   }
 }
