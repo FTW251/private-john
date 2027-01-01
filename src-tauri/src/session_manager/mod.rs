@@ -4315,7 +4315,7 @@ impl SessionManager {
   fn sync_visible_extra_view_ids(&self, locked: &InnerState) {
     let mut set = self.visible_extra_view_ids.lock().unwrap();
     set.clear();
-    if !locked.desktop_extra_blocked {
+    if !locked.desktop_extra_blocked && !locked.modal_active {
       for (key, ..) in &locked.desktop_extra_webviews {
         if let Some(entry) = locked.warm_pool.get(key) {
           set.insert(entry.view_instance_id);
@@ -4445,7 +4445,7 @@ impl SessionManager {
 
     let base_zoom = (normalize_ui_zoom_percent(locked.store.settings.ui_zoom_percent) as f64) / 100.0;
     let mut extra_rects: HashMap<AccountKey, (i32, i32, u32, u32, Option<f64>)> = HashMap::new();
-    if !locked.desktop_extra_blocked {
+    if !locked.desktop_extra_blocked && !locked.modal_active {
       for (key, lx, ly, lw, lh, extra_zoom) in &locked.desktop_extra_webviews {
         if !lw.is_finite() || !lh.is_finite() || !lx.is_finite() || !ly.is_finite() {
           continue;
@@ -4532,7 +4532,6 @@ impl SessionManager {
       }
     }
 
-    #[cfg(not(windows))]
     let has_active_committed = active_committed_label.is_some();
     if let Some(active_label) = active_committed_label {
       let active_in_extra = locked
@@ -4634,26 +4633,24 @@ impl SessionManager {
         }
       }
     }
-    if locked.desktop_extra_blocked {
+    if locked.desktop_extra_blocked || locked.modal_active {
       for (key, ..) in &locked.desktop_extra_webviews {
         if let Some(entry) = locked.warm_pool.get(key) {
-          if locked.take_reset_extra_zoom(&entry.webview_label, base_zoom) {
-            if let Some(wv) = app.get_webview(&entry.webview_label) {
+          if let Some(wv) = app.get_webview(&entry.webview_label) {
+            if locked.take_reset_extra_zoom(&entry.webview_label, base_zoom) {
               let _ = wv.set_zoom(base_zoom);
             }
-          }
-          if locked.should_hide_webview(&entry.webview_label) {
-            if let Some(wv) = app.get_webview(&entry.webview_label) {
+            if locked.should_hide_webview(&entry.webview_label) {
               let _ = wv.hide();
             }
+            Self::set_right_webview_input_frozen(&wv, locked.modal_active);
           }
         }
       }
-      #[cfg(not(windows))]
       if extra_rects.is_empty() && (!has_active_committed || locked.modal_active) {
         if let Some(mgr_wv) = app.get_webview("manager") {
           platform::raise_desktop_webview_to_front(&mgr_wv);
-          let _ = mgr_wv.set_focus();
+          platform::focus_desktop_webview(&mgr_wv);
         }
       }
     }
