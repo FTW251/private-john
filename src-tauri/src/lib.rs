@@ -2215,6 +2215,14 @@ async fn list_pending_mcp_confirmations(
   webview: tauri::Webview,
 ) -> Result<Vec<PendingMcpWriteConfirmation>, String> {
   if webview.label() != "manager" {
+    observability::log_event(
+      "WARN",
+      "mcp.confirm",
+      &format!(
+        "ipc_list_denied_label webview={} expected=manager",
+        webview.label()
+      ),
+    );
     return Err("仅账号管理页可以查看本地 MCP 确认队列".to_string());
   }
   #[cfg(desktop)]
@@ -2236,7 +2244,25 @@ async fn resolve_mcp_write_confirmation(
   confirmation_id: String,
   approved: bool,
 ) -> Result<Vec<PendingMcpWriteConfirmation>, String> {
-  if webview.label() != "manager" {
+  let wv_label = webview.label();
+  let cid_clean = confirmation_id.trim();
+  observability::log_event(
+    "INFO",
+    "mcp.confirm",
+    &format!(
+      "ipc_resolve_enter webview={wv_label} id={} approved={approved}",
+      if cid_clean.is_empty() { "<empty>" } else { cid_clean }
+    ),
+  );
+  if wv_label != "manager" {
+    observability::log_event(
+      "WARN",
+      "mcp.confirm",
+      &format!(
+        "ipc_resolve_denied_label webview={wv_label} expected=manager id={}",
+        if cid_clean.is_empty() { "<empty>" } else { cid_clean }
+      ),
+    );
     return Err("仅账号管理页可以审批本地 MCP 写操作".to_string());
   }
   #[cfg(desktop)]
