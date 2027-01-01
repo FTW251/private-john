@@ -10115,7 +10115,7 @@ body,
   gap: 8px;
   font-size: 12px;
   color: #1f2937;
-  z-index: 95;
+  z-index: 9995;
   animation: maam-fade-in 0.16s ease-out;
 }
 
@@ -24457,16 +24457,37 @@ html:root[data-theme="dark"] .wx-desktop .wx-contact-empty {
   border-color: var(--accent-terracotta-hover, #B15A3F);
 }
 
-/* MCP Write Confirmation Modal Overlay (Always Topmost) */
+/* MCP Write Confirmation Modal Overlay (Always Topmost, Independent Portal) */
+#mcp-write-confirm-portal {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  pointer-events: none;
+}
+
+#mcp-write-confirm-portal:empty {
+  display: none;
+}
+
 .mcp-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: auto;
   z-index: 9990 !important;
   background: rgba(42, 24, 12, 0.54);
   backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 .mcp-confirm-card {
   width: min(500px, 92vw);
   max-width: 500px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   padding: 18px 20px;
   border-radius: 16px;
   border: 2px solid var(--border-wood, #7A4E2D);
@@ -24611,6 +24632,23 @@ html:root[data-theme="dark"] .wx-desktop .wx-contact-empty {
   border-radius: 10px;
   background: var(--accent-gold-soft, #F9EED7);
   border: 1px dashed var(--accent-gold, #E8BE7A);
+}
+
+.mcp-confirm-error {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #991b1b;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  word-break: break-word;
+}
+
+:root[data-theme="dark"] .mcp-confirm-error {
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.45);
 }
 
 .mcp-confirm-footer {
