@@ -3179,7 +3179,16 @@ impl Drop for PendingConfirmGuard {
         .map(|g| g.values().map(|(item, _)| item.clone()).collect())
         .unwrap_or_default();
       list.sort_by_key(|item| item.created_at_ms);
-      let _ = self.app.emit("mcp-write-confirmations-changed", &list);
+      let emit_ok = self.app.emit("mcp-write-confirmations-changed", &list).is_ok();
+      crate::observability::log_event(
+        "INFO",
+        "mcp.confirm",
+        &format!(
+          "guard_drop_removed id={} remaining={} emit_ok={emit_ok}",
+          self.confirmation_id,
+          list.len()
+        ),
+      );
     }
   }
 }
@@ -3314,9 +3323,80 @@ impl LocalMcpServerRuntime {
     }
   }
 
-  fn emit_pending_confirmations(&self, app: &AppHandle) {
+  fn emit_pending_confirmations(&self, app: &AppHandle) -> bool {
     let list = self.list_pending_confirmations();
-    let _ = app.emit("mcp-write-confirmations-changed", &list);
+    match app.emit("mcp-write-confirmations-changed", &list) {
+      Ok(()) => true,
+      Err(err) => {
+        crate::observability::log_event(
+          "WARN",
+          "mcp.confirm",
+          &format!("emit_failed count={} err={err}", list.len()),
+        );
+        false
+      }
+    }
+  }
+
+  fn resolve_write_confirmation_inner(
+    &self,
+    confirmation_id: &str,
+    approved: bool,
+  ) -> (Result<Vec<PendingMcpWriteConfirmation>, String>, Vec<PendingMcpWriteConfirmation>) {
+    let cid = confirmation_id.trim();
+    if cid.is_empty() {
+      crate::observability::log_event(
+        "WARN",
+        "mcp.confirm",
+        &format!("resolve_invalid_empty_id approved={approved}"),
+      );
+      let remaining = self.list_pending_confirmations();
+      return (Err("确认请求 ID 不能为空".to_string()), remaining);
+    }
+    let removed = match self.pending_confirmations.lock() {
+      Ok(mut guard) => guard.remove(cid),
+      Err(_) => {
+        crate::observability::log_event(
+          "ERROR",
+          "mcp.confirm",
+          &format!("resolve_lock_poisoned id={cid} approved={approved}"),
+        );
+        return (Err("确认队列状态异常".to_string()), Vec::new());
+      }
+    };
+    let Some((item, tx)) = removed else {
+      let remaining = self.list_pending_confirmations();
+      crate::observability::log_event(
+        "WARN",
+        "mcp.confirm",
+        &format!(
+          "resolve_not_found id={cid} approved={approved} remaining={}",
+          remaining.len()
+        ),
+      );
+      return (
+        Err("该 MCP 写操作确认请求已超时、已处理或不存在".to_string()),
+        remaining,
+      );
+    };
+    let delivered = tx.send(approved).is_ok();
+    let remaining = self.list_pending_confirmations();
+    crate::observability::log_event(
+      if delivered { "INFO" } else { "WARN" },
+      "mcp.confirm",
+      &format!(
+        "resolve_dispatched id={cid} tool={} approved={approved} delivered={delivered} remaining={}",
+        item.tool_name,
+        remaining.len()
+      ),
+    );
+    if !delivered {
+      return (
+        Err("该 MCP 写操作确认请求已超时或客户端已断开".to_string()),
+        remaining,
+      );
+    }
+    (Ok(remaining.clone()), remaining)
   }
 
   pub fn resolve_write_confirmation(
@@ -3325,24 +3405,19 @@ impl LocalMcpServerRuntime {
     confirmation_id: &str,
     approved: bool,
   ) -> Result<Vec<PendingMcpWriteConfirmation>, String> {
-    let cid = confirmation_id.trim();
-    if cid.is_empty() {
-      return Err("确认请求 ID 不能为空".to_string());
+    let (res, remaining) = self.resolve_write_confirmation_inner(confirmation_id, approved);
+    if let Err(err) = app.emit("mcp-write-confirmations-changed", &remaining) {
+      crate::observability::log_event(
+        "WARN",
+        "mcp.confirm",
+        &format!(
+          "resolve_emit_failed id={} count={} err={err}",
+          confirmation_id.trim(),
+          remaining.len()
+        ),
+      );
     }
-    let removed = self
-      .pending_confirmations
-      .lock()
-      .map_err(|_| "确认队列状态异常".to_string())?
-      .remove(cid);
-    let Some((_, tx)) = removed else {
-      let remaining = self.list_pending_confirmations();
-      self.emit_pending_confirmations(app);
-      return Ok(remaining);
-    };
-    let _ = tx.send(approved);
-    let remaining = self.list_pending_confirmations();
-    let _ = app.emit("mcp-write-confirmations-changed", &remaining);
-    Ok(remaining)
+    res
   }
 
   fn is_confirm_throttled(&self, key: &str) -> bool {
@@ -3414,12 +3489,31 @@ impl LocalMcpServerRuntime {
     content_preview: Option<String>,
     mut client_disconnected: Option<watch::Receiver<bool>>,
   ) -> Result<(), String> {
-    if !self.require_write_confirmation() {
+    let require_confirm = self.require_write_confirmation();
+    let targets_count = targets.len();
+    crate::observability::log_event(
+      "INFO",
+      "mcp.confirm",
+      &format!(
+        "request_received tool={tool_name} risk={risk_level} targets={targets_count} require_confirm={require_confirm}"
+      ),
+    );
+    if !require_confirm {
       self.record_audit(tool_name, true, "auto", summary);
+      crate::observability::log_event(
+        "INFO",
+        "mcp.confirm",
+        &format!("outcome tool={tool_name} result=auto_approved targets={targets_count}"),
+      );
       return Ok(());
     }
     if client_disconnected.as_ref().is_some_and(|rx| *rx.borrow()) {
       self.record_audit(tool_name, true, "cancelled", format!("{summary}（客户端已断连）"));
+      crate::observability::log_event(
+        "WARN",
+        "mcp.confirm",
+        &format!("outcome tool={tool_name} result=client_disconnected_pre targets={targets_count}"),
+      );
       return Err("MCP 客户端已断开连接，写操作确认已自动取消".to_string());
     }
     let throttle_key = format!("{tool_name}::{}", targets.join("|"));
@@ -3430,11 +3524,17 @@ impl LocalMcpServerRuntime {
         "throttled",
         format!("{summary}（短时间多次拒绝或超时已限流）"),
       );
+      crate::observability::log_event(
+        "WARN",
+        "mcp.confirm",
+        &format!("outcome tool={tool_name} result=throttled targets={targets_count}"),
+      );
       return Err(
         "该 MCP 写操作短时间内已被连续拒绝或超时多次，已触发防循环熔断，请稍后再试".to_string(),
       );
     }
     let confirmation_id = format!("mcp_cfm_{}", uuid::Uuid::new_v4().simple());
+    let started_at = Instant::now();
     let created_at_ms = now_epoch_ms();
     let expires_at_ms = created_at_ms.saturating_add(MCP_WRITE_CONFIRM_TIMEOUT_SECS * 1000);
     let item = PendingMcpWriteConfirmation {
@@ -3449,7 +3549,7 @@ impl LocalMcpServerRuntime {
       expires_at_ms,
     };
     let (tx, rx) = oneshot::channel::<bool>();
-    {
+    let queue_len = {
       let mut guard = self
         .pending_confirmations
         .lock()
@@ -3459,22 +3559,46 @@ impl LocalMcpServerRuntime {
           && existing.targets == targets
           && existing.content_preview == content_preview
       }) {
+        crate::observability::log_event(
+          "WARN",
+          "mcp.confirm",
+          &format!(
+            "outcome tool={tool_name} result=duplicate_pending queue_len={}",
+            guard.len()
+          ),
+        );
         return Err("相同的 MCP 写操作确认请求已在等待处理中，请先处理当前弹窗".to_string());
       }
       if guard.len() >= MCP_MAX_PENDING_CONFIRMATIONS {
+        crate::observability::log_event(
+          "WARN",
+          "mcp.confirm",
+          &format!(
+            "outcome tool={tool_name} result=queue_full queue_len={}",
+            guard.len()
+          ),
+        );
         return Err(format!(
           "待处理的 MCP 写操作确认队列已达上限（{MCP_MAX_PENDING_CONFIRMATIONS} 条），请先处理后再试"
         ));
       }
       guard.insert(confirmation_id.clone(), (item, tx));
-    }
+      guard.len()
+    };
     let mut pending_guard = PendingConfirmGuard {
       pending: Arc::clone(&self.pending_confirmations),
       app: app.clone(),
       confirmation_id: confirmation_id.clone(),
       active: true,
     };
-    self.emit_pending_confirmations(app);
+    let emit_ok = self.emit_pending_confirmations(app);
+    crate::observability::log_event(
+      "INFO",
+      "mcp.confirm",
+      &format!(
+        "request_queued id={confirmation_id} tool={tool_name} risk={risk_level} targets={targets_count} queue_len={queue_len} timeout_secs={MCP_WRITE_CONFIRM_TIMEOUT_SECS} emit_ok={emit_ok}"
+      ),
+    );
 
     let wait_res = tokio::select! {
       res = tokio::time::timeout(
@@ -3496,29 +3620,58 @@ impl LocalMcpServerRuntime {
       } => None,
     };
 
+    let elapsed_ms = started_at.elapsed().as_millis();
     match wait_res {
       Some(Ok(Ok(true))) => {
         pending_guard.active = false;
         self.clear_confirm_rejects(&throttle_key);
         self.record_audit(tool_name, true, "allowed", summary);
+        crate::observability::log_event(
+          "INFO",
+          "mcp.confirm",
+          &format!(
+            "outcome id={confirmation_id} tool={tool_name} result=allowed elapsed_ms={elapsed_ms}"
+          ),
+        );
         Ok(())
       }
       Some(Ok(Ok(false))) => {
         pending_guard.active = false;
         self.record_confirm_reject(&throttle_key);
         self.record_audit(tool_name, true, "denied", summary);
+        crate::observability::log_event(
+          "INFO",
+          "mcp.confirm",
+          &format!(
+            "outcome id={confirmation_id} tool={tool_name} result=denied elapsed_ms={elapsed_ms}"
+          ),
+        );
         Err("用户已拒绝本次本地 MCP 写操作确认".to_string())
       }
       Some(Ok(Err(_))) => {
         drop(pending_guard);
         self.record_confirm_reject(&throttle_key);
         self.record_audit(tool_name, true, "denied", format!("{summary}（确认通道关闭）"));
+        crate::observability::log_event(
+          "WARN",
+          "mcp.confirm",
+          &format!(
+            "outcome id={confirmation_id} tool={tool_name} result=channel_closed elapsed_ms={elapsed_ms}"
+          ),
+        );
         Err("本地 MCP 写操作确认已取消".to_string())
       }
       Some(Err(_)) => {
         drop(pending_guard);
         self.record_confirm_reject(&throttle_key);
         self.record_audit(tool_name, true, "timeout", summary);
+        crate::observability::log_event(
+          "WARN",
+          "mcp.confirm",
+          &format!(
+            "outcome id={confirmation_id} tool={tool_name} result=timeout timeout_secs={MCP_WRITE_CONFIRM_TIMEOUT_SECS} elapsed_ms={elapsed_ms}"
+          ),
+        );
         Err(format!(
           "等待 Rainbow 客户端人工确认超时（{MCP_WRITE_CONFIRM_TIMEOUT_SECS} 秒），写操作已自动取消"
         ))
@@ -3527,6 +3680,13 @@ impl LocalMcpServerRuntime {
         drop(pending_guard);
         self.record_confirm_reject(&throttle_key);
         self.record_audit(tool_name, true, "cancelled", format!("{summary}（客户端已断连）"));
+        crate::observability::log_event(
+          "WARN",
+          "mcp.confirm",
+          &format!(
+            "outcome id={confirmation_id} tool={tool_name} result=client_disconnected elapsed_ms={elapsed_ms}"
+          ),
+        );
         Err("MCP 客户端已断开连接，写操作确认已自动取消".to_string())
       }
     }
@@ -3538,10 +3698,19 @@ impl LocalMcpServerRuntime {
         let _ = tx.send(());
       }
     }
+    let mut drained_count = 0usize;
     if let Ok(mut pending) = self.pending_confirmations.lock() {
       for (_, (_, tx)) in pending.drain() {
+        drained_count += 1;
         let _ = tx.send(false);
       }
+    }
+    if drained_count > 0 {
+      crate::observability::log_event(
+        "WARN",
+        "mcp.confirm",
+        &format!("server_stop_drained count={drained_count}"),
+      );
     }
     ACTIVE_LOCAL_MCP_PORT.store(0, Ordering::Relaxed);
     self.running.store(false, Ordering::SeqCst);
@@ -5685,5 +5854,74 @@ done
     assert!(rt.current_token().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn resolve_write_confirmation_inner_validates_delivery_and_missing_id() {
+    let mut cfg = LocalMcpServerConfig::default();
+    cfg.token = "secret_mcp_bearer_token_should_never_leak".to_string();
+    let rt = LocalMcpServerRuntime::new(cfg);
+
+    let (tx_ok, mut rx_ok) = oneshot::channel::<bool>();
+    let (tx_closed, rx_closed) = oneshot::channel::<bool>();
+    drop(rx_closed);
+    {
+      let mut guard = rt.pending_confirmations.lock().unwrap();
+      guard.insert(
+        "mcp_cfm_alive".to_string(),
+        (
+          PendingMcpWriteConfirmation {
+            confirmation_id: "mcp_cfm_alive".to_string(),
+            tool_name: "send_message".to_string(),
+            risk_level: "write".to_string(),
+            title: "发送消息".to_string(),
+            summary: "测试".to_string(),
+            targets: vec!["Muse · A".to_string()],
+            content_preview: None,
+            created_at_ms: 1000,
+            expires_at_ms: 61_000,
+          },
+          tx_ok,
+        ),
+      );
+      guard.insert(
+        "mcp_cfm_closed".to_string(),
+        (
+          PendingMcpWriteConfirmation {
+            confirmation_id: "mcp_cfm_closed".to_string(),
+            tool_name: "open_account".to_string(),
+            risk_level: "write".to_string(),
+            title: "打开账号".to_string(),
+            summary: "测试".to_string(),
+            targets: vec!["Muse · B".to_string()],
+            content_preview: None,
+            created_at_ms: 2000,
+            expires_at_ms: 62_000,
+          },
+          tx_closed,
+        ),
+      );
+    }
+
+    // Empty ID must fail without mutating queue
+    let (empty_res, rem_after_empty) = rt.resolve_write_confirmation_inner("  ", true);
+    assert!(empty_res.is_err());
+    assert_eq!(rem_after_empty.len(), 2);
+
+    // Valid ID delivers approval and removes only that item
+    let (ok_res, rem_after_ok) = rt.resolve_write_confirmation_inner("mcp_cfm_alive", true);
+    assert!(ok_res.is_ok());
+    assert_eq!(rx_ok.try_recv(), Ok(true));
+    assert_eq!(rem_after_ok.len(), 1);
+    assert_eq!(rem_after_ok[0].confirmation_id, "mcp_cfm_closed");
+
+    // Re-resolving already-handled ID returns explicit error (no false success)
+    let (dup_res, _) = rt.resolve_write_confirmation_inner("mcp_cfm_alive", true);
+    assert!(dup_res.is_err());
+
+    // Dropped receiver returns explicit error and clears entry
+    let (closed_res, rem_after_closed) = rt.resolve_write_confirmation_inner("mcp_cfm_closed", false);
+    assert!(closed_res.is_err());
+    assert!(rem_after_closed.is_empty());
   }
 }
