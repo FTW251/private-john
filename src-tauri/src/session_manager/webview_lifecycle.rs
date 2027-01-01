@@ -130,12 +130,15 @@ impl SessionManager {
     active: bool,
   ) -> Result<(), String> {
     let mut locked = self.inner.lock().await;
-    if locked.modal_active == active {
+    if locked.modal_active == active && !active {
       return Ok(());
     }
     locked.modal_active = active;
     #[cfg(desktop)]
-    Self::apply_desktop_layout_locked(app, &locked);
+    {
+      self.sync_visible_extra_view_ids(&locked);
+      Self::apply_desktop_layout_locked(app, &locked);
+    }
     #[cfg(not(desktop))]
     let _ = app;
     Ok(())
