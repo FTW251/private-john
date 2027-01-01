@@ -231,10 +231,254 @@ import {
 
 let pendingMcpConfirmations: PendingMcpWriteConfirmation[] = [];
 let mcpConfirmBusyId: string | null = null;
+let mcpConfirmError: string | null = null;
 let mcpConfirmTickTimer: number | null = null;
 let mcpConfirmReconciling = false;
+let mcpConfirmEventSeq = 0;
+let lastMcpConfirmPortalSig = "";
+let mcpConfirmPortalEl: HTMLDivElement | null = null;
 let crossSearchDebounceTimer: number | null = null;
 let crossSearchSeq = 0;
+
+function normalizePendingMcpConfirmations(raw: unknown): PendingMcpWriteConfirmation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PendingMcpWriteConfirmation[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const confirmationId = String(
+      obj.confirmationId ?? obj.confirmation_id ?? ""
+    ).trim();
+    if (!confirmationId) {
+      logClientDiagnostic(
+        "WARN",
+        "mcp.confirm",
+        `ui_drop_invalid_item reason=empty_id keys=${Object.keys(obj).join(",")}`
+      );
+      continue;
+    }
+    const toolName = String(obj.toolName ?? obj.tool_name ?? "").trim();
+    const riskLevel = String(obj.riskLevel ?? obj.risk_level ?? "write").trim();
+    const title = String(obj.title ?? "");
+    const summary = String(obj.summary ?? "");
+    const targets = Array.isArray(obj.targets)
+      ? obj.targets.map((v) => String(v))
+      : [];
+    const contentPreviewRaw = obj.contentPreview ?? obj.content_preview;
+    const contentPreview =
+      typeof contentPreviewRaw === "string" && contentPreviewRaw.length > 0
+        ? contentPreviewRaw
+        : null;
+    const createdAtMs = Number(obj.createdAtMs ?? obj.created_at_ms ?? 0) || 0;
+    const expiresAtMs = Number(obj.expiresAtMs ?? obj.expires_at_ms ?? 0) || 0;
+    out.push({
+      confirmationId,
+      toolName,
+      riskLevel,
+      title,
+      summary,
+      targets,
+      contentPreview,
+      createdAtMs,
+      expiresAtMs,
+    });
+  }
+  return out;
+}
+
+function ensureMcpConfirmPortal(): HTMLDivElement | null {
+  if (typeof document === "undefined" || !document.body) return null;
+  if (mcpConfirmPortalEl && mcpConfirmPortalEl.isConnected) {
+    return mcpConfirmPortalEl;
+  }
+  let portal = document.getElementById("mcp-write-confirm-portal") as HTMLDivElement | null;
+  if (!portal) {
+    portal = document.createElement("div");
+    portal.id = "mcp-write-confirm-portal";
+    document.body.appendChild(portal);
+  }
+  if (!portal.dataset.mcpBound) {
+    portal.dataset.mcpBound = "1";
+    portal.addEventListener(
+      "pointerdown",
+      () => {
+        if (snapshot && isMobilePlatform(snapshot.platform)) return;
+        if (!document.hasFocus()) {
+          void invoke<void>("focus_manager_webview").catch(() => {});
+        }
+      },
+      true
+    );
+    portal.addEventListener("click", (ev) => {
+      const target = ev.target as HTMLElement | null;
+      const btn = target?.closest<HTMLButtonElement>(
+        "#mcp-confirm-allow-btn, #mcp-confirm-deny-btn, [data-mcp-confirm-action]"
+      );
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const actionAttr = btn.dataset.mcpConfirmAction;
+      const approved =
+        actionAttr === "allow"
+          ? true
+          : actionAttr === "deny"
+            ? false
+            : btn.id === "mcp-confirm-allow-btn";
+      const cid = (
+        btn.dataset.mcpConfirmId ||
+        pendingMcpConfirmations[0]?.confirmationId ||
+        ""
+      ).trim();
+      const head = pendingMcpConfirmations[0];
+      logClientDiagnostic(
+        "INFO",
+        "mcp.confirm",
+        `ui_click action=${approved ? "allow" : "deny"} id=${cid || "<empty>"} tool=${head?.toolName || "-"} busy=${mcpConfirmBusyId || "-"} disabled=${btn.disabled} focused=${document.hasFocus()} pending=${pendingMcpConfirmations.length}`
+      );
+      void handleMcpWriteConfirmDecision(cid, approved);
+    });
+  }
+  mcpConfirmPortalEl = portal;
+  return portal;
+}
+
+function syncMcpConfirmOverlayPortal(): void {
+  const portal = ensureMcpConfirmPortal();
+  if (!portal) return;
+  if (pendingMcpConfirmations.length === 0) {
+    if (portal.innerHTML !== "") {
+      portal.innerHTML = "";
+    }
+    lastMcpConfirmPortalSig = "";
+    return;
+  }
+  const cur = pendingMcpConfirmations[0];
+  const isBusy = mcpConfirmBusyId === cur.confirmationId;
+  const sig = JSON.stringify([
+    cur.confirmationId,
+    cur.toolName,
+    cur.riskLevel,
+    cur.title,
+    cur.summary,
+    cur.targets,
+    cur.contentPreview ?? "",
+    isBusy,
+    mcpConfirmError ?? "",
+  ]);
+  const existingOverlay = portal.querySelector<HTMLElement>("#mcp-write-confirm-overlay");
+  if (sig === lastMcpConfirmPortalSig && existingOverlay) {
+    const queueEl = existingOverlay.querySelector<HTMLElement>(".mcp-confirm-queue");
+    if (queueEl) {
+      if (pendingMcpConfirmations.length > 1) {
+        queueEl.textContent = `待处理 1 / ${pendingMcpConfirmations.length}`;
+        queueEl.style.display = "";
+      } else {
+        queueEl.textContent = "";
+        queueEl.style.display = "none";
+      }
+    }
+    const timerEl = existingOverlay.querySelector<HTMLElement>(".mcp-confirm-timer");
+    if (timerEl) {
+      const remain = Math.max(0, Math.ceil((cur.expiresAtMs - Date.now()) / 1000));
+      timerEl.textContent = `剩余 ${remain}s`;
+    }
+    return;
+  }
+  portal.innerHTML = renderMcpWriteConfirmationOverlay(
+    pendingMcpConfirmations,
+    mcpConfirmBusyId,
+    Date.now(),
+    mcpConfirmError
+  );
+  lastMcpConfirmPortalSig = sig;
+}
+
+async function handleMcpWriteConfirmDecision(
+  confirmationId: string,
+  approved: boolean
+): Promise<void> {
+  const cid = confirmationId.trim();
+  if (!cid) {
+    logClientDiagnostic(
+      "WARN",
+      "mcp.confirm",
+      `ui_click_ignored reason=empty_id action=${approved ? "allow" : "deny"}`
+    );
+    return;
+  }
+  if (mcpConfirmBusyId) {
+    logClientDiagnostic(
+      "WARN",
+      "mcp.confirm",
+      `ui_click_ignored reason=busy id=${cid} busy_id=${mcpConfirmBusyId} action=${approved ? "allow" : "deny"}`
+    );
+    return;
+  }
+  const head = pendingMcpConfirmations.find((p) => p.confirmationId === cid) ?? pendingMcpConfirmations[0];
+  mcpConfirmBusyId = cid;
+  mcpConfirmError = null;
+  syncMcpConfirmOverlayPortal();
+  const seqBefore = mcpConfirmEventSeq;
+  const startedAt = Date.now();
+  logClientDiagnostic(
+    "INFO",
+    "mcp.confirm",
+    `ui_invoke_start action=${approved ? "allow" : "deny"} id=${cid} tool=${head?.toolName || "-"}`
+  );
+  try {
+    const rawRemaining = await invoke<PendingMcpWriteConfirmation[]>(
+      "resolve_mcp_write_confirmation",
+      { confirmationId: cid, approved }
+    );
+    const remaining = normalizePendingMcpConfirmations(rawRemaining);
+    const elapsedMs = Date.now() - startedAt;
+    const seqAdvanced = mcpConfirmEventSeq !== seqBefore;
+    logClientDiagnostic(
+      "INFO",
+      "mcp.confirm",
+      `ui_invoke_ok action=${approved ? "allow" : "deny"} id=${cid} remaining=${remaining.length} elapsed_ms=${elapsedMs} seq_advanced=${seqAdvanced}`
+    );
+    mcpConfirmBusyId = null;
+    mcpConfirmError = null;
+    if (!seqAdvanced) {
+      setPendingMcpConfirmations(remaining, "resolve_return");
+    } else {
+      // A newer event already updated the queue; only strip the resolved ID if still present and refresh portal.
+      if (pendingMcpConfirmations.some((item) => item.confirmationId === cid)) {
+        pendingMcpConfirmations = pendingMcpConfirmations.filter(
+          (item) => item.confirmationId !== cid
+        );
+      }
+      syncMcpConfirmTickTimer();
+      syncDesktopOverlayActive(pendingMcpConfirmations.length > 0);
+      syncMcpConfirmOverlayPortal();
+    }
+    showInlineNotice(approved ? t("已允许执行本地 MCP 写操作") : t("已拒绝本地 MCP 写操作"));
+  } catch (err) {
+    const elapsedMs = Date.now() - startedAt;
+    const errMsg = String(err);
+    logClientDiagnostic(
+      "ERROR",
+      "mcp.confirm",
+      `ui_invoke_err action=${approved ? "allow" : "deny"} id=${cid} elapsed_ms=${elapsedMs} err=${errMsg}`
+    );
+    mcpConfirmBusyId = null;
+    mcpConfirmError = errMsg;
+    syncMcpConfirmOverlayPortal();
+    showInlineNotice(errMsg);
+    const seqAtErr = mcpConfirmEventSeq;
+    void invoke<PendingMcpWriteConfirmation[]>("list_pending_mcp_confirmations")
+      .then((list) => {
+        if (mcpConfirmEventSeq === seqAtErr) {
+          const normalized = normalizePendingMcpConfirmations(list);
+          if (!normalized.some((item) => item.confirmationId === cid)) {
+            setPendingMcpConfirmations(normalized, "err_reconcile");
+          }
+        }
+      })
+      .catch(() => {});
+  }
+}
 
 function syncMcpConfirmTickTimer(): void {
   if (mcpConfirmTickTimer !== null) {
@@ -249,7 +493,8 @@ function syncMcpConfirmTickTimer(): void {
       return;
     }
     const remain = Math.max(0, Math.ceil((cur.expiresAtMs - Date.now()) / 1000));
-    const timerEl = document.querySelector<HTMLElement>(".mcp-confirm-timer");
+    const timerEl = mcpConfirmPortalEl?.querySelector<HTMLElement>(".mcp-confirm-timer")
+      ?? document.querySelector<HTMLElement>(".mcp-confirm-timer");
     if (timerEl) {
       timerEl.textContent = `剩余 ${remain}s`;
     }
@@ -257,12 +502,22 @@ function syncMcpConfirmTickTimer(): void {
       syncMcpConfirmTickTimer();
       if (!mcpConfirmReconciling) {
         mcpConfirmReconciling = true;
+        const seqBefore = mcpConfirmEventSeq;
         invoke<PendingMcpWriteConfirmation[]>("list_pending_mcp_confirmations")
           .then((list) => {
-            setPendingMcpConfirmations(list);
+            if (mcpConfirmEventSeq === seqBefore) {
+              setPendingMcpConfirmations(list, "timer_reconcile");
+            }
           })
-          .catch(() => {
-            setPendingMcpConfirmations([]);
+          .catch((err) => {
+            logClientDiagnostic(
+              "WARN",
+              "mcp.confirm",
+              `ui_reconcile_err id=${cur.confirmationId} err=${String(err)}`
+            );
+            if (mcpConfirmEventSeq === seqBefore) {
+              setPendingMcpConfirmations([], "timer_reconcile_err");
+            }
           })
           .finally(() => {
             mcpConfirmReconciling = false;
@@ -272,11 +527,42 @@ function syncMcpConfirmTickTimer(): void {
   }, 1000);
 }
 
-function setPendingMcpConfirmations(next: PendingMcpWriteConfirmation[]): void {
-  pendingMcpConfirmations = Array.isArray(next) ? next : [];
+function setPendingMcpConfirmations(
+  next: PendingMcpWriteConfirmation[],
+  source = "event"
+): void {
+  const prevHeadId = pendingMcpConfirmations[0]?.confirmationId ?? "";
+  const prevCount = pendingMcpConfirmations.length;
+  const normalized = normalizePendingMcpConfirmations(next);
+  if (source === "event") {
+    mcpConfirmEventSeq += 1;
+  }
+  pendingMcpConfirmations = normalized;
+  if (
+    mcpConfirmBusyId &&
+    !pendingMcpConfirmations.some((item) => item.confirmationId === mcpConfirmBusyId)
+  ) {
+    mcpConfirmBusyId = null;
+  }
+  const nextHead = pendingMcpConfirmations[0];
+  const nextHeadId = nextHead?.confirmationId ?? "";
+  if (nextHeadId !== prevHeadId || pendingMcpConfirmations.length === 0) {
+    mcpConfirmError = null;
+  }
   syncMcpConfirmTickTimer();
-  syncDesktopOverlayActive();
-  rerenderPreservingScroll();
+  syncDesktopOverlayActive(pendingMcpConfirmations.length > 0);
+  syncMcpConfirmOverlayPortal();
+  if (prevCount > 0 && pendingMcpConfirmations.length === 0 && snapshot) {
+    rerenderPreservingScroll();
+  }
+  if (prevCount !== pendingMcpConfirmations.length || prevHeadId !== nextHeadId) {
+    const mounted = Boolean(mcpConfirmPortalEl?.querySelector("#mcp-write-confirm-overlay"));
+    logClientDiagnostic(
+      "INFO",
+      "mcp.confirm",
+      `ui_queue_sync source=${source} count=${pendingMcpConfirmations.length} head_id=${nextHeadId || "-"} tool=${nextHead?.toolName || "-"} mounted=${mounted} snapshot_ready=${Boolean(snapshot)}`
+    );
+  }
 }
 
 function buildRainbowMcpClientConfigJson(endpoint: string, token: string): string {
@@ -5074,10 +5360,10 @@ function buildDesktopExtensionContext(state: ManagerSnapshot): DesktopExtensionC
   };
 }
 
-function syncDesktopOverlayActive(): void {
+function syncDesktopOverlayActive(forceActive = false): void {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return;
   const shouldHide = computeDesktopOverlayShouldHide();
-  if (lastSyncedDesktopOverlayActive === shouldHide) return;
+  if (lastSyncedDesktopOverlayActive === shouldHide && !(forceActive && shouldHide)) return;
   lastSyncedDesktopOverlayActive = shouldHide;
   desktopOverlaySyncSeq += 1;
   const seq = desktopOverlaySyncSeq;
@@ -19960,7 +20246,6 @@ function render(): void {
           ${renderDownloadToast()}
           ${renderBroadcastSidePanel(snapshot)}
           ${renderModal(snapshot, provider)}
-          ${renderMcpWriteConfirmationOverlay(pendingMcpConfirmations, mcpConfirmBusyId)}
         </div>
       `;
     } else {
@@ -19996,7 +20281,6 @@ function render(): void {
           ${renderDownloadToast()}
           ${renderBroadcastSidePanel(snapshot)}
           ${renderModal(snapshot, provider)}
-          ${renderMcpWriteConfirmationOverlay(pendingMcpConfirmations, mcpConfirmBusyId)}
         </div>
       `;
     }
@@ -20083,7 +20367,6 @@ function render(): void {
         ${renderFloatingLayerHtml(snapshot)}
         ${renderBroadcastSidePanel(snapshot)}
         ${renderModal(snapshot, provider)}
-        ${renderMcpWriteConfirmationOverlay(pendingMcpConfirmations, mcpConfirmBusyId)}
       </div>
     `;
     applyDesktopSidebarDom(false);
@@ -29548,33 +29831,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
-  // --- MCP Write Confirmation Overlay Actions ---
-  const handleMcpWriteConfirmDecision = async (confirmationId: string, approved: boolean) => {
-    if (!confirmationId || mcpConfirmBusyId) return;
-    mcpConfirmBusyId = confirmationId;
-    rerenderPreservingScroll();
-    try {
-      const remaining = await invoke<PendingMcpWriteConfirmation[]>(
-        "resolve_mcp_write_confirmation",
-        { confirmationId, approved }
-      );
-      mcpConfirmBusyId = null;
-      setPendingMcpConfirmations(remaining);
-      showInlineNotice(approved ? t("已允许执行本地 MCP 写操作") : t("已拒绝本地 MCP 写操作"));
-    } catch (err) {
-      mcpConfirmBusyId = null;
-      showInlineNotice(String(err));
-      rerenderPreservingScroll();
-    }
-  };
-  document.querySelector<HTMLButtonElement>("#mcp-confirm-allow-btn")?.addEventListener("click", (ev) => {
-    const cid = (ev.currentTarget as HTMLButtonElement).dataset.mcpConfirmId || "";
-    void handleMcpWriteConfirmDecision(cid, true);
-  });
-  document.querySelector<HTMLButtonElement>("#mcp-confirm-deny-btn")?.addEventListener("click", (ev) => {
-    const cid = (ev.currentTarget as HTMLButtonElement).dataset.mcpConfirmId || "";
-    void handleMcpWriteConfirmDecision(cid, false);
-  });
+  // MCP Write Confirmation Overlay is mounted in an independent body portal (#mcp-write-confirm-portal)
+  // with permanent delegated click handling so #app re-renders or late bindEvents never swallow clicks.
+  syncMcpConfirmOverlayPortal();
 
   document.querySelector<HTMLInputElement>("#modal-proto-capture-checkbox")?.addEventListener("change", async (ev) => {
     const enabled = (ev.currentTarget as HTMLInputElement).checked;
@@ -33351,7 +33610,7 @@ async function bootstrap(): Promise<void> {
     ),
     withBootTimeout(
       listen<PendingMcpWriteConfirmation[]>("mcp-write-confirmations-changed", (event) => {
-        setPendingMcpConfirmations(event.payload ?? []);
+        setPendingMcpConfirmations(event.payload ?? [], "event");
       }),
       3000,
       "listen:mcp-write-confirmations-changed"
@@ -33388,14 +33647,6 @@ async function bootstrap(): Promise<void> {
       "listen:update-progress"
     ),
   ]);
-
-  if (snapshot && !isMobilePlatform(snapshot.platform)) {
-    invoke<PendingMcpWriteConfirmation[]>("list_pending_mcp_confirmations")
-      .then((list) => {
-        if (list.length > 0) setPendingMcpConfirmations(list);
-      })
-      .catch(() => {});
-  }
 
   document.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement | null;
@@ -33622,6 +33873,12 @@ async function bootstrap(): Promise<void> {
         void applyFrontendUiZoom(nextZoom, true);
         return;
       }
+    }
+    if (pendingMcpConfirmations.length > 0) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+      }
+      return;
     }
     if (modal.kind !== "none") {
       if (ev.key === "Escape" && modal.kind === "note-editor" && modal.visibilityPopoverOpen) {
@@ -33857,7 +34114,22 @@ async function bootstrap(): Promise<void> {
   }
   render();
   if (!isMobilePlatform(snapshot.platform)) {
-    syncDesktopOverlayActive();
+    syncDesktopOverlayActive(pendingMcpConfirmations.length > 0);
+    syncMcpConfirmOverlayPortal();
+    const bootMcpSeq = mcpConfirmEventSeq;
+    invoke<PendingMcpWriteConfirmation[]>("list_pending_mcp_confirmations")
+      .then((list) => {
+        if (mcpConfirmEventSeq === bootMcpSeq && Array.isArray(list) && list.length > 0) {
+          setPendingMcpConfirmations(list, "boot_poll");
+        }
+      })
+      .catch((err) => {
+        logClientDiagnostic(
+          "WARN",
+          "mcp.confirm",
+          `ui_boot_poll_err err=${String(err)}`
+        );
+      });
   }
   (window as unknown as { __maamAppMounted?: boolean }).__maamAppMounted = true;
   if (!isMobilePlatform(snapshot.platform)) {
@@ -34762,6 +35034,9 @@ function bindImChannelEvents(): void {
         rerenderPreservingScroll();
         return true;
       }
+    }
+    if (pendingMcpConfirmations.length > 0) {
+      return true;
     }
     if (modal.kind !== "none") {
       if (isModalCloseBlocked(modal)) {
