@@ -1328,7 +1328,10 @@ pub fn detect_sensitive_file_path_with_app_dir(
       return Some(reason);
     }
   }
-  let effective_app_dir = app_data_dir.or_else(registered_app_data_dir);
+  let effective_app_dir = match app_data_dir {
+    Some(dir) => Some(dir),
+    None => registered_app_data_dir(),
+  };
   if let Some(app_dir) = effective_app_dir {
     let canon_app = std::fs::canonicalize(app_dir).unwrap_or_else(|_| app_dir.to_path_buf());
     if resolved.starts_with(&canon_app) {

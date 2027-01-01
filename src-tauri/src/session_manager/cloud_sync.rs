@@ -604,9 +604,10 @@ impl SessionManager {
         }
       }
 
+      let store = &mut locked.store;
       Self::merge_notes_with_tombstones(
-        &mut locked.store.notes,
-        &mut locked.store.deleted_notes,
+        &mut store.notes,
+        &mut store.deleted_notes,
         payload.notes,
         payload.deleted_notes,
       );
@@ -3621,11 +3622,8 @@ impl SessionManager {
             }
           }
           crate::self_hosted_sync::SyncEventPayload::NoteUpsert { note } => {
-            if Self::apply_realtime_note_upsert(
-              &mut locked.store.notes,
-              &mut locked.store.deleted_notes,
-              note,
-            ) {
+            let store = &mut locked.store;
+            if Self::apply_realtime_note_upsert(&mut store.notes, &mut store.deleted_notes, note) {
               changed = true;
             }
           }
@@ -3633,9 +3631,10 @@ impl SessionManager {
             note_id,
             deleted_at_ms,
           } => {
+            let store = &mut locked.store;
             if Self::apply_realtime_note_delete(
-              &mut locked.store.notes,
-              &mut locked.store.deleted_notes,
+              &mut store.notes,
+              &mut store.deleted_notes,
               &note_id,
               deleted_at_ms,
             ) {
