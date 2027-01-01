@@ -310,7 +310,8 @@ export function renderSettingsSearchFtsCard(params: SettingsFtsCardParams): stri
 export function renderMcpWriteConfirmationOverlay(
   pending: PendingMcpWriteConfirmation[],
   busyId: string | null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  errorMessage: string | null = null
 ): string {
   if (!pending || pending.length === 0) return "";
   const cur = pending[0];
@@ -343,6 +344,10 @@ export function renderMcpWriteConfirmationOverlay(
     `
     : "";
 
+  const errorHtml = errorMessage?.trim()
+    ? `<div class="mcp-confirm-error" role="alert">${escapeHtmlBasic(errorMessage.trim())}</div>`
+    : "";
+
   return `
     <div id="mcp-write-confirm-overlay" class="inline-modal mcp-confirm-overlay" role="alertdialog" aria-modal="true" aria-label="本地 MCP 写操作确认">
       <div class="modal-card mcp-confirm-card ${isHigh ? "is-high" : ""}">
@@ -350,7 +355,7 @@ export function renderMcpWriteConfirmationOverlay(
           <div class="mcp-confirm-head-left">
             <span class="mcp-confirm-badge ${isHigh ? "is-high" : ""}">${isHigh ? "高影响写操作" : "写操作需确认"}</span>
             <code class="mcp-confirm-tool">${escapeHtmlBasic(cur.toolName)}</code>
-            ${pending.length > 1 ? `<span class="mcp-confirm-queue">待处理 1 / ${pending.length}</span>` : ""}
+            <span class="mcp-confirm-queue"${pending.length > 1 ? "" : ' style="display:none"'}>${pending.length > 1 ? `待处理 1 / ${pending.length}` : ""}</span>
           </div>
           <span class="mcp-confirm-timer" title="超时将自动拒绝">剩余 ${remainSecs}s</span>
         </div>
@@ -365,9 +370,11 @@ export function renderMcpWriteConfirmationOverlay(
           来自本机 <code>127.0.0.1</code> 已鉴权 MCP 客户端的写操作请求；仅在你点击「确认执行」后才会真正调用账号。
         </div>
 
+        ${errorHtml}
+
         <div class="mcp-confirm-footer">
-          <button id="mcp-confirm-deny-btn" class="btn mcp-deny-btn" data-mcp-confirm-id="${escapeHtmlBasic(cur.confirmationId)}" type="button" ${isBusy ? "disabled" : ""}>拒绝</button>
-          <button id="mcp-confirm-allow-btn" class="btn primary mcp-allow-btn" data-mcp-confirm-id="${escapeHtmlBasic(cur.confirmationId)}" type="button" ${isBusy ? "disabled" : ""}>${isBusy ? "处理中..." : "确认允许执行"}</button>
+          <button id="mcp-confirm-deny-btn" class="btn mcp-deny-btn" data-mcp-confirm-action="deny" data-mcp-confirm-id="${escapeHtmlBasic(cur.confirmationId)}" type="button" ${isBusy ? "disabled" : ""}>拒绝</button>
+          <button id="mcp-confirm-allow-btn" class="btn primary mcp-allow-btn" data-mcp-confirm-action="allow" data-mcp-confirm-id="${escapeHtmlBasic(cur.confirmationId)}" type="button" ${isBusy ? "disabled" : ""}>${isBusy ? "处理中..." : "确认允许执行"}</button>
         </div>
       </div>
     </div>
